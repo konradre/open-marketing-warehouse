@@ -49,7 +49,7 @@ echo "scheduler-smoke: the loop as a service, until it is healthy"
 OMW_SCHEDULER_COMMAND="schedule run --fixtures $fixtures" "${compose[@]}" up -d --wait scheduler
 "${compose[@]}" stop scheduler
 logs="$("${compose[@]}" logs --no-color scheduler)"
-grep -q "scheduler started in fixtures mode with 11 jobs" <<<"$logs" || { echo "$logs"; exit 1; }
+grep -q "scheduler started in fixtures mode with 15 jobs" <<<"$logs" || { echo "$logs"; exit 1; }
 grep -q "scheduler stopped (signal 15)" <<<"$logs" || {
   echo "$logs"
   echo "scheduler-smoke: the loop did not stop cleanly on SIGTERM" >&2
