@@ -24,7 +24,7 @@ from omw.demo.load import LOADERS, Run
 from omw.demo.replay import Replay
 from omw.eval import connect
 from omw.pipelines.client import pipeline_client
-from omw.scheduler.jobs import Job
+from omw.scheduler.jobs import Job, intraday_budgets
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +43,10 @@ class Mode(Protocol):
 
     def budgets(self) -> dict[str, float] | None:
         """Freshness budgets in hours per source."""
+
+    def intraday(self) -> dict[str, float] | None:
+        """Budgets of the ``intraday_freshness`` check per source with a scheduled ``today`` job; ``None``
+        leaves the check out."""
 
     def expiries(self, source: str) -> dict[str, Any]:
         """The credential end dates the expiry check should look at after a sync of ``source``."""
@@ -93,6 +97,9 @@ class LiveMode:
     def budgets(self) -> dict[str, float] | None:
         return configured_budgets()
 
+    def intraday(self) -> dict[str, float] | None:
+        return intraday_budgets()
+
     def expiries(self, source: str) -> dict[str, Any]:
         return read_expiries([source])
 
@@ -101,8 +108,8 @@ class LiveMode:
 
 
 class FixtureMode:
-    """A directory written by ``omw demo generate``: every job is an ordinary daily sync against its
-    ``restated`` snapshot. Refuses a warehouse that holds anything the demo did not load."""
+    """A directory written by ``omw demo generate``: every job (a ``today`` one too) is an ordinary daily sync
+    against its ``restated`` snapshot. Refuses a warehouse that holds anything the demo did not load."""
 
     name = "fixtures"
 
@@ -141,6 +148,11 @@ class FixtureMode:
 
     def budgets(self) -> dict[str, float] | None:
         return configured_budgets()
+
+    def intraday(self) -> dict[str, float] | None:
+        """Fixture mode runs a ``today`` job as its source's daily sync (the fixtures hold whole days), so
+        there are no hourly runs to judge."""
+        return None
 
     def expiries(self, source: str) -> dict[str, Any]:
         """Fixture mode has no credentials, so nothing expires unless a rehearsal says so."""

@@ -5,7 +5,8 @@ A job is due when the latest slot of its schedule has not been attempted. The lo
 while the host was down; a slot missed for days is caught up once, not once per day missed.
 
 A job that failed (it raised, or its process died) is tried again for the same slot after a pause, a
-bounded number of times: most failures of a pull are an API having a bad minute. The hook stays quiet
+bounded number of times: most failures of a pull are an API having a bad minute. An hourly job is not: its
+next slot is the retry. The hook stays quiet
 until the last attempt has failed too. A failed check is never retried.
 
 Each job runs as its own ``omw sync <job>`` process: a crash or a leak in one sync cannot take the loop
@@ -115,6 +116,10 @@ class Scheduler:
         mine = self.started.get(name)
         return mine[1] if mine is not None and mine[0] == slot else 0
 
+    def _retries(self, planned: Planned) -> int:
+        """An hourly job is not retried: its next slot comes before a retry would, and re-fetches the same."""
+        return 0 if planned.schedule.hourly else self.retries
+
     def due(self, now: datetime, states: dict[str, SlotState]) -> list[tuple[Planned, datetime, int]]:
         """(job, slot, attempts already made at that slot) for everything to start now."""
         found = []
@@ -129,7 +134,7 @@ class Scheduler:
             elif (
                 slot == state.slot
                 and not state.settled
-                and max(state.attempts, here) <= self.retries
+                and max(state.attempts, here) <= self._retries(planned)
                 and now >= state.finished_at + self.retry_after
             ):
                 found.append((planned, slot, max(state.attempts, here)))
@@ -163,7 +168,7 @@ class Scheduler:
             job = planned.job
             self.started[job.name] = (slot, self._started_here(job.name, slot) + 1)
             # With --once nobody promises another tick, so every failure is reported as the last one.
-            left = 0 if self.once else max(self.retries - made, 0)
+            left = 0 if self.once else max(self._retries(planned) - made, 0)
             beat(self.heartbeat)
             if job.name in covered and made == 0:
                 by = next(p.job.name for p, _, _ in due if job.name in p.job.covers)

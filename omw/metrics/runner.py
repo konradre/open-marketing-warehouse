@@ -26,6 +26,8 @@ Executor = Callable[[str], tuple[list[str], list[list[Any]]]]
 """Runs one guarded SELECT and returns (column names, rows)."""
 
 VERDICTS_VIEW = "ops.check_verdicts"
+INTRADAY_CHECK = "intraday_freshness"
+"""``omw.checks.freshness.INTRADAY_CHECK``; the metric layer reads the verdicts, not the checks package."""
 
 
 def agent_client() -> Client:
@@ -89,6 +91,9 @@ def verdict_caveats(plan: Plan, execute: Executor) -> list[str]:
     for source, check, report, status, detail in rows:
         if check == "freshness":
             found.append(f"{source} freshness check {status}: {detail}; its numbers may be stale")
+        elif check == INTRADAY_CHECK:
+            if plan.reaches_today:
+                found.append(f"{source} hourly sync check {status}: {detail}; today's numbers may be stale")
         elif (source, report) in reports:
             found.append(f"{source}.{report} {check} check {status}: {detail}")
     return found

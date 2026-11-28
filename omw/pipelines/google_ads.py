@@ -1,6 +1,8 @@
-"""Google Ads sync entry point: ``daily`` re-fetches the last 30 days and replaces them.
+"""Google Ads sync entry points: ``daily`` re-fetches the last 30 days and replaces them; ``today`` re-fetches
+yesterday and today, for the hourly job.
 
 uv run python -m omw.pipelines.google_ads daily
+uv run python -m omw.pipelines.google_ads today
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from omw.metrics.campaign_keys import sync_after_load
 from omw.pipelines.marts import SQL_DIR, apply_marts
 from omw.pipelines.sync_log import run_then_log
 from omw.sources.google_ads import SOURCE_NAME, google_ads
+from omw.sources.windows import intraday_today, intraday_window
 
 log = logging.getLogger(__name__)
 
@@ -64,9 +67,7 @@ def run_daily(
     )
     counts = row_counts(pipeline)
     if fail_on_empty and counts.get("performance_campaigns", 0) == 0:
-        raise EmptyWindowError(
-            "the 30-day window returned no campaign rows; check the customer ids and the token"
-        )
+        raise EmptyWindowError("the window returned no campaign rows; check the customer ids and the token")
     if marts_sql is not None:
         apply_marts(pipeline, marts_sql)
     if campaign_keys:
@@ -76,11 +77,19 @@ def run_daily(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Google Ads sync")
-    parser.add_argument("mode", choices=("daily",), help="re-fetch the last 30 days and replace them")
-    parser.parse_args(argv)
+    parser.add_argument(
+        "mode",
+        choices=("daily", "today"),
+        help="daily: re-fetch the last 30 days and replace them; today: yesterday and today, hourly",
+    )
+    args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    counts = run_daily(build_pipeline())
-    log.info("daily sync loaded %s", counts)
+    extra: dict[str, Any] = {}
+    if args.mode == "today":
+        # Two quiet days are an empty window, not a failure: the daily run keeps the empty-window guard.
+        extra = {"window": intraday_window(intraday_today()), "mode": "today", "fail_on_empty": False}
+    counts = run_daily(build_pipeline(), **extra)
+    log.info("%s sync loaded %s", args.mode, counts)
     return 0
 
 

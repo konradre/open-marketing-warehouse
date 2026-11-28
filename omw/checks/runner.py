@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from omw.checks.expiry import DEFAULT_WARN_DAYS, expiry_checks
-from omw.checks.freshness import freshness_checks
+from omw.checks.freshness import freshness_checks, intraday_freshness_checks
 from omw.checks.overcount import overcount_checks
 from omw.checks.results import CheckResult, Status, Warehouse, write_results
 from omw.checks.rowcount import rowcount_checks
@@ -64,16 +64,20 @@ def run_checks(
     today: date | None = None,
     expiries: Mapping[str, Any] | None = None,
     expiry_warn_days: int = DEFAULT_WARN_DAYS,
+    intraday: dict[str, float] | None = None,
 ) -> CheckRun:
     """``now`` is the wall clock freshness is judged against (an instant, or a naive UTC time); ``today``
     (default: its UTC date) anchors the over-count and row-count windows, so tests can check fixture days
     loaded at another time. ``expiries`` (source -> the day its credential ends, or ``None``) adds the
-    expiry check for those sources; it is always judged against the real day."""
+    expiry check for those sources; it is always judged against the real day. ``intraday`` (source -> hours)
+    adds ``intraday_freshness`` for the sources whose hourly ``today`` job is scheduled."""
     now = utc_wall_clock(now)
     today = today or now.date()
     existing = existing_objects(client)
     run = CheckRun()
     run.results += freshness_checks(client, now, budgets, existing)
+    if intraday:
+        run.results += intraday_freshness_checks(client, now, intraday, existing)
     run.results += overcount_checks(client, today, existing_views=existing)
     run.results += rowcount_checks(client, today, existing_views=existing)
     if expiries is not None:

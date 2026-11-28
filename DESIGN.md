@@ -4,7 +4,8 @@ An open-source data layer for a marketing agent. Scheduled pipelines pull the ad
 platforms into a warehouse. The agent reads that warehouse in SQL, and through a thin metric layer that knows
 what each number means. It never calls a platform API to answer a question.
 
-Status: **design, build starting.** Section 9 lists the work threads; `docs/THREADS.md` holds one brief each.
+Status: **built** (threads T1–T16, synthetic data only; no real account connected yet). Section 9 lists the
+work threads; `docs/THREADS.md` holds one brief each.
 
 ---
 
@@ -85,8 +86,14 @@ headers, so it cannot slow down before the limit.
 - At the limit Meta returns **error 4**; treat it as a stop, not a retry storm.
 - New apps start in the tightest tier, so pacing must work at low quotas.
 
-**Two cadences:** daily, a 7-day re-pull; weekly, a 28-day reconcile. A daily 28-day window costs about 28
-async jobs per account per day.
+**Three cadences:** daily, a 7-day re-pull; weekly, a 28-day reconcile; hourly, yesterday and today (T16), at
+campaign level unless `today_levels` adds `ad`. A daily 28-day window costs about 28 async jobs per account
+per day; the hourly window costs 2 per hour. Re-pulling the 7-day window every hour would cost 168 a day.
+
+**Intraday (all sources with a `today` job, T16).** Every rolling window ends yesterday. The hourly jobs load
+the live day beside it, and the daily and weekly windows keep correcting what the platforms restate. Their
+runs log `mode = 'today'`: freshness ignores them, so a failing daily re-pull still turns its source stale,
+and `intraday_freshness` judges them on a budget of their own.
 
 **Level:** `campaign` by default; `ad` for live ad sets only. Configurable.
 

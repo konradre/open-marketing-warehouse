@@ -1,0 +1,11 @@
+# Rendered by `omw schedule systemd`; edit [schedule] in .dlt/config.toml and render again.
+[Unit]
+Description=open-marketing-warehouse: ga4_today (*:20 UTC, yesterday and today, hourly (GA4 marks today as still processing))
+
+[Timer]
+OnCalendar=*-*-* *:20:00 UTC
+Persistent=true
+Unit=omw-sync@ga4_today.service
+
+[Install]
+WantedBy=timers.target

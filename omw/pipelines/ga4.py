@@ -18,6 +18,7 @@ import dlt
 from omw.pipelines.marts import SQL_DIR, apply_marts
 from omw.pipelines.sync_log import run_then_log
 from omw.sources.ga4 import RE_PULL_DAYS, SOURCE_NAME, ga4
+from omw.sources.windows import intraday_today, intraday_window
 
 log = logging.getLogger(__name__)
 
@@ -71,7 +72,11 @@ def run_daily(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="GA4 sync")
-    parser.add_argument("mode", choices=("daily",), help="re-fetch the rolling window and replace it")
+    parser.add_argument(
+        "mode",
+        choices=("daily", "today"),
+        help="daily: re-fetch the rolling window and replace it; today: yesterday and today, hourly",
+    )
     parser.add_argument(
         "--days",
         type=int,
@@ -80,8 +85,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    counts = run_daily(build_pipeline(), days=args.days)
-    log.info("daily sync loaded %s", counts)
+    extra: dict[str, Any] = {}
+    if args.mode == "today":
+        # Two quiet days are an empty window, not a failure: the daily run keeps the empty-window guard.
+        extra = {"window": intraday_window(intraday_today()), "mode": "today", "fail_on_empty": False}
+    counts = run_daily(build_pipeline(), days=args.days, **extra)
+    log.info("%s sync loaded %s", args.mode, counts)
     return 0
 
 

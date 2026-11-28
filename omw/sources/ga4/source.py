@@ -43,13 +43,13 @@ def _grain_resource(
     return clickhouse_adapter(resource, sort=list(grain.sort_key))
 
 
-def _sync_windows_resource(property_ids: Sequence[str], window: Window) -> DltResource:
+def _sync_windows_resource(property_ids: Sequence[str], window: Window, mode: str = "daily") -> DltResource:
     def rows() -> Iterator[dict[str, Any]]:
         loaded_at = datetime.now(tz=UTC)
         for property_id in property_ids:
             yield {
                 "property_id": property_id,
-                "mode": "daily",
+                "mode": mode,
                 "window_start": window.start,
                 "window_end": window.end,
                 "loaded_at": loaded_at,
@@ -79,6 +79,7 @@ def ga4(
     grains: Sequence[str] = tuple(GRAINS),
     client: GA4Client | None = None,
     today: date | None = None,
+    mode: str = "daily",
 ) -> Iterator[DltResource]:
     """GA4 reports for ``window`` (default: the last ``days`` complete days, ending yesterday).
 
@@ -99,4 +100,4 @@ def ga4(
 
     for name in grains:
         yield _grain_resource(GRAINS[name], client, properties, window)
-    yield _sync_windows_resource(properties, window)
+    yield _sync_windows_resource(properties, window, mode)
