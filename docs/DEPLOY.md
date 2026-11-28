@@ -97,18 +97,23 @@ build context admits only the code (`.dockerignore`), and `.dlt/` is mounted at 
 
 ## The schedule
 
-One job per source and cadence, then the backup. Times are UTC whatever the host's time zone.
+One job per source and cadence, the hourly jobs that load yesterday and today, then the backup. Times are UTC
+whatever the host's time zone.
 
 | Job | Default | What it runs |
 |---|---|---|
 | `search_console` | `03:00` | Re-fetches the rolling 10 days and replaces them. |
 | `meta_ads_weekly` | `sun 03:15` | The 28-day reconcile (`DESIGN.md` §5). |
 | `meta_ads_daily` | `03:15`, not on the weekly's day | The 7-day re-pull. |
+| `meta_ads_today` | `*:05` (every hour) | Yesterday and today, campaign level (`today_levels` adds `ad`). |
 | `google_ads` | `04:00` | Re-fetches the last 30 days. |
+| `google_ads_today` | `*:10` (every hour) | Yesterday and today. |
 | `ga4` | `04:15` | Re-fetches the last 7 days. |
+| `ga4_today` | `*:20` (every hour) | Yesterday and today; GA4 marks today as still processing. |
 | `stripe` | `04:30` | Merges customers, subscriptions and recent invoices; appends balance transactions. |
+| `stripe_today` | `*:35` (every hour) | Merges what Stripe's events say changed since yesterday. |
 | `linkedin_ads` | `04:45` | Re-fetches the last 7 days. |
-| `twenty` | `05:00` | Everything changed since the last run. |
+| `twenty` | `*:25` (every hour) | Everything changed since the last run (incremental, so hourly is cheap). |
 | `backup` | `06:00` | Backs up `raw`, `marts` and `ops`; keeps the newest 7. |
 | `backup_verify` | `sun 06:30` | Restore drill of the newest backup. |
 | `checks` | `*:50` (every hour) | Every check of every scheduled source. |
@@ -121,10 +126,25 @@ meta_ads_weekly = "sat 02:00"     # "HH:MM" daily, "sun HH:MM", "mon,thu HH:MM",
 linkedin_ads = "off"              # not synced and not checked: one line says "we do not use this source"
 ```
 
+**The hourly jobs.** Every daily window ends yesterday; the `*_today` jobs add yesterday and today once an
+hour, beside it, and the daily and weekly windows keep correcting the restated days. They cost one window of
+two days per hour: for Meta, two report jobs per account per hour, 48 a day on top of the daily seven (an
+hourly re-pull of the 7-day window would be 168). On a new app's lowest tier, watch `ops.pacing_events`. Set
+`[intraday] timezone` to the ad accounts' timezone (Meta and Google Ads report days in it), or the hourly
+jobs miss the live day for as many hours as the accounts are ahead of UTC. `"off"` turns any of them off.
+The Stripe key needs read access to events (Stripe keeps them 30 days).
+
 How the loop behaves:
 
 - **One job at a time**, in the order of the table. A job that runs long delays the next one; it never
   overlaps it.
+- **An hourly job is not retried** (its next slot is the retry) and **alerts only on news**: a sync that
+  starts failing, a post-sync check that newly fails. A dead token alerts once, not 24 times a day. Twenty,
+  whose only sync is hourly, sends its expiry warning once a day.
+- **Freshness counts the daily and weekly runs only**, so a re-pull that keeps failing still turns its source
+  stale while the hourly job succeeds. `intraday_freshness` judges the hourly runs on their own budget
+  (`[checks.intraday_freshness_hours]`, 3 hours): a long, paced Meta reconcile holds them back, since jobs
+  run one at a time.
 - **After every sync, `omw check` for that source**: freshness, over-count, row-count and expiry, written to
   `ops.check_results`. The checks also run after a sync that failed, so the freshness verdict keeps moving.
 - **Once an hour, every check of every scheduled source** (the `checks` job). A sync checks its source

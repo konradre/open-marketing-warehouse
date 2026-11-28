@@ -25,6 +25,7 @@ from omw.metrics.rules import (
     resolve_metrics,
 )
 from omw.metrics.schema import CAMPAIGN_KEY, PERIOD, TIME_DIMENSION, Catalog, Metric, Report
+from omw.sources.windows import intraday_today
 
 CAMPAIGN_KEYS_TABLE = "marts.campaign_keys"
 
@@ -50,6 +51,9 @@ class Plan:
     caveats: list[str] = field(default_factory=list)
     comparison: Comparison | None = None
     """The two windows a ``compare`` request covers, stated with the answer."""
+    reaches_today: bool = False
+    """The window includes today, a day the hourly jobs are still loading: a failing ``intraday_freshness``
+    verdict is then a caveat of the answer."""
 
     @property
     def columns(self) -> list[str]:
@@ -166,7 +170,7 @@ def _report_query(
 
 
 def compile_request(catalog: Catalog, request: MetricRequest, today: date | None = None) -> Plan:
-    today = today or date.today()
+    today = today or intraday_today()  # the ad accounts' day, the one the sources' `date` columns hold
     requested = resolve_metrics(catalog, request.metrics)
     derived = [name for name in requested if name in catalog.derived]
     base: list[Metric] = []
@@ -220,7 +224,8 @@ def compile_request(catalog: Catalog, request: MetricRequest, today: date | None
         sql = f"WITH {ctes} SELECT {', '.join(select)} FROM {joins} ORDER BY {order} LIMIT {request.limit}"
 
     caveats = _caveats(base, reports, request, current, comparison, today)
-    return Plan(request, sql, plans, derived, output, caveats, comparison)
+    reaches_today = current is not None and current.end >= today and not all(r.snapshot for r in reports)
+    return Plan(request, sql, plans, derived, output, caveats, comparison, reaches_today)
 
 
 def _caveats(
@@ -247,6 +252,11 @@ def _caveats(
                 f"{report.key} is the state at the last sync, not a history: it has no dates{ignored}"
             )
         found.extend(f"{report.key}: {trap}" for trap in report.traps)
+        if not report.snapshot and current is not None and current.end >= today:
+            found.append(
+                f"{report.key}: {today} is not over: its numbers are what the last sync saw, or missing "
+                "for a source without an hourly job"
+            )
     for metric in base:
         if metric.approximate:
             found.append(f"{metric.name} is an approximate distinct count")

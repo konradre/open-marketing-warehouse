@@ -21,7 +21,7 @@ from omw import cli
 from omw.demo import warehouse
 from omw.demo.cli import first_load
 from omw.demo.fixtures import SOURCES, Manifest, generate
-from omw.scheduler.jobs import Job, build_plan, job_named
+from omw.scheduler.jobs import INTRADAY_SOURCES, Job, build_plan, job_named
 from omw.scheduler.loop import Scheduler, subprocess_launcher
 from omw.scheduler.modes import FixtureMode
 from omw.scheduler.notify import AlertConfig, Notifier
@@ -45,6 +45,15 @@ def coming_sunday_noon() -> datetime:
     """A Sunday after every slot of the default schedule, in the near future: the run log keeps 400 days."""
     now = datetime.now(tz=UTC).replace(hour=12, minute=0, second=0, microsecond=0)
     return now + timedelta(days=(6 - now.weekday()) % 7 or 7)
+
+
+HOURLY_SYNCS_OFF = {
+    "meta_ads_today": "off",
+    "google_ads_today": "off",
+    "ga4_today": "off",
+    "stripe_today": "off",
+    "twenty": "05:00",
+}
 
 
 @dataclass
@@ -144,9 +153,13 @@ def test_a_first_tick_runs_every_job_and_checks_after_every_sync(
             "search_console",
             "meta_ads_weekly",
             "meta_ads_daily",
+            "meta_ads_today",  # T16: in fixture mode a today job is its source's daily sync
             "google_ads",
+            "google_ads_today",
             "ga4",
+            "ga4_today",
             "stripe",
+            "stripe_today",
             "linkedin_ads",
             "twenty",
             "backup",
@@ -166,13 +179,15 @@ def test_a_first_tick_runs_every_job_and_checks_after_every_sync(
     assert logged["meta_ads_weekly"][6] == int((stack.sunday.replace(hour=3, minute=15)).timestamp())
     assert stack.hook.received == []
 
-    # Every source was checked after its own sync, and once more by the hourly checks at the end of the
-    # tick: two freshness verdicts each, all passing.
+    # Every source was checked after its own sync (twice for a source with a today job), and once more by the
+    # hourly checks at the end of the tick, all passing.
     verdicts = pipeline_client.query(
         "SELECT source, count(), countIf(status = 'pass'), toUnixTimestamp(max(checked_at)) "
         "FROM ops.check_results WHERE check = 'freshness' GROUP BY source"
     ).result_rows
-    assert {row[0]: row[1:3] for row in verdicts} == dict.fromkeys(SOURCES, (2, 2))
+    assert {row[0]: row[1:3] for row in verdicts} == {
+        source: (3, 3) if source in INTRADAY_SOURCES else (2, 2) for source in SOURCES
+    }
     failed = pipeline_client.query("SELECT count() FROM ops.check_results WHERE status = 'fail'").result_rows
     assert failed[0][0] == 0
     kinds = pipeline_client.query("SELECT DISTINCT check FROM ops.check_results").result_rows
@@ -210,11 +225,17 @@ def test_a_slot_runs_once_and_monday_brings_the_daily_jobs_back(
     stack: Stack, pipeline_client: Client
 ) -> None:
     before = len(runs(pipeline_client))
-    assert stack.scheduler(stack.sunday + timedelta(minutes=30)).tick() == {}
+    half_hour = stack.scheduler(stack.sunday + timedelta(minutes=30))
+    half_hour.plan = build_plan(HOURLY_SYNCS_OFF)  # the daily slots; the hourly syncs have unit tests
+    assert half_hour.tick() == {}
     assert len(runs(pipeline_client)) == before
     # Three hours on, nothing but the hourly checks is due, and they run once for the hours that passed.
-    assert stack.scheduler(stack.sunday + timedelta(hours=3)).tick() == {"checks": 0}
-    assert stack.scheduler(stack.sunday + timedelta(hours=3, minutes=5)).tick() == {}
+    three_hours = stack.scheduler(stack.sunday + timedelta(hours=3))
+    three_hours.plan = build_plan(HOURLY_SYNCS_OFF)
+    assert three_hours.tick() == {"checks": 0}
+    later = stack.scheduler(stack.sunday + timedelta(hours=3, minutes=5))
+    later.plan = build_plan(HOURLY_SYNCS_OFF)
+    assert later.tick() == {}
     monday = stack.sunday + timedelta(days=1)
     only = [
         planned

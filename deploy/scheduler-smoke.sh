@@ -18,7 +18,8 @@ echo "scheduler-smoke: one tick of every job, in fixture mode"
 
 listed="$("${run[@]}" schedule list --fixtures "$fixtures")"
 echo "$listed"
-for job in search_console meta_ads_weekly google_ads ga4 stripe linkedin_ads twenty backup backup_verify checks; do
+for job in search_console meta_ads_weekly meta_ads_today google_ads google_ads_today ga4 ga4_today stripe \
+  stripe_today linkedin_ads twenty backup backup_verify checks; do
   if ! grep -Eq "^${job} .* ok " <<<"$listed"; then
     echo "scheduler-smoke: ${job} did not end ok" >&2
     exit 1

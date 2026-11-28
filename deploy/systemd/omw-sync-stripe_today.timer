@@ -1,0 +1,11 @@
+# Rendered by `omw schedule systemd`; edit [schedule] in .dlt/config.toml and render again.
+[Unit]
+Description=open-marketing-warehouse: stripe_today (*:35 UTC, merge what Stripe's events say changed since yesterday; append balance transactions, hourly)
+
+[Timer]
+OnCalendar=*-*-* *:35:00 UTC
+Persistent=true
+Unit=omw-sync@stripe_today.service
+
+[Install]
+WantedBy=timers.target

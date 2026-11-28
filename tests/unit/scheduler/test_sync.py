@@ -48,6 +48,9 @@ class FakeMode:
     def budgets(self) -> dict[str, float] | None:
         return {"ga4": 30.0, "stripe": 30.0}
 
+    def intraday(self) -> dict[str, float] | None:
+        return None
+
     def expiries(self, source: str) -> dict[str, Any]:
         return {source: self.expiry.get(source)}
 
@@ -311,3 +314,68 @@ def test_the_cli_runs_a_job_and_returns_its_exit_code(
     mode.error = RuntimeError("boom")
     assert cli.main(["sync", "ga4"]) == 1
     assert cli.main(["sync", "nonsense"]) == 2
+
+
+def _now() -> datetime:
+    """The wall clock the freshness checks judge against, as the sync log stores it (naive UTC)."""
+    return datetime.now(tz=UTC).replace(tzinfo=None)
+
+
+def test_an_hourly_sync_alerts_when_it_starts_failing_and_not_again(
+    warehouse: FakeWarehouse, notifier: Notifier
+) -> None:
+    """A dead key fails every hourly run: one alert when it starts, not 24 a day."""
+    warehouse.objects = {"raw.stripe___sync_windows"}
+    warehouse.when("raw.stripe___sync_windows", [[_now() - timedelta(hours=1), 40]])
+    last: list[list[Any]] = []
+    warehouse.answers.insert(0, (lambda sql: "argMax(status, started_at)" in sql, last))
+    mode = FakeMode(warehouse, PermissionError("Invalid API Key provided"))
+
+    first = run_job(job_named("stripe_today"), mode, notifier, SLOT, "schedule")
+    assert (first.status, first.exit_code) == (RunStatus.FAILED, 1)
+    assert kinds(notifier) == [("sync_failed", "stripe_today")]
+
+    last.append(["stripe_today", "failed", 0, 0, "PermissionError: Invalid API Key provided"])
+    notifier.sent.clear()
+    again = run_job(job_named("stripe_today"), mode, notifier, SLOT, "schedule")
+    assert again.exit_code == 1 and notifier.sent == []
+
+
+def test_an_hourly_sync_alerts_only_on_checks_that_newly_fail(
+    warehouse: FakeWarehouse, notifier: Notifier
+) -> None:
+    """The daily Stripe sync has been failing for three days: the hourly job says so once, the daily one every
+    time it runs."""
+    warehouse.objects = {"raw.stripe___sync_windows", "ops.check_verdicts"}
+    warehouse.when("raw.stripe___sync_windows", [[_now() - timedelta(days=3), 40]])
+    failing: list[list[str]] = []
+    warehouse.answers.append((lambda sql: "FROM ops.check_verdicts" in sql, failing))
+    mode = FakeMode(warehouse)
+
+    first = run_job(job_named("stripe_today"), mode, notifier, SLOT, "schedule")
+    assert (first.status, first.exit_code) == (RunStatus.CHECK_FAILED, 3)
+    assert kinds(notifier) == [("check_failed", "stripe_today")]
+    assert notifier.sent[0].summary == "1 post-sync check(s) started failing after the sync"
+
+    failing.append(["stripe", "freshness", "sync"])  # what the first run wrote
+    notifier.sent.clear()
+    assert run_job(job_named("stripe_today"), mode, notifier, SLOT, "schedule").exit_code == 3
+    assert notifier.sent == []
+    assert run_job(job_named("stripe"), mode, notifier, SLOT, "schedule").exit_code == 3
+    assert kinds(notifier) == [("check_failed", "stripe")]  # the daily job's alerts are unchanged
+
+
+def test_the_post_sync_checks_judge_the_hourly_runs_of_the_source(
+    warehouse: FakeWarehouse, notifier: Notifier
+) -> None:
+    warehouse.objects = {"raw.stripe___sync_windows"}
+    warehouse.when("mode = 'today'", [[_now() - timedelta(hours=5), 9]])
+    warehouse.when("raw.stripe___sync_windows", [[_now() - timedelta(hours=2), 40]])
+    mode = FakeMode(warehouse)
+    mode.intraday = lambda: {"stripe": 3.0, "ga4": 3.0}  # type: ignore[method-assign]
+
+    outcome = run_job(job_named("stripe"), mode, notifier, SLOT, "schedule")
+    assert outcome.status is RunStatus.CHECK_FAILED
+    assert [p for p in outcome.problems if "intraday_freshness" in p] == [
+        "FAIL stripe/intraday_freshness/today: last hourly sync 5.0h ago, budget 3h"
+    ]  # only the synced source's own hourly check

@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -75,7 +76,15 @@ def _checks(job: Job, mode: Mode, client: Any) -> CheckRun:
         today=mode.today(),
         expiries=mode.expiries(job.source),
         expiry_warn_days=read_warn_days(),
+        intraday=_scheduled(mode.intraday(), {job.source}),
     )
+
+
+def _scheduled(budgets: dict[str, float] | None, sources: set[str]) -> dict[str, float] | None:
+    """The intraday budgets of ``sources`` only."""
+    if budgets is None:
+        return None
+    return {source: hours for source, hours in budgets.items() if source in sources}
 
 
 VERDICTS = "ops.check_verdicts"
@@ -103,6 +112,7 @@ def _sweep(mode: Mode, client: Any) -> tuple[CheckRun, list[CheckResult]]:
         today=mode.today(),
         expiries=expiries,
         expiry_warn_days=read_warn_days(),
+        intraday=_scheduled(mode.intraday(), sources),
     )
     return run, [r for r in run.failed if (r.source, r.check, r.report) not in before]
 
@@ -151,6 +161,9 @@ def run_job(
         outcome.problems.append(backup.brief(exc, 600))
 
     checks: CheckRun | None = None
+    known: _Known | None = None
+    if job.intraday and client is not None:
+        known = _known_failures(job, client)
     if job.kind == "sync" and client is not None:
         try:
             checks = _checks(job, mode, client)
@@ -177,13 +190,49 @@ def run_job(
             RunStore(client).record(outcome)
         except Exception:  # noqa: BLE001 - the run still ends with its own exit code and alert
             log.exception("could not write the run of %s to ops.sync_runs", job.name)
-    _alert(job, outcome, checks, notifier, retries_left)
+    _alert(job, outcome, checks, notifier, retries_left, known)
     return outcome
 
 
+@dataclass(frozen=True)
+class _Known:
+    """What an hourly job's alerts compare against: whether its previous run failed, and the checks already
+    failing before this run. An hourly job alerts on news only, or a dead token would alert 24 times a day."""
+
+    sync_failing: bool
+    checks_failing: frozenset[tuple[str, str, str]]
+    last_slot: datetime | None = None
+
+
+def _known_failures(job: Job, client: Any) -> _Known:
+    """Each half on its own: a history that cannot be read makes its alerts news, never silences them."""
+    sync_failing = False
+    last_slot: datetime | None = None
+    try:
+        last = RunStore(client).last_runs().get(job.name)
+        sync_failing = last is not None and last.status == RunStatus.FAILED
+        last_slot = last.slot if last is not None else None
+    except Exception:  # noqa: BLE001 - no run history: a failure is news
+        log.debug("no earlier runs of %s to compare alerts with", job.name, exc_info=True)
+    failing: frozenset[tuple[str, str, str]] = frozenset()
+    try:
+        failing = frozenset(failing_verdicts(client))
+    except Exception:  # noqa: BLE001 - no verdicts: every failed check is news
+        log.debug("no earlier verdicts to compare the checks of %s with", job.name, exc_info=True)
+    return _Known(sync_failing, failing, last_slot)
+
+
 def _alert(
-    job: Job, outcome: Outcome, checks: CheckRun | None, notifier: Notifier, retries_left: int = 0
+    job: Job,
+    outcome: Outcome,
+    checks: CheckRun | None,
+    notifier: Notifier,
+    retries_left: int = 0,
+    known: _Known | None = None,
 ) -> None:
+    if job.intraday:
+        _alert_news(job, outcome, checks, notifier, known)
+        return
     if outcome.status is RunStatus.FAILED and retries_left > 0:
         log.warning("%s failed; the scheduler will try again (%d more attempt(s))", job.name, retries_left)
     elif outcome.status is RunStatus.FAILED:
@@ -206,3 +255,42 @@ def _alert(
                 tuple(describe(result) for result in expiring[1:]),
             )
         )
+
+
+def _alert_news(
+    job: Job, outcome: Outcome, checks: CheckRun | None, notifier: Notifier, known: _Known | None
+) -> None:
+    """An hourly job's alerts: a sync that starts failing, and the post-sync checks that newly fail. Expiry
+    warnings are left to the daily jobs; a source whose only sync is hourly (Twenty) warns once a day, from
+    its first run of the UTC day."""
+    last_slot = known.last_slot if known is not None else None
+    first_today = last_slot is None or last_slot.date() != outcome.slot.date()
+    if job.argv != ("today",) and first_today and checks is not None:
+        for result in checks.warned:
+            if result.check == EXPIRY_CHECK:
+                notifier.send(Alert("expiry_warning", "warning", job.name, result.detail, job.source))
+    if outcome.status is RunStatus.FAILED:
+        if known is None or not known.sync_failing:
+            notifier.send(
+                Alert(
+                    "sync_failed",
+                    "error",
+                    job.name,
+                    outcome.problems[0],
+                    job.source,
+                    tuple(outcome.problems[1:]),
+                )
+            )
+        else:
+            log.warning("%s failed again; alerted when it started failing", job.name)
+        return
+    if outcome.status is RunStatus.CHECK_FAILED and checks is not None:
+        before = known.checks_failing if known is not None else frozenset()
+        news = [r for r in checks.failed if (r.source, r.check, r.report) not in before]
+        if news:
+            summary = f"{len(news)} post-sync check(s) started failing after the sync"
+            notifier.send(
+                Alert(
+                    "check_failed", "error", job.name, summary, job.source, tuple(describe(r) for r in news)
+                )
+            )

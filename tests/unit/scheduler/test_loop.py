@@ -38,8 +38,17 @@ class Launcher:
         return code
 
 
-DAILY = {"checks": "off"}
-"""The plan most tests use: the daily and weekly jobs, without the hourly one (it has its own tests)."""
+HOURLY_SYNCS_OFF = {
+    "meta_ads_today": "off",
+    "google_ads_today": "off",
+    "ga4_today": "off",
+    "stripe_today": "off",
+    "twenty": "05:00",
+}
+"""The hourly syncs moved out of the way, for the tests about the daily cadence and the hourly checks."""
+
+DAILY = {"checks": "off", **HOURLY_SYNCS_OFF}
+"""The plan most tests use: the daily and weekly jobs, without the hourly ones (they have their own tests)."""
 
 
 def scheduler(store: MemoryStore, launcher: Launcher, notifier: Notifier, now: datetime) -> Scheduler:
@@ -50,7 +59,7 @@ def test_the_hourly_checks_run_last_then_once_an_hour(store: MemoryStore, notifi
     launcher = Launcher(store)
 
     def at(now: datetime) -> Scheduler:
-        return Scheduler(build_plan(), launcher, lambda: store, notifier, clock=lambda: now)  # type: ignore[arg-type,return-value]
+        return Scheduler(build_plan(HOURLY_SYNCS_OFF), launcher, lambda: store, notifier, clock=lambda: now)  # type: ignore[arg-type,return-value]
 
     first = at(SUNDAY_NOON).tick()
     assert list(first)[-1] == "checks" and len(first) == 11  # after every sync of the first tick
@@ -242,7 +251,7 @@ def retrying(store: MemoryStore, launcher: Launcher, notifier: Notifier, clock: 
         return clock[0]
 
     return Scheduler(
-        build_plan({"backup": "off", "backup_verify": "off", "checks": "off"}),
+        build_plan({"backup": "off", "backup_verify": "off", "checks": "off", **HOURLY_SYNCS_OFF}),
         launcher,
         lambda: store,  # type: ignore[arg-type,return-value]
         notifier,
@@ -359,3 +368,26 @@ def test_the_weekly_reconcile_covers_the_daily_once_not_on_its_retries(
     clock[0] += timedelta(minutes=31)
     assert loop.tick() == {"meta_ads_weekly": 1}
     assert [status for job, status in store.statuses() if job == "meta_ads_daily"] == ["skipped"]
+
+
+def test_the_hourly_syncs_run_every_hour_and_are_not_retried(store: MemoryStore, notifier: Notifier) -> None:
+    clock = [SUNDAY_NOON.replace(hour=11, minute=6)]  # just after the 11:05 slot
+    launcher = Launcher(store, {"meta_ads_today": EXIT_FAILED})
+    loop = Scheduler(
+        build_plan({"backup": "off", "backup_verify": "off", "checks": "off"}),
+        launcher,
+        lambda: store,  # type: ignore[arg-type,return-value]
+        notifier,
+        clock=lambda: clock[0],
+        retries=2,
+        retry_after=timedelta(minutes=30),
+    )
+    first = loop.tick()
+    assert {"meta_ads_today", "google_ads_today", "ga4_today", "stripe_today", "twenty"} <= set(first)
+    assert ("meta_ads_today", 0) in launcher.left  # no further attempt is promised for an hourly slot
+    assert ("ga4", 2) in launcher.left  # a daily job keeps its retries
+    launcher.started.clear()
+    clock[0] += timedelta(minutes=31)  # 11:37, past the retry pause, before any next hourly slot
+    assert "meta_ads_today" not in loop.tick()
+    clock[0] = SUNDAY_NOON.replace(minute=5)
+    assert loop.tick() == {"meta_ads_today": 1}  # its next slot, 12:05, is the retry

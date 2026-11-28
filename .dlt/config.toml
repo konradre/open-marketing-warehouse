@@ -12,6 +12,9 @@ data_state = "all"
 
 [sources.meta_ads]
 levels = ["campaign"]
+# The hourly `meta_ads_today` run: add "ad" for hourly ad-level numbers on live ad sets, at one more report
+# job per day of window per account, every hour.
+today_levels = ["campaign"]
 
 [sources.ga4]
 days = 7
@@ -19,8 +22,23 @@ days = 7
 [sources.stripe]
 invoice_window_days = 90
 
+[intraday]
+# The day the hourly `*_today` jobs call today, as an IANA timezone. Meta and Google Ads report days in each ad
+# account's timezone: set this to the accounts' one (for example "Asia/Tokyo"), or the hourly jobs miss
+# the live day for as many hours as the accounts are ahead of UTC. The metric layer's `today` is this day too.
+timezone = "UTC"
+
+[checks.intraday_freshness_hours]
+# Hours since the last hourly run before `intraday_freshness` fails, per source with a scheduled `*_today`
+# job (3 unless set). Jobs run one at a time: a long paced Meta reconcile holds the hourly jobs back.
+meta_ads = 3
+google_ads = 3
+ga4 = 3
+stripe = 3
+
 [checks.freshness_hours]
-# Budget per source in hours; `omw check` fails freshness when the last successful sync is older.
+# Budget per source in hours; `omw check` fails freshness when the last successful sync is older. The hourly
+# `*_today` runs do not count here: a daily or weekly re-pull that keeps failing still turns its source stale.
 search_console = 48
 meta_ads = 30
 google_ads = 30
@@ -51,11 +69,15 @@ expiry_warn_days = 14
 search_console = "03:00"
 meta_ads_weekly = "sun 03:15"      # the 28-day reconcile; it replaces the daily re-pull on its days
 meta_ads_daily = "03:15"           # the 7-day re-pull
+meta_ads_today = "*:05"            # hourly: yesterday and today (campaign level; see today_levels)
 google_ads = "04:00"
+google_ads_today = "*:10"          # hourly: yesterday and today
 ga4 = "04:15"
+ga4_today = "*:20"                 # hourly: yesterday and today
 stripe = "04:30"
+stripe_today = "*:35"              # hourly: what Stripe's events say changed since yesterday
 linkedin_ads = "04:45"
-twenty = "05:00"
+twenty = "*:25"                    # incremental, so hourly costs little
 backup = "06:00"
 backup_verify = "sun 06:30"        # restore drill of the newest backup, into scratch databases
 checks = "*:50"                    # every hour: all checks of all scheduled sources ("*:MM")

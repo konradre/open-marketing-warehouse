@@ -115,8 +115,19 @@ def _objects(client: Warehouse, databases: tuple[str, ...]) -> list[tuple[str, s
     ]
 
 
+DEDUPLICATING = ("Replacing", "Collapsing", "VersionedCollapsing", "Summing", "Aggregating")
+"""Engines whose rows merge in the background. Counted ``FINAL``: a plain count reads how far the merges
+have got (``marts.campaign_keys`` held 26 rows before a merge and 13 after, so the backup's manifest and the
+drill's restored copy disagreed whenever two ad syncs ran before a backup)."""
+
+
 def _count(client: Warehouse, database: str, table: str) -> int:
-    return int(client.query(f"SELECT count() FROM {_ident(database, table)}").result_rows[0][0])
+    db, name = (value.replace("\\", "\\\\").replace("'", "\\'") for value in (database, table))
+    sql = f"SELECT engine FROM system.tables WHERE database = '{db}' AND name = '{name}'"
+    rows = client.query(sql).result_rows
+    engine = str(rows[0][0]) if rows else ""
+    final = " FINAL" if engine.startswith(DEDUPLICATING) else ""
+    return int(client.query(f"SELECT count() FROM {_ident(database, table)}{final}").result_rows[0][0])
 
 
 def _log(

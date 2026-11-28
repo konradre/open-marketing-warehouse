@@ -23,9 +23,56 @@ DEFAULT_BUDGET_HOURS: dict[str, float] = {
 SYNC_LOG = "raw.{source}___sync_windows"
 PACING_EVENTS = "ops.pacing_events"
 
+INTRADAY_SOURCES = frozenset({"meta_ads", "google_ads", "ga4", "stripe"})
+"""Sources with an hourly ``today`` job. Its runs log ``mode = 'today'``; the freshness check here leaves
+them out, so a daily or weekly re-pull that keeps failing still turns the source stale while the hourly
+job succeeds. ``intraday_freshness`` judges the hourly runs on their own budget."""
+
+INTRADAY_CHECK = "intraday_freshness"
+DEFAULT_INTRADAY_BUDGET_HOURS = 3.0
+
 
 def last_sync_sql(source: str) -> str:
-    return f"SELECT max(loaded_at), count() FROM {SYNC_LOG.format(source=source)}"
+    where = " WHERE mode != 'today'" if source in INTRADAY_SOURCES else ""
+    return f"SELECT max(loaded_at), count() FROM {SYNC_LOG.format(source=source)}{where}"
+
+
+def last_intraday_sql(source: str) -> str:
+    return f"SELECT max(loaded_at), count() FROM {SYNC_LOG.format(source=source)} WHERE mode = 'today'"
+
+
+def _age_hours(now: datetime, last: Any) -> float:
+    last_at: datetime = last.replace(tzinfo=None) if isinstance(last, datetime) else last
+    return (now.replace(tzinfo=None) - last_at).total_seconds() / 3600
+
+
+def intraday_freshness_checks(
+    client: Warehouse,
+    now: datetime,
+    budgets: dict[str, float],
+    existing_tables: set[str] | None = None,
+) -> list[CheckResult]:
+    """The hourly ``today`` runs of each source in ``budgets`` (the sources whose today job is scheduled):
+    the last one must be within its budget, so a broken hourly job is noticed in hours, not at the next
+    daily freshness failure."""
+    results: list[CheckResult] = []
+    for source, budget in budgets.items():
+        table = SYNC_LOG.format(source=source)
+        last, runs = (None, 0)
+        if existing_tables is None or table in existing_tables:
+            last, runs = client.query(last_intraday_sql(source)).result_rows[0]
+        if not runs or last is None:
+            results.append(
+                CheckResult(
+                    source, INTRADAY_CHECK, "today", Status.FAIL, 0.0, budget, "no hourly sync logged yet"
+                )
+            )
+            continue
+        age = _age_hours(now, last)
+        status = Status.FAIL if age > budget else Status.PASS
+        detail = f"last hourly sync {age:.1f}h ago, budget {budget:.0f}h"
+        results.append(CheckResult(source, INTRADAY_CHECK, "today", status, round(age, 2), budget, detail))
+    return results
 
 
 def token_events_sql(since: datetime) -> str:
@@ -64,8 +111,7 @@ def freshness_checks(
                 )
             )
             continue
-        last_at: datetime = last.replace(tzinfo=None) if isinstance(last, datetime) else last
-        age_hours = (now.replace(tzinfo=None) - last_at).total_seconds() / 3600
+        age_hours = _age_hours(now, last)
         if source in expired:
             status, detail = Status.FAIL, f"token expired: {expired[source]}"
         elif age_hours > budget:

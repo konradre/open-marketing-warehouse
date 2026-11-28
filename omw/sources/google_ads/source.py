@@ -60,13 +60,13 @@ def _entities_resource(client: GoogleAdsClient, customer_ids: Sequence[str]) -> 
     return clickhouse_adapter(resource, sort=["campaign_id"])
 
 
-def _sync_windows_resource(customer_ids: Sequence[str], window: Window) -> DltResource:
+def _sync_windows_resource(customer_ids: Sequence[str], window: Window, mode: str = "daily") -> DltResource:
     def rows() -> Iterator[dict[str, Any]]:
         loaded_at = datetime.now(tz=UTC)
         for customer_id in customer_ids:
             yield {
                 "customer_id": customer_id,
-                "mode": "daily",
+                "mode": mode,
                 "window_start": window.start,
                 "window_end": window.end,
                 "loaded_at": loaded_at,
@@ -101,6 +101,7 @@ def google_ads(
     entities: bool = True,
     client: GoogleAdsClient | None = None,
     today: date | None = None,
+    mode: str = "daily",
 ) -> Iterator[DltResource]:
     """Google Ads performance and campaign entities for ``window`` (default: the last 30 complete days).
 
@@ -131,4 +132,4 @@ def google_ads(
         yield _entities_resource(client, customers)
     for name in reports:
         yield _performance_resource(REPORTS[name], client, customers, window)
-    yield _sync_windows_resource(customers, window)
+    yield _sync_windows_resource(customers, window, mode)

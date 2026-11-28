@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
+from itertools import chain
 from typing import Any
 
 import dlt
@@ -12,6 +13,7 @@ from dlt.extract import DltResource
 
 from omw.sources.columns import column
 from omw.sources.stripe.client import StripeClient
+from omw.sources.stripe.events import EVENT_TYPES, latest_changes
 from omw.sources.stripe.objects import (
     BALANCE_TRANSACTION_COLUMNS,
     CUSTOMER_COLUMNS,
@@ -45,8 +47,13 @@ def stripe(
     invoice_window_days: int = INVOICE_WINDOW_DAYS,
     client: StripeClient | None = None,
     today: date | None = None,
+    mode: str = "daily",
 ) -> Iterator[DltResource]:
     """Stripe customers, subscriptions, recent invoices and balance transactions.
+
+    ``mode="today"`` (the hourly job) merges only the customers, subscriptions and invoices whose events
+    since yesterday say they changed (``omw.sources.stripe.events``); balance transactions are incremental in
+    both modes.
 
     ``client`` is injectable for tests; otherwise a REST client from ``api_key`` (a restricted key with
     read access to the four objects).
@@ -57,19 +64,38 @@ def stripe(
         client = StripeClient(api_key)
     stripe_client = client
     now = datetime.combine(today or date.today(), datetime.min.time(), tzinfo=UTC)
-    invoices_since = int((now - timedelta(days=invoice_window_days)).timestamp())
+    intraday = mode == "today"
+    invoices_since = int((now - timedelta(days=1 if intraday else invoice_window_days)).timestamp())
+    changed: dict[str, dict[str, dict[str, Any]]] = {}
+
+    def changes(table: str) -> Iterator[dict[str, Any]]:
+        if not changed:  # one pass over the events serves all three tables
+            events = chain.from_iterable(
+                stripe_client.list("events", {"type": kind, "created[gte]": invoices_since})
+                for kind in EVENT_TYPES
+            )
+            changed.update(latest_changes(events))
+        yield from changed[table].values()
 
     def customers() -> Iterator[dict[str, Any]]:
-        for obj in stripe_client.list("customers"):
+        listed = changes("customers") if intraday else stripe_client.list("customers")
+        for obj in listed:
             yield shape_customer(obj)
 
     def subscriptions() -> Iterator[dict[str, Any]]:
-        for obj in stripe_client.list("subscriptions", {"status": "all"}):
+        listed = (
+            changes("subscriptions") if intraday else stripe_client.list("subscriptions", {"status": "all"})
+        )
+        for obj in listed:
             yield shape_subscription(obj)
 
     def invoices() -> Iterator[dict[str, Any]]:
         # The first pull takes every invoice. The window is how long an invoice keeps changing, not where
         # history starts: with it alone, revenue before the first sync's window would never be loaded.
+        if intraday:  # never marks the history loaded: only a daily run lists every invoice
+            for obj in changes("invoices"):
+                yield shape_invoice(obj)
+            return
         state = dlt.current.resource_state()
         window = {"created[gte]": invoices_since} if state.get(HISTORY_LOADED) else {}
         for obj in stripe_client.list("invoices", window):
@@ -99,7 +125,7 @@ def stripe(
 
     def sync_windows() -> Iterator[dict[str, Any]]:
         yield {
-            "mode": "daily",
+            "mode": mode,
             "invoices_since": datetime.fromtimestamp(invoices_since, tz=UTC),
             "loaded_at": datetime.now(tz=UTC),
         }

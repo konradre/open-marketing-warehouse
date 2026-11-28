@@ -1,7 +1,9 @@
-"""Meta Ads sync entry points: ``daily`` (7-day re-pull) and ``weekly`` (28-day reconcile).
+"""Meta Ads sync entry points: ``daily`` (7-day re-pull), ``weekly`` (28-day reconcile) and ``today``
+(yesterday and today, for the hourly job).
 
     uv run python -m omw.pipelines.meta_ads daily [--level campaign|ad ...]
     uv run python -m omw.pipelines.meta_ads weekly
+    uv run python -m omw.pipelines.meta_ads today
 
 The pacer wraps the SDK session (DESIGN.md §5). A pacer stop ends the run cleanly with the complete days it
 has, exit code 0, and the reason in ``ops.pacing_events``; it writes no row to the sync log, so a source
@@ -29,6 +31,7 @@ from omw.pipelines.sync_log import run_then_log
 from omw.sources.meta_ads import SOURCE_NAME, InsightsLevel, SyncMode, check_token, meta_ads
 from omw.sources.meta_ads.settings import BREAKDOWNS, LEVEL_REPORT
 from omw.sources.meta_ads.token import TokenExpiredError
+from omw.sources.windows import intraday_today
 
 log = logging.getLogger(__name__)
 
@@ -214,7 +217,9 @@ def _record(pipeline: dlt.Pipeline, events: Sequence[PacingEvent], apply_sql: bo
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Meta Ads sync")
     parser.add_argument(
-        "mode", choices=("daily", "weekly"), help="daily: 7-day re-pull; weekly: 28-day reconcile"
+        "mode",
+        choices=("daily", "weekly", "today"),
+        help="daily: 7-day re-pull; weekly: 28-day reconcile; today: yesterday and today, hourly",
     )
     parser.add_argument(
         "--level", action="append", choices=("campaign", "ad"), help="insights level(s); default campaign"
@@ -232,11 +237,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     account_ids = [str(a) for a in dlt.config["sources.meta_ads.account_ids"]]
-    leads = bool(args.leads or dlt.config.get("sources.meta_ads.leads", bool))
-    levels: list[InsightsLevel] = args.level or list(
-        dlt.config.get("sources.meta_ads.levels", list) or ["campaign"]
+    intraday = args.mode == "today"
+    # The hourly run keeps to ``today_levels`` (campaign unless set) and leaves breakdowns and leads to the
+    # daily one unless asked on the command line: each level or breakdown is one more report job per day of
+    # window, every hour.
+    leads = bool(args.leads or (not intraday and dlt.config.get("sources.meta_ads.leads", bool)))
+    levels: list[InsightsLevel] = args.level or (
+        list(dlt.config.get("sources.meta_ads.today_levels", list) or ["campaign"])
+        if intraday
+        else list(dlt.config.get("sources.meta_ads.levels", list) or ["campaign"])
     )
-    breakdowns: list[str] = args.breakdown or list(dlt.config.get("sources.meta_ads.breakdowns", list) or [])
+    breakdowns: list[str] = args.breakdown or (
+        [] if intraday else list(dlt.config.get("sources.meta_ads.breakdowns", list) or [])
+    )
     expires_at = dlt.config.get("sources.meta_ads.token_expires_at", str)
     result = run(
         build_pipeline(),
@@ -246,6 +259,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         token_expires_at=expires_at,
         breakdowns=breakdowns,
         leads=leads,
+        today=intraday_today() if intraday else None,
     )
     log.info("%s sync loaded %s", args.mode, result.counts)
     if result.stopped is not None:

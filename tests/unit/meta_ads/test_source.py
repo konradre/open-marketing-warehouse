@@ -29,9 +29,13 @@ def _source(account: FakeAccount, pacer: MetaPacer, **kwargs: Any) -> Any:
 
 
 def test_cadences_end_yesterday() -> None:
-    assert CADENCES == {"daily": 7, "weekly": 28}
+    assert CADENCES == {"daily": 7, "weekly": 28, "today": 2}
     assert cadence_window("daily", TODAY) == Window(date(2026, 9, 27), date(2026, 10, 3))
     assert cadence_window("weekly", TODAY) == Window(date(2026, 9, 6), date(2026, 10, 3))
+
+
+def test_today_cadence_ends_today() -> None:
+    assert cadence_window("today", TODAY) == Window(date(2026, 10, 3), TODAY)
 
 
 def test_resources_and_hints(account: FakeAccount, pacer: MetaPacer) -> None:

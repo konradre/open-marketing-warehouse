@@ -6,7 +6,16 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
-from omw.scheduler.jobs import JOBS, SOURCES, build_plan, enabled_sources, job_named
+from omw.checks.freshness import INTRADAY_SOURCES as FRESHNESS_INTRADAY
+from omw.scheduler.jobs import (
+    INTRADAY_SOURCES,
+    JOBS,
+    SOURCES,
+    build_plan,
+    enabled_sources,
+    intraday_sources,
+    job_named,
+)
 from omw.scheduler.schedule import Schedule, ScheduleError, parse
 from omw.sources.meta_ads.cadences import CADENCES
 
@@ -95,8 +104,20 @@ def test_the_default_plan_runs_every_source_on_its_cadence() -> None:
     assert plan["meta_ads_daily"].job.argv == ("daily",) and CADENCES["daily"] == 7
     assert plan["meta_ads_weekly"].job.argv == ("weekly",) and CADENCES["weekly"] == 28
     assert not plan["meta_ads_weekly"].schedule.daily and len(plan["meta_ads_weekly"].schedule.weekdays) == 1
-    for name in ("search_console", "google_ads", "ga4", "stripe", "linkedin_ads", "twenty", "backup"):
+    for name in ("search_console", "google_ads", "ga4", "stripe", "linkedin_ads", "backup"):
         assert plan[name].schedule.daily and not plan[name].schedule.hourly, name
+    # T16: yesterday and today every hour, beside the daily windows; Twenty is incremental and runs hourly.
+    hourly = ("meta_ads_today", "google_ads_today", "ga4_today", "stripe_today")
+    for name in hourly:
+        assert plan[name].schedule.hourly and plan[name].job.argv == ("today",) and plan[name].job.intraday, (
+            name
+        )
+    assert plan["twenty"].schedule.hourly and plan["twenty"].job.intraday
+    minutes = [plan[name].schedule.minute for name in (*hourly, "twenty", "checks")]
+    assert len(set(minutes)) == len(minutes)  # each hourly job has its own minute
+    assert set(INTRADAY_SOURCES) == {plan[name].job.source for name in hourly} == set(FRESHNESS_INTRADAY)
+    assert intraday_sources(list(plan.values())) == set(INTRADAY_SOURCES)
+    assert intraday_sources(build_plan({"meta_ads_today": "off"})) == set(INTRADAY_SOURCES) - {"meta_ads"}
     assert plan["checks"].schedule.hourly and plan["checks"].job.source == ""
     assert all(
         planned.job.module.startswith("omw.pipelines.") for planned in plan.values() if planned.job.source

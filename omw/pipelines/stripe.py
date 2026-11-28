@@ -1,5 +1,5 @@
-"""Stripe sync entry point: ``daily`` merges customers, subscriptions and recent invoices and appends new
-balance transactions.
+"""Stripe sync entry points: ``daily`` merges customers, subscriptions and recent invoices and appends new
+balance transactions; ``today`` (the hourly job) merges what Stripe's events say changed since yesterday.
 
     uv run python -m omw.pipelines.stripe daily
 """
@@ -18,6 +18,7 @@ import dlt
 
 from omw.pipelines.marts import SQL_DIR, apply_marts
 from omw.sources.stripe import SOURCE_NAME, stripe
+from omw.sources.windows import intraday_today
 
 log = logging.getLogger(__name__)
 
@@ -58,11 +59,16 @@ def run_daily(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Stripe sync")
-    parser.add_argument("mode", choices=("daily",))
-    parser.parse_args(argv)
+    parser.add_argument(
+        "mode",
+        choices=("daily", "today"),
+        help="daily: full merge; today: only what changed since yesterday (Stripe events), hourly",
+    )
+    args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    counts = run_daily(build_pipeline())
-    log.info("daily sync loaded %s", counts)
+    extra: dict[str, Any] = {"today": intraday_today(), "mode": "today"} if args.mode == "today" else {}
+    counts = run_daily(build_pipeline(), **extra)
+    log.info("%s sync loaded %s", args.mode, counts)
     return 0
 
 

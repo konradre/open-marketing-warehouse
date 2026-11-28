@@ -96,3 +96,23 @@ Owns `pyproject.toml`, `deploy/`, `.github/`, `sql/00_*`.
   opportunities, with cursor pagination and `updatedAt` incrementals.
 - A `marts` pipeline view by stage and by source/campaign key.
 - Fixtures shaped from Twenty's public API docs.
+
+## T16 — Intraday syncs (`t16-intraday`)
+
+Every rolling window ends yesterday, so today is never loaded. Re-pulling a whole window every hour would cost
+about 24 times the API calls (Meta runs one async report job per day of window, per account). Add a short
+window instead, next to the daily and weekly ones, which keep correcting restated days.
+
+- `intraday_window(today)`: yesterday and today, ending today (`omw/sources/windows.py`).
+- Mode `today` for Meta Ads, Google Ads, GA4 and Stripe (Stripe: the customers, subscriptions and invoices its
+  events since yesterday name, at their newest state, so an old invoice paid today counts; balance transactions
+  stay incremental). Each writes `mode = 'today'` to its sync log. `[intraday] timezone` sets the day.
+- Jobs `meta_ads_today`, `google_ads_today`, `ga4_today`, `stripe_today`, hourly by default; `twenty` (already
+  incremental) moves to hourly. `"off"` in `[schedule]` turns any of them off.
+- Freshness: the per-source check ignores `today` rows, so a failing daily or weekly re-pull still turns the
+  source stale. A separate `intraday_freshness` check (budget `[checks.intraday_freshness_hours]`, default 3)
+  covers each source whose today job is scheduled.
+- An hourly job is not retried (its next slot is the retry) and alerts only on news: a sync that starts
+  failing, or a post-sync check that newly fails. No hourly expiry warnings.
+- Metric layer: an answer whose window reaches today carries a caveat that the day is not over.
+- Re-run `omw eval report`; the scheduler smoke test runs the new jobs in fixture mode.

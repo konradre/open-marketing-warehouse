@@ -1,9 +1,10 @@
 """The job table and the plan: which job runs when.
 
 One job per source and cadence (DESIGN.md §5 for Meta's two; every other source re-fetches its own rolling
-window once a day), then the backup and its restore drill, and an hourly run of every check. The defaults
-are in UTC, early in the morning after the platforms have closed the previous day, and the jobs run one
-after another in table order.
+window once a day), the hourly ``*_today`` jobs that load yesterday and today (Twenty's one job is
+incremental and runs hourly), then the backup and its restore drill, and an hourly run of every check.
+The daily defaults are in UTC, early in the morning after the platforms have closed the previous day, and
+the jobs run one after another in table order.
 
 ``[schedule]`` in ``.dlt/config.toml`` moves or disables a job::
 
@@ -23,6 +24,7 @@ from typing import Any, Literal
 
 import dlt
 
+from omw.checks.freshness import DEFAULT_INTRADAY_BUDGET_HOURS
 from omw.scheduler.schedule import Schedule, ScheduleError, parse
 
 Kind = Literal["sync", "backup", "backup_verify", "checks"]
@@ -43,6 +45,9 @@ class Job:
     covers: tuple[str, ...] = ()
     """Jobs this one makes redundant on the days it runs (the weekly Meta reconcile re-fetches the days the
     daily re-pull would)."""
+    intraday: bool = False
+    """An hourly job: it re-fetches yesterday and today (or, for Twenty, what changed), alerts only on news
+    (a sync that starts failing, a check that newly fails) and is not retried; its next slot is the retry."""
 
 
 JOBS: tuple[Job, ...] = (
@@ -67,6 +72,16 @@ JOBS: tuple[Job, ...] = (
     ),
     Job("meta_ads_daily", "sync", "03:15", "7-day re-pull", "meta_ads", "omw.pipelines.meta_ads", ("daily",)),
     Job(
+        "meta_ads_today",
+        "sync",
+        "*:05",
+        "yesterday and today, hourly (campaign level unless today_levels says more)",
+        "meta_ads",
+        "omw.pipelines.meta_ads",
+        ("today",),
+        intraday=True,
+    ),
+    Job(
         "google_ads",
         "sync",
         "04:00",
@@ -75,7 +90,27 @@ JOBS: tuple[Job, ...] = (
         "omw.pipelines.google_ads",
         ("daily",),
     ),
+    Job(
+        "google_ads_today",
+        "sync",
+        "*:10",
+        "yesterday and today, hourly",
+        "google_ads",
+        "omw.pipelines.google_ads",
+        ("today",),
+        intraday=True,
+    ),
     Job("ga4", "sync", "04:15", "re-fetch the last 7 days", "ga4", "omw.pipelines.ga4", ("daily",)),
+    Job(
+        "ga4_today",
+        "sync",
+        "*:20",
+        "yesterday and today, hourly (GA4 marks today as still processing)",
+        "ga4",
+        "omw.pipelines.ga4",
+        ("today",),
+        intraday=True,
+    ),
     Job(
         "stripe",
         "sync",
@@ -84,6 +119,16 @@ JOBS: tuple[Job, ...] = (
         "stripe",
         "omw.pipelines.stripe",
         ("daily",),
+    ),
+    Job(
+        "stripe_today",
+        "sync",
+        "*:35",
+        "merge what Stripe's events say changed since yesterday; append balance transactions, hourly",
+        "stripe",
+        "omw.pipelines.stripe",
+        ("today",),
+        intraday=True,
     ),
     Job(
         "linkedin_ads",
@@ -97,11 +142,12 @@ JOBS: tuple[Job, ...] = (
     Job(
         "twenty",
         "sync",
-        "05:00",
-        "everything changed since the last run",
+        "*:25",
+        "everything changed since the last run, hourly",
         "twenty",
         "omw.pipelines.twenty",
         ("daily",),
+        intraday=True,
     ),
     Job("backup", "backup", "06:00", "back up raw, marts and ops; keep the newest few"),
     Job(
@@ -119,6 +165,9 @@ JOBS: tuple[Job, ...] = (
 )
 JOB_NAMES = tuple(job.name for job in JOBS)
 SOURCES = tuple(dict.fromkeys(job.source for job in JOBS if job.source))
+INTRADAY_SOURCES = tuple(dict.fromkeys(job.source for job in JOBS if job.argv == ("today",)))
+"""Sources with a ``today`` job: their sync log carries ``mode = 'today'`` rows, which the per-source
+freshness check leaves to ``intraday_freshness``."""
 
 
 @dataclass(frozen=True)
@@ -173,6 +222,21 @@ def configured_schedule() -> dict[str, Any]:
 
 def read_plan() -> list[Planned]:
     return build_plan(configured_schedule())
+
+
+def intraday_sources(plan: list[Planned]) -> set[str]:
+    """Sources whose ``today`` job is scheduled."""
+    return {planned.job.source for planned in plan if planned.job.argv == ("today",)}
+
+
+def intraday_budgets(plan: list[Planned] | None = None) -> dict[str, float]:
+    """Hours since the last hourly run before ``intraday_freshness`` fails, for each source whose ``today``
+    job is scheduled (``[checks.intraday_freshness_hours]``; 3 unless set)."""
+    configured = dlt.config.get("checks.intraday_freshness_hours", dict) or {}
+    sources = intraday_sources(read_plan() if plan is None else plan)
+    return {
+        source: float(configured.get(source, DEFAULT_INTRADAY_BUDGET_HOURS)) for source in sorted(sources)
+    }
 
 
 def enabled_sources(plan: list[Planned]) -> set[str]:
