@@ -15,7 +15,7 @@ from omw.eval.generate.campaigns import CAMPAIGNS, LINKEDIN_ACCOUNT, META_ACCOUN
 from omw.eval.generate.linkedin import linkedin_creatives
 from omw.eval.generate.rng import Rng
 from omw.eval.generate.stripe import EPOCH, FIELDS, NONE, attribution, resolve
-from omw.eval.world import END, Row, World, days
+from omw.eval.world import END, NOW, Row, World, days
 
 ADJECTIVES = (
     "Amber",
@@ -56,15 +56,19 @@ def _attribution(rng: Rng, probability: float, *keys: object) -> tuple[str, str,
 
 
 def _stamps(created: datetime, deleted: bool = False, last: datetime | None = None) -> Row:
-    """A deleted record goes three days after it was created, or an hour after ``last`` (its last change)
-    when that comes later: Twenty records no change on a trashed record."""
+    """A record is touched a day after it was created and again at ``last`` (its last change), so its
+    ``updated_at`` is never earlier than a change the feed records. A deleted record goes three days after
+    it was created, or an hour after its last change when that comes later: Twenty records no change on a
+    trashed record. Nothing is stamped after the sync (``NOW``): a touch or a deletion still to come has not
+    happened yet when the pipelines last ran."""
+    touched = max(created + timedelta(days=1), last or created)
     gone = created + timedelta(days=3)
     if last:
         gone = max(gone, last + timedelta(hours=1))
     return {
         "created_at": created,
-        "updated_at": created + timedelta(days=1),
-        "deleted_at": gone if deleted else EPOCH,
+        "updated_at": min(touched, NOW),
+        "deleted_at": gone if deleted and gone <= NOW else EPOCH,
     }
 
 
@@ -192,9 +196,9 @@ def _timeline(
         events.append(("opportunity.updated", "updated", moved, "NEW", deal["stage"]))
     for index, (event, action, at, before, after) in enumerate(events):
         member = rng.pick(MEMBERS, *key, "member", index)
-        deleted = rng.chance(0.03, *key, "event_deleted", index)
         event_id = _uuid(7, int(str(deal["id"])[-12:]) * 10 + index)
         diff = {"diff": {"stage": {"before": before, "after": after}}} if after else {}
+        stamps = _stamps(at, rng.chance(0.03, *key, "event_deleted", index))
         world.add_raw(
             "twenty___timeline_activities",
             [
@@ -212,11 +216,11 @@ def _timeline(
                     "member_id": member,
                     "opportunity_id": deal["id"],
                     "properties": json.dumps(diff, sort_keys=True) if diff else "",
-                    **_stamps(at, deleted),
+                    **stamps,
                 }
             ],
         )
-        if deleted:
+        if stamps["deleted_at"] != EPOCH:
             continue
         world.add(
             "twenty_timeline",
@@ -264,12 +268,12 @@ def _activity(
             key = ("activity", number)
             kind = "task" if rng.chance(0.5, *key, "kind") else "note"
             created = datetime(day.year, day.month, day.day, rng.integer(8, 18, *key, "hour"), 30 + slot)
-            deleted = rng.chance(0.05, *key, "deleted")
+            stamps = _stamps(created, rng.chance(0.05, *key, "deleted"))
             activity_id = _uuid(4 if kind == "note" else 5, number)
             status = rng.weighted((("TODO", 0.4), ("IN_PROGRESS", 0.2), ("DONE", 0.4)), *key, "status")
             author = rng.pick(MEMBERS, *key, "author")
             base = {"source": "twenty", "id": activity_id, "title": f"{kind} {number}", "body": ""}
-            base |= {"created_by": author, **_stamps(created, deleted)}
+            base |= {"created_by": author, **stamps}
             if kind == "note":
                 world.add_raw("twenty___notes", [base])
             else:
@@ -293,7 +297,7 @@ def _activity(
                 target["note_id" if kind == "note" else "task_id"] = activity_id
                 world.add_raw(f"twenty___{kind}_targets", [target])
             number += 1
-            if deleted:
+            if stamps["deleted_at"] != EPOCH:
                 continue
             for person_id, company_id, opportunity_id in targets or [("", "", "")]:
                 deal_row = opportunities.get(opportunity_id)

@@ -89,11 +89,6 @@ def test_split_rejects_all_zero_weights() -> None:
         split(4, [0.0, 0.0])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: split() checks only that the weights' sum is positive, so a negative weight yields a "
-    "negative part",
-)
 def test_split_rejects_a_negative_weight_instead_of_returning_a_negative_part() -> None:
     """The error message says "weights must be positive" and the docstring promises whole numbers that a
     breakdown grain can sum to its parent with; a negative impression count is neither."""
@@ -122,10 +117,6 @@ def test_a_period_holds_both_of_its_edges_and_not_the_days_beside_them() -> None
     assert "2026-09-15" not in SEP and None not in SEP and 20260915 not in SEP
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: Period.__contains__ compares a datetime (a date subclass) with a date and raises TypeError",
-)
 def test_a_period_answers_for_a_timestamp_instead_of_raising() -> None:
     """``__contains__`` takes any object and returns a bool; a timestamp on a day of the period is inside
     it, one on the day after is not."""
