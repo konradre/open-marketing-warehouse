@@ -54,9 +54,6 @@ def test_odd_result_cells_become_a_number_or_nothing(raw: object, value: float |
     assert number(raw) == value
 
 
-@pytest.mark.xfail(
-    strict=True, reason="BUG: a NULL label from the warehouse becomes the text 'None', not (none)"
-)
 def test_a_null_label_in_a_sql_result_is_the_blank_label() -> None:
     """The answer format asks for an empty label as ``(none)``; a NULL label is an empty one."""
     box = FakeToolbox("sql", [{"columns": ["k", "v"], "rows": [[None, 4], ["a", 1]]}])
