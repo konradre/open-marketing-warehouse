@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, tzinfo
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import dlt
 import requests
@@ -225,8 +226,21 @@ def _sync_windows_resource(
     return clickhouse_adapter(resource, sort=["account_id", "window_start"])
 
 
-def account_currency(account: Any) -> str:
-    """The account's currency, from the object if it carries it, else one small API call."""
+def account_timezone(name: Any) -> tzinfo:
+    """The ad account's reporting time zone from its ``timezone_name`` (IANA); UTC when Meta sends none."""
+    if not name:
+        return UTC
+    try:
+        return ZoneInfo(str(name))
+    except (ZoneInfoNotFoundError, ValueError) as error:
+        raise ValueError(f"meta_ads: unknown ad account timezone_name {name!r}") from error
+
+
+def account_settings(account: Any, with_timezone: bool = False) -> tuple[str, tzinfo]:
+    """The account's currency and, with ``with_timezone`` (leads), its time zone: from the object if it
+    carries them, else one small API call. Meta reports insights in the account's day already; leads
+    come as UTC instants and are dated in that same day. Without ``with_timezone`` the zone is UTC."""
+    fields = ["currency", "timezone_name"] if with_timezone else ["currency"]
     data = (
         export(account)
         if hasattr(account, "export_all_data")
@@ -234,10 +248,10 @@ def account_currency(account: Any) -> str:
         if isinstance(account, dict)
         else {}
     )
-    if data.get("currency"):
-        return str(data["currency"])
-    fetched = account.api_get(fields=["currency"])
-    return str(export(fetched).get("currency", ""))
+    if not all(data.get(field) for field in fields):
+        data = {**data, **export(account.api_get(fields=fields))}
+    timezone = account_timezone(data.get("timezone_name")) if with_timezone else UTC
+    return str(data.get("currency") or ""), timezone
 
 
 @dlt.source(name=SOURCE_NAME, max_table_nesting=0)
@@ -300,7 +314,9 @@ def meta_ads(
             for account_id in account_ids
         }
     window = window or cadence_window(mode, today or date.today())
-    currencies = {account_id: account_currency(account) for account_id, account in accounts.items()}
+    settings = {account_id: account_settings(account, leads) for account_id, account in accounts.items()}
+    currencies = {account_id: currency for account_id, (currency, _) in settings.items()}
+    timezones = {account_id: timezone for account_id, (_, timezone) in settings.items()}
 
     for name in entities:
         yield _entity_resource(name, accounts, pacer, page_size, entity_states)
@@ -312,7 +328,7 @@ def meta_ads(
         )
     if leads:
         yield leads_resource(
-            accounts, page_size, lambda name, items: _paced(pacer, name, items), lead_fetcher
+            accounts, page_size, lambda name, items: _paced(pacer, name, items), lead_fetcher, timezones
         )
     yield _sync_windows_resource(
         list(accounts), window, mode, [*levels, *breakdowns, *(["leads"] if leads else [])]
