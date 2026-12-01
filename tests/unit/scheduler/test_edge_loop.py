@@ -169,10 +169,6 @@ def test_a_retry_waits_for_the_pause_after_the_latest_attempt_not_the_first(
     assert loop.tick() == {"ga4": 0}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: an hourly job whose process crashes every hour alerts job_crashed every hour, not once",
-)
 def test_an_hourly_job_that_keeps_crashing_alerts_once(store: MemoryStore, notifier: Notifier) -> None:
     """``Job.intraday``: an hourly job alerts only on news. A job killed for memory every hour is news the
     first hour; the next 23 crashes of the day are the same news (DEPLOY.md: "A dead token alerts once, not

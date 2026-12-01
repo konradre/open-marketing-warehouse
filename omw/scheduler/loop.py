@@ -189,9 +189,19 @@ class Scheduler:
                 self._record(store, job, RunStatus.CRASHED, slot, what)
                 if left:
                     log.warning("%s %s; %d more attempt(s) to come", job.name, what, left)
+                elif self._already_failing(planned, slot, states.get(job.name)):
+                    log.warning("%s %s again; alerted when it started failing", job.name, what)
                 else:
                     self.notifier.send(Alert("job_crashed", "error", job.name, what, job.source))
         return codes
+
+    @staticmethod
+    def _already_failing(planned: Planned, slot: datetime, before: SlotState | None) -> bool:
+        """Whether an hourly job's crash is old news: every attempt at its previous slot failed or crashed,
+        and that slot already alerted. An hourly job alerts on news only, or a job killed for memory every
+        hour would alert 24 times a day."""
+        hourly = planned.job.intraday or planned.schedule.hourly
+        return hourly and before is not None and before.slot < slot and not before.settled
 
     def _record(self, store: RunStore, job: Job, status: RunStatus, slot: datetime, detail: str) -> None:
         at = self.clock()
