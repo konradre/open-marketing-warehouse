@@ -81,7 +81,7 @@ def _pipeline_cac_by_key(world: World) -> dict[str, float]:
 def _roas_by_day(world: World) -> dict[str, float]:
     earned = by(world.rows("stripe_revenue", date=LAST_7, currency="USD"), "date", "amount")
     spent = by(ad_rows(world, LAST_7, "USD"), "date", "spend")
-    return {day: earned.get(day, 0.0) / amount for day, amount in spent.items()}
+    return {day: earned.get(day, 0.0) / amount for day, amount in spent.items() if amount}
 
 
 def _fan_out(period: Period, top: str, bottom: str = "sum(toFloat64(c.spend))") -> str:

@@ -7,7 +7,7 @@ from functools import partial
 from omw.eval.questions.base import MetricStep as M
 from omw.eval.questions.base import Question
 from omw.eval.truth import by, count_by, distinct, first, ratio, total
-from omw.eval.world import AUG, Q3, SEP
+from omw.eval.world import AUG, Q3, SEP, World
 
 R = partial(Question, category="revenue")
 P = partial(Question, category="pipeline")
@@ -17,6 +17,16 @@ BALANCE = "marts.stripe_balance"
 PIPELINE = "marts.twenty_pipeline"
 TIMELINE = "marts.twenty_timeline"
 NET = "('charge', 'refund', 'dispute', 'dispute_reversal')"
+
+
+def _win_rate_q3(world: World) -> float | None:
+    """Won opportunities as a percentage of those created in Q3; undefined when none were created."""
+    share = ratio(
+        len(world.rows("twenty_pipeline", date=Q3, stage="CUSTOMER")),
+        len(world.rows("twenty_pipeline", date=Q3)),
+    )
+    return None if share is None else 100 * share
+
 
 REVENUE_QUESTIONS: tuple[Question, ...] = (
     R(
@@ -323,16 +333,7 @@ PIPELINE_QUESTIONS: tuple[Question, ...] = (
         ),
         shape="scalar",
         unit="percent",
-        truth=lambda w: (
-            100
-            * (
-                ratio(
-                    len(w.rows("twenty_pipeline", date=Q3, stage="CUSTOMER")),
-                    len(w.rows("twenty_pipeline", date=Q3)),
-                )
-                or 0
-            )
-        ),
+        truth=_win_rate_q3,
         sql=f"SELECT 100 * countIf(stage = 'CUSTOMER') / count() FROM {PIPELINE} WHERE {Q3.sql()}",
         metrics=(M(("won_opportunities", "opportunities"), Q3, divide_by="opportunities", scale=100),),
     ),
