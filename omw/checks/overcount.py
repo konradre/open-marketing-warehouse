@@ -189,6 +189,7 @@ def overcount_checks(
     tolerance: float = TOLERANCE,
 ) -> list[CheckResult]:
     since = today - timedelta(days=window_days)
+    percent = f"{tolerance * 100:g}%"  # as configured: 0.1% stays 0.1%, never rounded to a whole percent
     results: list[CheckResult] = []
     for rule in rules:
         if existing_views is not None and (
@@ -204,11 +205,11 @@ def overcount_checks(
         elif failing:
             status = Status.FAIL
             detail = "; ".join(
-                f"{v} of {groups} groups exceed core by more than {tolerance:.0%} on {m}" for m, v in failing
+                f"{v} of {groups} groups exceed core by more than {percent} on {m}" for m, v in failing
             )
         else:
             status = Status.PASS
-            detail = f"{groups} groups within {tolerance:.0%} of core on {', '.join(rule.measures)}"
+            detail = f"{groups} groups within {percent} of core on {', '.join(rule.measures)}"
         results.append(
             CheckResult(rule.source, "overcount", rule.report, status, ratio, 1 + tolerance, detail)
         )
