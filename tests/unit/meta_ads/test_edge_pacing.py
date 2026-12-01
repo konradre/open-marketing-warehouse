@@ -251,11 +251,6 @@ def test_the_access_token_rides_on_every_request(backoff: list[float]) -> None:
     assert "access_token=synthetic-token" in str(responses.calls[0].request.url)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: the retrying send sits inside the pacer, so a 429 rate-limit error is retried before the "
-    "pacer sees it",
-)
 @responses.activate
 def test_a_rate_limit_error_on_a_429_is_a_stop_without_a_retry(backoff: list[float]) -> None:
     """DESIGN.md §5: at the limit, error 4 is a stop, never a retry storm. The pacer must see the first
