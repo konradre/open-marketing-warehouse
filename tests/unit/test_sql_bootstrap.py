@@ -75,6 +75,8 @@ def test_grants_match_the_boundary() -> None:
 
 def test_bootstrap_script_substitutes_both_placeholders() -> None:
     script = (SQL.parent / "deploy/clickhouse/initdb/00_omw_bootstrap.sh").read_text()
-    assert "__OMW_PIPELINE_PASSWORD__|${OMW_PIPELINE_PASSWORD}" in script
-    assert "__OMW_AGENT_PASSWORD__|${OMW_AGENT_PASSWORD}" in script
+    # Each placeholder is replaced by its own variable, escaped for a SQL string (not sed: see
+    # tests/unit/cli_sql/test_edge_deploy_scripts.py for the passwords sed mangled).
+    assert '__OMW_PIPELINE_PASSWORD__/"$(sql_string "${OMW_PIPELINE_PASSWORD}")"' in script
+    assert '__OMW_AGENT_PASSWORD__/"$(sql_string "${OMW_AGENT_PASSWORD}")"' in script
     assert 'files=("$SQL_DIR"/00_*.sql)' in script

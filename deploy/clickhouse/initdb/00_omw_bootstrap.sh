@@ -27,16 +27,14 @@ sql_string() {
   value=${value//"$sq"/"$bs$sq"}
   printf '%s' "$value"
 }
-pipeline_password=$(sql_string "$OMW_PIPELINE_PASSWORD")
-agent_password=$(sql_string "$OMW_AGENT_PASSWORD")
 
 for f in "${files[@]}"; do
   echo "omw bootstrap: applying $f"
   sql=""
   IFS= read -r -d '' sql < "$f" || true
   # A quoted replacement is literal: bash 5.2 patsub_replacement does not expand & inside quotes.
-  sql=${sql//__OMW_PIPELINE_PASSWORD__/"$pipeline_password"}
-  sql=${sql//__OMW_AGENT_PASSWORD__/"$agent_password"}
+  sql=${sql//__OMW_PIPELINE_PASSWORD__/"$(sql_string "${OMW_PIPELINE_PASSWORD}")"}
+  sql=${sql//__OMW_AGENT_PASSWORD__/"$(sql_string "${OMW_AGENT_PASSWORD}")"}
   printf '%s' "$sql" | "${client[@]}"
 done
 echo "omw bootstrap: done"
