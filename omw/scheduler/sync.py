@@ -163,7 +163,7 @@ def run_job(
     checks: CheckRun | None = None
     known: _Known | None = None
     if job.intraday and client is not None:
-        known = _known_failures(job, client)
+        known = _known_failures(job, client, outcome.slot)
     if job.kind == "sync" and client is not None:
         try:
             checks = _checks(job, mode, client)
@@ -196,21 +196,28 @@ def run_job(
 
 @dataclass(frozen=True)
 class _Known:
-    """What an hourly job's alerts compare against: whether its previous run failed, and the checks already
-    failing before this run. An hourly job alerts on news only, or a dead token would alert 24 times a day."""
+    """What an hourly job's alerts compare against: whether its run for an earlier slot failed, and the checks
+    already failing before this run. An hourly job alerts on news only, or a dead token would alert 24 times
+    a day."""
 
     sync_failing: bool
     checks_failing: frozenset[tuple[str, str, str]]
     last_slot: datetime | None = None
 
 
-def _known_failures(job: Job, client: Any) -> _Known:
-    """Each half on its own: a history that cannot be read makes its alerts news, never silences them."""
+def _known_failures(job: Job, client: Any, slot: datetime) -> _Known:
+    """Each half on its own: a history that cannot be read makes its alerts news, never silences them.
+
+    An earlier attempt at this same ``slot`` is not an earlier failure: it stayed quiet because the loop
+    promised another attempt, so the slot's failure is still news when its last attempt fails too.
+    """
     sync_failing = False
     last_slot: datetime | None = None
     try:
         last = RunStore(client).last_runs().get(job.name)
-        sync_failing = last is not None and last.status == RunStatus.FAILED
+        sync_failing = (
+            last is not None and last.status == RunStatus.FAILED and instant(last.slot) != instant(slot)
+        )
         last_slot = last.slot if last is not None else None
     except Exception:  # noqa: BLE001 - no run history: a failure is news
         log.debug("no earlier runs of %s to compare alerts with", job.name, exc_info=True)
@@ -231,7 +238,7 @@ def _alert(
     known: _Known | None = None,
 ) -> None:
     if job.intraday:
-        _alert_news(job, outcome, checks, notifier, known)
+        _alert_news(job, outcome, checks, notifier, known, retries_left)
         return
     if outcome.status is RunStatus.FAILED and retries_left > 0:
         log.warning("%s failed; the scheduler will try again (%d more attempt(s))", job.name, retries_left)
@@ -258,19 +265,27 @@ def _alert(
 
 
 def _alert_news(
-    job: Job, outcome: Outcome, checks: CheckRun | None, notifier: Notifier, known: _Known | None
+    job: Job,
+    outcome: Outcome,
+    checks: CheckRun | None,
+    notifier: Notifier,
+    known: _Known | None,
+    retries_left: int = 0,
 ) -> None:
     """An hourly job's alerts: a sync that starts failing, and the post-sync checks that newly fail. Expiry
     warnings are left to the daily jobs; a source whose only sync is hourly (Twenty) warns once a day, from
-    its first run of the UTC day."""
+    its first run of the UTC day. On a daily schedule the loop retries it, and a failed sync waits for the
+    last attempt like any other job's."""
     last_slot = known.last_slot if known is not None else None
-    first_today = last_slot is None or last_slot.date() != outcome.slot.date()
+    first_today = last_slot is None or instant(last_slot).date() != instant(outcome.slot).date()
     if job.argv != ("today",) and first_today and checks is not None:
         for result in checks.warned:
             if result.check == EXPIRY_CHECK:
                 notifier.send(Alert("expiry_warning", "warning", job.name, result.detail, job.source))
     if outcome.status is RunStatus.FAILED:
-        if known is None or not known.sync_failing:
+        if retries_left > 0:
+            log.warning("%s failed; %d more attempt(s) to come", job.name, retries_left)
+        elif known is None or not known.sync_failing:
             notifier.send(
                 Alert(
                     "sync_failed",

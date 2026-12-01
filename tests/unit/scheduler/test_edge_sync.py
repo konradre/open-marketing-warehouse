@@ -120,10 +120,6 @@ def test_an_hourly_today_job_leaves_expiry_warnings_to_the_daily_job(
     assert kinds(notifier) == [("expiry_warning", "stripe")]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: Twenty's once-a-UTC-day expiry warning compares the slot's local date, not its UTC date",
-)
 def test_a_slot_given_with_an_offset_is_judged_on_its_utc_day(
     warehouse: FakeWarehouse, notifier: Notifier, checks_return: list[CheckRun]
 ) -> None:
@@ -173,10 +169,6 @@ def test_twenty_on_a_daily_schedule_is_given_retries_by_the_loop() -> None:
     assert loop._retries(twenty) == 2
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: an intraday job on a daily schedule alerts on its first failed attempt despite retries_left",
-)
 def test_an_intraday_job_with_retries_left_alerts_once_after_its_last_attempt(
     notifier: Notifier, checks_return: list[CheckRun]
 ) -> None:
