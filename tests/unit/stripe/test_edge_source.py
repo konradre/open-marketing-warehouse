@@ -242,11 +242,6 @@ def test_the_newest_event_wins_in_any_listing_order() -> None:
         assert latest_changes(events)["invoices"] == {"in_T2": newer}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: latest_changes drops customer.subscription.deleted (a cancellation), so an older event's "
-    "stale 'active' state wins over the newest one",
-)
 def test_a_subscription_cancelled_after_an_update_is_not_merged_at_its_older_state() -> None:
     """Stripe sends ``customer.subscription.deleted`` when a subscription ends; its object is the subscription
     with ``status: canceled`` and it stays listed (``status=all``). ``latest_changes`` promises each object
