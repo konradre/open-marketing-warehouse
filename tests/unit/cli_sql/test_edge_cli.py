@@ -290,7 +290,6 @@ def test_set_with_an_empty_key_fails_with_an_exit_code_not_a_traceback(
     assert fake.writes == []
 
 
-@pytest.mark.xfail(strict=True, reason="BUG: `campaign-keys set` accepts any source, though only three exist")
 def test_set_rejects_a_source_that_has_no_campaign_table(monkeypatch: pytest.MonkeyPatch) -> None:
     """The help names meta_ads, google_ads and linkedin_ads; a typo (``meta-ads``) writes a manual row that
     no campaign ever matches, and the compiler silently keeps the ``<source>:<id>`` fallback."""
@@ -315,7 +314,6 @@ def test_list_prints_one_tab_separated_row_per_mapping(
     assert "WHERE" not in warehouse.queries[-1]
 
 
-@pytest.mark.xfail(strict=True, reason="BUG: list_campaign_keys pastes --source into the SQL unescaped")
 def test_list_source_with_a_quote_cannot_change_the_query(warehouse: FakeWarehouse) -> None:
     """``--source`` is user input; a ``'`` in it must stay inside the string literal (escaped, or sent as a
     query parameter), not end it."""
