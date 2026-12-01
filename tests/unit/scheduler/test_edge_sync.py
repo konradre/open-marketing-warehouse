@@ -190,6 +190,41 @@ def test_an_intraday_job_with_retries_left_alerts_once_after_its_last_attempt(
     assert kinds(notifier) == [("sync_failed", "twenty")]
 
 
+def test_an_intraday_job_on_a_daily_schedule_that_keeps_failing_alerts_once(
+    notifier: Notifier, checks_return: list[CheckRun]
+) -> None:
+    """Yesterday's slot of Twenty (``"05:00"``) failed and alerted. Today a failure is old news on every
+    attempt: whatever the retries (the loop's three attempts, or one under ``schedule run --once``), and
+    whether or not an earlier attempt today is the latest run."""
+    yesterday = SLOT - timedelta(days=1)
+    failed_yesterday = ["twenty", "failed", unix(yesterday), unix(yesterday), "PermissionError: revoked"]
+    failed_today = ["twenty", "failed", unix(SLOT), unix(SLOT), "PermissionError: revoked"]
+    for latest, left in ((failed_yesterday, 2), (failed_today, 1), (failed_today, 0), (failed_yesterday, 0)):
+        warehouse = FakeWarehouse()
+        history(warehouse, [list(latest)])
+        warehouse.answers.insert(0, (lambda sql: "slot < " in sql, [list(failed_yesterday)]))
+        mode = Mode(warehouse, PermissionError("revoked"))
+        run_job(job_named("twenty"), mode, notifier, SLOT, "schedule", retries_left=left)
+    assert notifier.sent == []
+
+
+def test_the_run_before_a_slot_is_the_latest_attempt_at_an_earlier_slot(warehouse: FakeWarehouse) -> None:
+    from omw.scheduler.runs import RunStore
+
+    earlier = SLOT - timedelta(hours=1)
+    warehouse.when("slot < ", [["stripe_today", "crashed", unix(earlier), unix(earlier), "ran out of time"]])
+    found = RunStore(warehouse).last_before("stripe_today", SLOT)
+    assert found is not None and (found.status, found.slot) == ("crashed", earlier)
+    sql = next(q for q in warehouse.queries if "slot < " in q)
+    assert "job = 'stripe_today'" in sql and f"toDateTime({unix(SLOT)})" in sql
+
+    same = FakeWarehouse()
+    same.when("slot < ", [["stripe_today", "failed", unix(SLOT), unix(SLOT), "503"]])
+    assert RunStore(same).last_before("stripe_today", SLOT) is None  # never this slot's own attempts
+    with pytest.raises(ValueError, match="job name"):
+        RunStore(warehouse).last_before("x' OR 1=1 --", SLOT)
+
+
 def test_only_dlt_bookkeeping_loaded_is_zero_rows_not_a_negative_or_a_failure(
     warehouse: FakeWarehouse, notifier: Notifier, checks_return: list[CheckRun]
 ) -> None:

@@ -7,7 +7,7 @@ from datetime import datetime
 import pytest
 
 from omw.scheduler.notify import Notifier
-from omw.scheduler.runs import RETRYABLE, Outcome, SlotState
+from omw.scheduler.runs import RETRYABLE, LastRun, Outcome, SlotState
 from tests.unit.checks.conftest import FakeWarehouse
 
 
@@ -35,6 +35,16 @@ class MemoryStore:
             settled = any(o.status not in RETRYABLE for o in tries)
             found[job] = SlotState(slot, len(tries), settled, max(o.finished_at for o in tries))
         return found
+
+    def last_before(self, job: str, slot: datetime) -> LastRun | None:
+        if self.down:
+            raise ConnectionError("warehouse is down")
+        earlier = [o for o in self.outcomes if o.job == job and o.slot < slot]
+        if not earlier:
+            return None
+        latest = max(o.slot for o in earlier)
+        last = [o for o in earlier if o.slot == latest][-1]  # recorded in the order they ran
+        return LastRun(str(last.status), last.started_at, last.slot, last.detail)
 
     def statuses(self) -> list[tuple[str, str]]:
         return [(outcome.job, str(outcome.status)) for outcome in self.outcomes]

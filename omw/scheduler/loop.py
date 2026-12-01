@@ -7,7 +7,8 @@ while the host was down; a slot missed for days is caught up once, not once per 
 A job that failed (it raised, or its process died) is tried again for the same slot after a pause, a
 bounded number of times: most failures of a pull are an API having a bad minute. An hourly job is not: its
 next slot is the retry. The hook stays quiet
-until the last attempt has failed too. A failed check is never retried.
+until the last attempt has failed too. A failed check is never retried. An intraday job (``Job.intraday``)
+alerts on news only: a crash at a slot whose previous slot crashed too is not sent again.
 
 Each job runs as its own ``omw sync <job>`` process: a crash or a leak in one sync cannot take the loop
 down, and the job reports itself (run log, hook, exit code) exactly as it does under a systemd timer. The
@@ -189,19 +190,27 @@ class Scheduler:
                 self._record(store, job, RunStatus.CRASHED, slot, what)
                 if left:
                     log.warning("%s %s; %d more attempt(s) to come", job.name, what, left)
-                elif self._already_failing(planned, slot, states.get(job.name)):
-                    log.warning("%s %s again; alerted when it started failing", job.name, what)
+                elif self._already_crashing(store, planned.job, slot):
+                    log.warning("%s %s again; alerted when it started crashing", job.name, what)
                 else:
                     self.notifier.send(Alert("job_crashed", "error", job.name, what, job.source))
         return codes
 
     @staticmethod
-    def _already_failing(planned: Planned, slot: datetime, before: SlotState | None) -> bool:
-        """Whether an hourly job's crash is old news: every attempt at its previous slot failed or crashed,
-        and that slot already alerted. An hourly job alerts on news only, or a job killed for memory every
-        hour would alert 24 times a day."""
-        hourly = planned.job.intraday or planned.schedule.hourly
-        return hourly and before is not None and before.slot < slot and not before.settled
+    def _already_crashing(store: RunStore, job: Job, slot: datetime) -> bool:
+        """Whether an intraday job's crash is old news: the latest attempt at its previous slot crashed too,
+        so that slot alerted ``job_crashed`` (or was itself old news). An intraday job alerts on news only,
+        or a job killed for memory every hour would alert 24 times a day. A crash after a failed sync is
+        news, as a failed sync after a crash is (``sync._known_failures``), and so is any crash when the run
+        log cannot be read. Every other job alerts each crash, as ``omw sync`` alerts each of its failures."""
+        if not job.intraday:
+            return False
+        try:
+            before = store.last_before(job.name, slot)
+        except Exception:  # noqa: BLE001 - no run history: the crash is news
+            log.debug("no earlier slot of %s to compare the crash with", job.name, exc_info=True)
+            return False
+        return before is not None and before.status == RunStatus.CRASHED
 
     def _record(self, store: RunStore, job: Job, status: RunStatus, slot: datetime, detail: str) -> None:
         at = self.clock()

@@ -47,7 +47,8 @@ class Job:
     daily re-pull would)."""
     intraday: bool = False
     """An hourly job: it re-fetches yesterday and today (or, for Twenty, what changed), alerts only on news
-    (a sync that starts failing, a check that newly fails) and is not retried; its next slot is the retry."""
+    (a sync that starts failing, a process that starts crashing, a check that newly fails) and is not
+    retried; its next slot is the retry. On a daily schedule it is retried, and still alerts on news only."""
 
 
 JOBS: tuple[Job, ...] = (

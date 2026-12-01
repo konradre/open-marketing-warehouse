@@ -196,31 +196,38 @@ def run_job(
 
 @dataclass(frozen=True)
 class _Known:
-    """What an hourly job's alerts compare against: whether its run for an earlier slot failed, and the checks
-    already failing before this run. An hourly job alerts on news only, or a dead token would alert 24 times
-    a day."""
+    """What an intraday job's alerts compare against: whether its previous slot ended in a failed sync, and
+    the checks already failing before this run. An intraday job alerts on news only, or a dead token would
+    alert 24 times a day."""
 
     sync_failing: bool
     checks_failing: frozenset[tuple[str, str, str]]
     last_slot: datetime | None = None
+    """The slot of the job's latest attempt, this slot's own earlier attempts included."""
 
 
 def _known_failures(job: Job, client: Any, slot: datetime) -> _Known:
-    """Each half on its own: a history that cannot be read makes its alerts news, never silences them.
+    """Each part on its own: a history that cannot be read makes its alerts news, never silences them.
 
-    An earlier attempt at this same ``slot`` is not an earlier failure: it stayed quiet because the loop
-    promised another attempt, so the slot's failure is still news when its last attempt fails too.
+    The failure is old news when the latest attempt at the previous slot failed too: that slot alerted, or
+    was itself old news. An earlier attempt at this same ``slot`` does not count (it stayed quiet because the
+    loop promised another attempt), and neither does a crash (``job_crashed`` was about the process, not
+    the sync). Judged by slot, not by the latest run, so the rule does not depend on how many attempts a
+    slot gets: on a daily schedule a dead token alerts on the first day only, retries or not.
     """
+    store = RunStore(client)
     sync_failing = False
     last_slot: datetime | None = None
     try:
-        last = RunStore(client).last_runs().get(job.name)
-        sync_failing = (
-            last is not None and last.status == RunStatus.FAILED and instant(last.slot) != instant(slot)
-        )
+        last = store.last_runs().get(job.name)
         last_slot = last.slot if last is not None else None
-    except Exception:  # noqa: BLE001 - no run history: a failure is news
+    except Exception:  # noqa: BLE001 - no run history: the expiry warning is news
         log.debug("no earlier runs of %s to compare alerts with", job.name, exc_info=True)
+    try:
+        before = store.last_before(job.name, slot)
+        sync_failing = before is not None and before.status == RunStatus.FAILED
+    except Exception:  # noqa: BLE001 - no run history: a failure is news
+        log.debug("no earlier slot of %s to compare alerts with", job.name, exc_info=True)
     failing: frozenset[tuple[str, str, str]] = frozenset()
     try:
         failing = frozenset(failing_verdicts(client))
@@ -275,7 +282,7 @@ def _alert_news(
     """An hourly job's alerts: a sync that starts failing, and the post-sync checks that newly fail. Expiry
     warnings are left to the daily jobs; a source whose only sync is hourly (Twenty) warns once a day, from
     its first run of the UTC day. On a daily schedule the loop retries it, and a failed sync waits for the
-    last attempt like any other job's."""
+    last attempt like any other job's; it alerts on the first day the slot fails, not every day after."""
     last_slot = known.last_slot if known is not None else None
     first_today = last_slot is None or instant(last_slot).date() != instant(outcome.slot).date()
     if job.argv != ("today",) and first_today and checks is not None:
