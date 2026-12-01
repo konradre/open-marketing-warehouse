@@ -239,10 +239,12 @@ def _caveats(
     found: list[str] = []
     for report in reports:
         if report.restatement_days and current is not None:
+            # The re-pull covers the N days before today, today-N included: that is the first day that can
+            # still change, so the caveat names it as the start ("from"), never as the day before it.
             boundary = date.fromordinal(today.toordinal() - report.restatement_days)
             if current.end >= boundary:
                 found.append(
-                    f"{report.key}: days after {boundary} are inside the source's "
+                    f"{report.key}: days from {boundary} on are inside the source's "
                     f"{report.restatement_days}-day "
                     "restatement window and may still change"
                 )
