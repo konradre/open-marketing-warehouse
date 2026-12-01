@@ -15,6 +15,7 @@ The pacer acts on the highest percentage across all of them. Malformed headers a
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -60,16 +61,24 @@ class Usage:
 
 
 def _number(value: Any) -> float | None:
+    """``value`` as a finite float, or None when it is not a number.
+
+    NaN and infinities (JSON ``NaN``/``Infinity``, ``"nan"``, an overflowing ``1e400``) are malformed: a NaN
+    would win or lose every comparison at random, and ``int()`` of either raises.
+    """
     if isinstance(value, bool):
         return None
+    number: float
     if isinstance(value, int | float):
-        return float(value)
-    if isinstance(value, str):
+        number = float(value)
+    elif isinstance(value, str):
         try:
-            return float(value)
+            number = float(value)
         except ValueError:
             return None
-    return None
+    else:
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _parse(value: str) -> Any:

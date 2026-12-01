@@ -110,10 +110,6 @@ def test_a_zero_regain_time_is_not_a_block() -> None:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: _number accepts NaN as a percentage, so a malformed metric can become the peak",
-)
 @pytest.mark.parametrize(
     "raw", ['{"call_count": NaN, "total_time": 40}', '{"call_count": "nan", "total_time": 40}']
 )
@@ -123,10 +119,6 @@ def test_a_nan_percentage_is_malformed_and_ignored(raw: str) -> None:
     assert usage.pct == 40.0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: int() of a NaN/Infinity regain time raises; malformed headers must not be fatal",
-)
 @pytest.mark.parametrize("raw", ["NaN", "Infinity", '"nan"', "1e400"])
 def test_a_non_finite_regain_time_is_ignored_not_fatal(raw: str) -> None:
     entry = '{"type": "ads_insights", "call_count": 50, "estimated_time_to_regain_access": ' + raw + "}"
