@@ -212,10 +212,6 @@ def test_a_token_without_expires_in_is_good_for_an_hour(monkeypatch: pytest.Monk
     assert auth_module.refresh_access_token("cid", "secret", "r") == ("t", 3600.0)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: the token refresh uses a bare requests.Session: a transient 5xx fails the run unretried",
-)
 @responses.activate
 def test_a_transient_5xx_on_the_token_endpoint_is_retried() -> None:
     """dlt-custom-source: bounded retries on 429/5xx. The source builds ``LinkedInAuth`` without a session, so
