@@ -19,12 +19,14 @@ reports:
       - Google withholds anonymised (rare or private) queries; query totals are lower than core.
   - name: pages
     view: marts.search_console_pages
-    description: Search Console per landing page.
+    description: Search Console per landing page. Undercounts core because Google withholds anonymised queries.
     dimensions:
       site_url: Search Console property
       search_type: web, image, video, news, discover or googleNews
       page: Canonical URL of the page
     restatement_days: 3
+    traps:
+      - Google withholds anonymised (rare or private) queries; page totals are lower than core.
   - name: devices
     view: marts.search_console_devices
     description: Search Console per device class. Sums to core.

@@ -73,9 +73,6 @@ def test_a_derived_measure_without_dimensions_still_joins_every_source(catalog: 
     assert planned.columns == ["roas"]
 
 
-@pytest.mark.xfail(
-    strict=True, reason="BUG: an alias of a requested metric is not deduplicated; columns repeat"
-)
 def test_naming_one_metric_twice_through_an_alias_is_not_two_columns(catalog: Catalog) -> None:
     """``metrics`` refuses a repeated name; a name and its alias are the same metric, so the answer must not
     carry two columns of one name (the plan's columns would disagree with what the SQL returns)."""
@@ -109,10 +106,6 @@ def test_a_window_ending_the_day_before_the_restatement_window_is_settled(
     assert not any("restatement window" in caveat for caveat in planned.caveats)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: compiler.py _caveats says 'days after <today-N>' yet discloses a window ending on that day",
-)
 @pytest.mark.parametrize(
     ("report_key", "metric"),
     [
@@ -146,16 +139,12 @@ def test_the_words_semantics_calls_ambiguous_are_asked_back(catalog: Catalog, wo
     assert len(planned.candidates) >= 2
 
 
-@pytest.mark.xfail(strict=True, reason="BUG: metrics/meta_ads.yaml meta_spend lacks the 'cost' alias")
 def test_cost_offers_the_same_platforms_as_spend(catalog: Catalog) -> None:
     """SEMANTICS lists ``spend`` and ``cost`` as the same ambiguity across platforms: asking for ``cost``
     must offer Meta too, or the agent cannot pick Meta's amount from the question back."""
     assert set(catalog.resolve("cost")) >= set(catalog.resolve("spend"))
 
 
-@pytest.mark.xfail(
-    strict=True, reason="BUG: metrics/search_console.yaml pages report carries no undercount trap"
-)
 def test_page_clicks_disclose_that_they_undercount_core(catalog: Catalog) -> None:
     """SEMANTICS: query_clicks and page_clicks are breakdown grains that undercount core (Google withholds
     anonymised queries); DESIGN §6 says such traps travel with the numbers."""

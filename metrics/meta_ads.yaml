@@ -132,7 +132,7 @@ metrics:
     unit: currency
     aggregation: sum
     grains: [account_id, currency, campaign_id, campaign_name, campaign_key]
-    aliases: [spend, ad_spend_meta]
+    aliases: [spend, cost, ad_spend_meta]
     description: Amount spent on Meta Ads, in the account currency.
   - name: meta_impressions
     report: campaigns
