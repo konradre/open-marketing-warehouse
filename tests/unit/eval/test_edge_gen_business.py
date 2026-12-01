@@ -246,11 +246,6 @@ def test_every_opportunity_has_one_creation_event_and_a_new_one_never_moved(worl
             assert found[1]["stage_after"] == stage and found[1]["happens_at"] > found[0]["happens_at"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: the stage move is drawn 1-30 days after creation without regard to the opportunity's "
-    "deletion 3 days after creation, so some events happen after the record was deleted",
-)
 def test_no_event_happens_after_its_opportunity_was_deleted(world: World) -> None:
     """The feed keeps the events of an opportunity "that was deleted afterwards" (``_timeline``): deleted
     after its events, not before them."""
