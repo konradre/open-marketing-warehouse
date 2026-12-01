@@ -164,7 +164,9 @@ How the loop behaves:
 
 `omw sync <job>` is the unit everything else is built from. Its exit code is `0`, `1` when the job itself
 failed, or `3` when it loaded but a post-sync check failed; in both failure cases it has already fired the
-hook and written the run. `omw schedule run --once` runs whatever is due and exits non-zero when any of it
+hook and written the run. `2` means it could not run at all (an unknown job, a broken setting such as a
+malformed `[alerts] smtp_port`): nothing is written, and the loop records the attempt as crashed and alerts.
+`omw schedule run --once` runs whatever is due and exits non-zero when any of it
 failed, for a host that prefers one cron line. It fires the hook on every failure (nobody promises it a
 later attempt), and the next invocation retries a failed slot if the pause has passed. systemd timers do
 not retry: a failed unit waits for its next slot.

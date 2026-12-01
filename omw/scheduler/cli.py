@@ -1,6 +1,6 @@
 """``omw sync``, ``omw schedule`` and ``omw notify``.
 
-omw sync <job>                 one job now: the pipeline, its checks, the run log, the hook; exit 0, 1 or 3
+omw sync <job>                 one job: pipeline, checks, run log, hook; exit 0, 1 or 3 (2: could not run)
 omw schedule run               the scheduler loop (what the scheduler container runs)
 omw schedule run --once        run whatever is due and exit; non-zero when any of it failed
 omw schedule list              every job, its schedule, its next slot and how its last run ended
@@ -85,7 +85,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     plan = _selected(read_plan(), args.job)
     timeout = float(dlt.config.get("scheduler.timeout_minutes", float) or DEFAULT_TIMEOUT_MINUTES)
     retries = dlt.config.get("scheduler.retries", int)
-    pause = float(dlt.config.get("scheduler.retry_minutes", float) or DEFAULT_RETRY_MINUTES)
+    configured_pause = dlt.config.get("scheduler.retry_minutes", float)
+    pause = DEFAULT_RETRY_MINUTES if configured_pause is None else max(float(configured_pause), 0.0)
     heartbeat = heartbeat_path()
     scheduler = Scheduler(
         plan,
@@ -166,12 +167,20 @@ def cmd_notify(args: argparse.Namespace) -> int:
     return 1 if failures else 0
 
 
+EXIT_USAGE = 2
+"""Not in ``HANDLED_EXITS``: the command could not run, and ``omw sync`` has neither recorded the run nor
+fired the hook, so the loop records a crash and alerts."""
+
+
 def handle(args: argparse.Namespace) -> int:
     try:
         return int(args.scheduler_handler(args))
     except (ScheduleError, FileNotFoundError) as exc:
         log.error("%s", exc)
-        return 2
+        return EXIT_USAGE
+    except Exception:  # noqa: BLE001 - an uncaught exception would exit 1, which the loop reads as handled
+        log.exception("omw %s could not run", args.command)
+        return EXIT_USAGE
 
 
 def add_parsers(commands: Any) -> None:
