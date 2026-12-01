@@ -191,11 +191,6 @@ def test_statements_split_only_at_a_semicolon_that_ends_a_line() -> None:
     assert statements("") == [] and statements("-- only a comment;\n") == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: statements() splits at a ';' ending a comment line before it drops comment lines, cutting "
-    "the statement in two",
-)
 def test_a_comment_line_that_ends_in_a_semicolon_does_not_end_the_statement() -> None:
     text = (
         "CREATE OR REPLACE VIEW marts.a AS\n"

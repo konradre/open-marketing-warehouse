@@ -22,10 +22,10 @@ _STATEMENT_END = re.compile(r";\s*$", re.MULTILINE)
 
 def statements(sql_text: str) -> list[str]:
     """Statements of a file, comment-only lines dropped, empty statements skipped."""
+    code = "\n".join(line for line in sql_text.splitlines() if not line.strip().startswith("--"))
     found: list[str] = []
-    for chunk in _STATEMENT_END.split(sql_text):
-        lines = [line for line in chunk.splitlines() if not line.strip().startswith("--")]
-        statement = "\n".join(lines).strip()
+    for chunk in _STATEMENT_END.split(code):
+        statement = chunk.strip()
         if statement:
             found.append(statement)
     return found
