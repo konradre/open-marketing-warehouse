@@ -65,10 +65,6 @@ def test_search_console_unsupported_dimensions_are_a_400_not_an_empty_success(re
     assert response.status_code == 400
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: replay/google.py maps dimensions without a leading `date` to the core grain",
-)
 def test_search_console_dimensions_without_date_are_not_served_the_core_grain(replay: Replay) -> None:
     """The handlers honour the dimensions they are sent (module docstring). ``["query"]`` asks for one
     row per query; the core grain (one row per day, keyed by date) is a different answer."""
@@ -138,10 +134,6 @@ def test_google_ads_unsupported_resource_with_a_window_is_a_400(replay: Replay) 
     assert _gaql(replay, query).status_code == 400
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: replay/google.py answers any GAQL without a date window with campaign entities",
-)
 def test_google_ads_a_dateless_query_on_another_resource_is_not_answered_with_campaigns(
     replay: Replay,
 ) -> None:
@@ -183,10 +175,6 @@ def test_meta_async_run_is_running_once_then_complete(replay: Replay) -> None:
     assert rows and {row["date_start"] for row in rows} == {day}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: replay/meta.py start_run raises StopIteration on breakdowns it has no fixture for",
-)
 def test_meta_unknown_breakdown_is_answered_with_an_error_not_raised(replay: Replay) -> None:
     """A request no handler knows gets an error answer (transport docstring); it must not blow up inside
     the transport, where a ``StopIteration`` would also silently end any generator driving the request."""
