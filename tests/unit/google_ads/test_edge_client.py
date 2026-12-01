@@ -168,10 +168,6 @@ def test_an_error_without_google_ads_failure_details_still_names_status_and_mess
     assert info.value.errors == [] and len(responses.calls) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a 4xx searchStream error wrapped in the stream's JSON array loses Google's message and code",
-)
 @responses.activate
 def test_a_refused_query_answered_as_a_one_chunk_array_keeps_googles_error_code() -> None:
     """searchStream is a streaming method: its REST body is a JSON array, and an error raised before the
