@@ -110,8 +110,16 @@ def test_a_zero_regain_time_is_not_a_block() -> None:
     )
 
 
+_HUGE_INT = "1" + "0" * 400  # json.loads gives an int too large for float(): OverflowError, not inf
+
+
 @pytest.mark.parametrize(
-    "raw", ['{"call_count": NaN, "total_time": 40}', '{"call_count": "nan", "total_time": 40}']
+    "raw",
+    [
+        '{"call_count": NaN, "total_time": 40}',
+        '{"call_count": "nan", "total_time": 40}',
+        '{"call_count": ' + _HUGE_INT + ', "total_time": 40}',
+    ],
 )
 def test_a_nan_percentage_is_malformed_and_ignored(raw: str) -> None:
     usage = read_usage({APP_USAGE: raw})
@@ -119,8 +127,9 @@ def test_a_nan_percentage_is_malformed_and_ignored(raw: str) -> None:
     assert usage.pct == 40.0
 
 
-@pytest.mark.parametrize("raw", ["NaN", "Infinity", '"nan"', "1e400"])
+@pytest.mark.parametrize("raw", ["NaN", "Infinity", '"nan"', "1e400", _HUGE_INT])
 def test_a_non_finite_regain_time_is_ignored_not_fatal(raw: str) -> None:
     entry = '{"type": "ads_insights", "call_count": 50, "estimated_time_to_regain_access": ' + raw + "}"
     usage = read_usage({BUSINESS_USE_CASE_USAGE: '{"100200300400500": [' + entry + "]}"})
     assert usage.pct == 50.0
+    assert usage.regain_access_minutes == 0

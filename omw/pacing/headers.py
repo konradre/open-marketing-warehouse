@@ -64,19 +64,14 @@ def _number(value: Any) -> float | None:
     """``value`` as a finite float, or None when it is not a number.
 
     NaN and infinities (JSON ``NaN``/``Infinity``, ``"nan"``, an overflowing ``1e400``) are malformed: a NaN
-    would win or lose every comparison at random, and ``int()`` of either raises.
+    would win or lose every comparison at random, and ``int()`` of either raises. So is an integer literal too
+    large for a float (``1`` followed by 400 zeros), where ``float()`` raises ``OverflowError``.
     """
-    if isinstance(value, bool):
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
         return None
-    number: float
-    if isinstance(value, int | float):
+    try:
         number = float(value)
-    elif isinstance(value, str):
-        try:
-            number = float(value)
-        except ValueError:
-            return None
-    else:
+    except (ValueError, OverflowError):
         return None
     return number if math.isfinite(number) else None
 
