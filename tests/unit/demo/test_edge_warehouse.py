@@ -246,7 +246,6 @@ def test_cells_format_numbers_and_leave_other_text_alone(value: Any, text: str) 
     assert _cell(value) == text
 
 
-@pytest.mark.xfail(strict=True, reason="BUG: examples.table raises TypeError when there are no rows")
 def test_a_table_without_rows_is_its_header() -> None:
     assert table(["source", "rows"], [], indent="") == ["source  rows"]
 
