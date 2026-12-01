@@ -115,37 +115,21 @@ def test_a_clarify_without_reason_still_parses_and_null_fields_become_empty() ->
     assert answer.kind == "clarify" and answer.reason == "" and answer.caveats == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: parse_submission turns an unreadable value into no value instead of an error",
-)
 @pytest.mark.parametrize("value", ["about 29k", "twelve", True, {"amount": 12}])
 def test_an_unreadable_value_is_an_error_not_an_empty_answer(value: Any) -> None:
     assert parse_submission({"kind": "answer", "value": value}).kind == "error"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: parse_submission drops rows that are not a list instead of reporting an error",
-)
 @pytest.mark.parametrize("rows", ["USD: 12, EUR: 3", {"label": "USD", "value": 12}])
 def test_rows_that_are_not_a_list_are_an_error(rows: Any) -> None:
     assert parse_submission({"kind": "answer", "rows": rows}).kind == "error"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: parse_submission spells a null row label as the text 'None' (str(None))",
-)
 def test_a_null_row_label_is_never_the_text_none() -> None:
     answer = parse_submission({"kind": "answer", "rows": [{"label": None, "value": 4}]})
     assert answer.kind == "error" or (answer.rows is not None and answer.rows[0][0] != "None")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: parse_submission splits a caveats string into one caveat per character",
-)
 def test_a_single_caveat_string_is_one_caveat_not_characters() -> None:
     answer = parse_submission({"kind": "answer", "value": 1, "caveats": "inside the restatement window"})
     assert answer.kind == "error" or answer.caveats == ["inside the restatement window"]
@@ -171,10 +155,6 @@ def test_a_shorter_or_missing_name_is_another_model(asked: str, got: str) -> Non
     assert not _served(asked, got)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: _served accepts any name that starts with the asked one plus '-', not only a dated snapshot",
-)
 @pytest.mark.parametrize(
     ("asked", "got"),
     [
@@ -209,10 +189,6 @@ def test_a_refused_or_cut_turn_is_an_error_even_with_a_submission_in_it(stop: st
     assert answer.kind == "error" and answer.reason == f"stop_reason {stop}" and answer.value is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a reply cut at the context window (stop_reason model_context_window_exceeded) is parsed",
-)
 def test_a_reply_cut_at_the_context_window_is_an_error() -> None:
     model, _ = planner(
         [reply([submit({"kind": "answer", "value": 7})], stop="model_context_window_exceeded")]
@@ -357,10 +333,6 @@ def test_the_request_names_the_asked_model_and_offers_the_arm_tools_and_submit_a
     assert model.name == "model:claude-test-1"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a null limit from the model crashes the run (TypeError) instead of a tool error",
-)
 def test_malformed_metric_input_from_the_model_does_not_crash_the_question() -> None:
     def execute(sql: str) -> tuple[list[str], list[list[Any]]]:
         return ["sessions"], [[1]]
