@@ -158,9 +158,10 @@ def build(funnel: Funnel, as_of: date) -> Payloads:
             )
             before = reached
             later = deal.stages[index + 2][0] if index + 2 < len(deal.stages) else None
-            if reached == "MEETING":
+            # the follow-up note or task comes a little after the move, so it may fall after the snapshot
+            if reached == "MEETING" and when + timedelta(hours=1) < now:
                 _note(records, number, when + timedelta(hours=1), opportunity_id, company_id)
-            if reached == "PROPOSAL":
+            if reached == "PROPOSAL" and when + timedelta(minutes=30) < now:
                 _task(records, number, when + timedelta(minutes=30), opportunity_id, later, now)
     return {_file(path): _listing(path, found) for path, found in records.items()}
 

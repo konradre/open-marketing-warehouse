@@ -298,10 +298,6 @@ def test_stripe_meta_and_linkedin_never_show_a_record_from_after_the_snapshot(
         assert lead["submittedAt"] < epoch_ms(horizon)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: fixtures/twenty.py dates notes/tasks after a stage move without checking the horizon",
-)
 @pytest.mark.parametrize(("seed", "snapshot"), SEEDS_WITH_LATE_ACTIVITY)
 def test_twenty_never_shows_a_record_from_after_the_snapshot(seed: int, snapshot: str) -> None:
     """A snapshot is every record in the state it had on the morning it was taken (module docstring of
