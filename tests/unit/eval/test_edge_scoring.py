@@ -106,10 +106,6 @@ def test_rows_given_for_a_scalar_and_a_value_given_for_a_name_are_wrong_numbers(
     assert score(NAME, Expected(label="Brand"), answer(value=1.0)).detail == "expected a name"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: an empty table is scored no_answer even when every truth row is zero or undefined",
-)
 def test_an_empty_table_is_right_when_every_truth_row_is_zero_or_undefined() -> None:
     """Rows match as a mapping and a zero or undefined row may be left out (eval/README.md, Scoring), so
     leaving them all out is the right answer, not an answer with no value."""
@@ -117,9 +113,6 @@ def test_an_empty_table_is_right_when_every_truth_row_is_zero_or_undefined() -> 
     assert score(TABLE, want, answer(rows=[])).outcome == "correct"
 
 
-@pytest.mark.xfail(
-    strict=True, reason="BUG: an empty table is scored no_answer when the truth is an empty table"
-)
 def test_an_empty_table_is_right_when_the_truth_is_an_empty_table() -> None:
     assert score(TABLE, Expected(rows=()), answer(rows=[])).outcome == "correct"
 
@@ -147,10 +140,6 @@ def test_two_answer_labels_that_fold_to_one_row_are_a_duplicate() -> None:
 # ---- traps ------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a trap answered with no value at all is scored wrong_number, not no_answer",
-)
 def test_a_trap_answered_without_any_value_is_no_answer_not_a_wrong_number() -> None:
     """The module docstring: wrong_number is "a number was given and it is wrong, or a trap was answered with
     a number at all"; no_answer is "the agent claimed an answer and gave no value"."""
@@ -198,10 +187,6 @@ def test_extra_zero_and_empty_rows_do_not_break_a_ranking() -> None:
     assert score(TABLE, want, answer(rows=got)).outcome == "correct"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: tied rows in a ranked answer must follow the truth's alphabetical tie-break",
-)
 def test_tied_rows_in_a_ranking_may_come_in_either_order() -> None:
     """A ranked answer must be largest first (eval/README.md, Scoring). Two rows with the same value are in
     that order whichever comes first; the truth's alphabetical tie-break is not part of the question."""

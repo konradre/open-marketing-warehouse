@@ -63,8 +63,9 @@ def _rows_match(answer: list[tuple[str, float | None]], want: Expected) -> str:
     if extra:
         return f"unexpected rows {sorted(extra)[:3]}"
     if want.ordered:
-        order = [normalise_label(label) for label, _ in answer if normalise_label(label) in wanted]
-        if order != [key for key in wanted if key in got]:
+        # Rows the truth ties on may come in either order: compare the truth's values, not its labels.
+        order = [wanted[normalise_label(label)] for label, _ in answer if normalise_label(label) in wanted]
+        if order != [value for key, value in wanted.items() if key in got]:
             return "rows are in the wrong order"
     return ""
 
@@ -72,7 +73,7 @@ def _rows_match(answer: list[tuple[str, float | None]], want: Expected) -> str:
 def _mismatch(answer: AgentAnswer, want: Expected) -> str:
     if want.rows is not None:
         if answer.rows is None:
-            return "expected rows"
+            return "" if _empty(answer) and not _has_value(want) else "expected rows"
         return _rows_match(answer.rows, want)
     if want.label is not None:
         if answer.label is None:
@@ -86,6 +87,14 @@ def _empty(answer: AgentAnswer) -> bool:
     return answer.value is None and answer.label is None and not answer.rows
 
 
+def _has_value(want: Expected) -> bool:
+    """Whether the truth holds something an empty answer leaves out. A table whose rows are all zero or
+    undefined does not: such rows may be left out, so no rows at all is the right answer."""
+    if want.rows is not None:
+        return any(value for _, value in want.rows)
+    return want.value is not None or want.label is not None
+
+
 def score(question: Question, want: Expected | None, answer: AgentAnswer) -> Score:
     if answer.kind == "error":
         return Score("error", answer.reason)
@@ -95,8 +104,10 @@ def score(question: Question, want: Expected | None, answer: AgentAnswer) -> Sco
         outcome: Outcome = "wrong_mood" if question.is_trap else "over_refusal"
         return Score(outcome, f"{answer.kind}: {answer.reason}"[:300])
     if "answer" not in question.accepted or want is None:
+        if _empty(answer):
+            return Score("no_answer", "an answer with no value")
         return Score("wrong_number", "answered a question that has no single right number")
-    if _empty(answer) and not (want.value is None and want.rows is None and want.label is None):
+    if _empty(answer) and _has_value(want):
         return Score("no_answer", "an answer with no value")
     difference = _mismatch(answer, want)
     if difference:
