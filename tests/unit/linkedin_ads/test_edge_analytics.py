@@ -76,10 +76,6 @@ def test_a_creative_day_whose_campaign_lookup_is_itself_at_the_cap_fails() -> No
         list(fetch_analytics(account, ACCOUNT, day, "CREATIVE", cap=10))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a creative day at the cap whose campaign lookup finds no campaign yields nothing, no error",
-)
 def test_a_capped_creative_day_is_never_dropped_when_no_campaign_is_found() -> None:
     """The creative pivot said the day has at least ``cap`` rows; the campaign pivot of the same day came back
     empty (LinkedIn settles the pivots apart). Loading zero rows for that day is a slice silently short."""
