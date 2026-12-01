@@ -27,11 +27,21 @@ def ident(name: str) -> str:
 
 
 def resolve_metrics(catalog: Catalog, names: list[str]) -> list[str]:
-    resolved: list[str] = []
-    for name in names:
-        options = catalog.resolve(name)
+    """Each requested name as the one metric it means. Refusals come before the question back: an unknown
+    name, or two names (a name and its alias) that mean the same metric, which would be one column twice."""
+    choices = [(name, catalog.resolve(name)) for name in names]
+    meant: dict[str, str] = {}
+    for name, options in choices:
         if not options:
             raise RefuseError(f"unknown metric {name!r}; call list_metrics")
+        if len(options) == 1:
+            if options[0] in meant:
+                raise RefuseError(
+                    f"{meant[options[0]]!r} and {name!r} are the same metric {options[0]!r}; ask for it once"
+                )
+            meant[options[0]] = name
+    resolved: list[str] = []
+    for name, options in choices:
         if len(options) > 1:
             candidates = []
             for option in options:
