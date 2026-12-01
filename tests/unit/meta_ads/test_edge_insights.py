@@ -119,7 +119,6 @@ def test_a_missing_id_or_name_is_an_empty_string() -> None:
     )
 
 
-@pytest.mark.xfail(strict=True, reason='BUG: shape_insight turns a null id or name into the string "None"')
 def test_a_null_id_or_name_is_an_empty_string_not_none() -> None:
     """Columns are non-nullable text with an empty default (entities and leads use ``or ""``); a null Meta
     sends must not reach marts as a campaign called "None" (and a campaign key ``none``)."""

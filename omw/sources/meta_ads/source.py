@@ -93,6 +93,11 @@ def _float(value: Any) -> float:
     return float(value) if value not in (None, "") else 0.0
 
 
+def _text(value: Any) -> str:
+    """A non-nullable text column: a missing or null value is "", never the string "None"."""
+    return "" if value is None else str(value)
+
+
 def shape_insight(
     level: InsightsLevel,
     account_id: str,
@@ -107,14 +112,14 @@ def shape_insight(
         "account_id": account_id,
         "currency": currency,
         "date": date.fromisoformat(str(item["date_start"])),
-        "campaign_id": str(item.get("campaign_id", "")),
-        "campaign_name": str(item.get("campaign_name", "")),
+        "campaign_id": _text(item.get("campaign_id")),
+        "campaign_name": _text(item.get("campaign_name")),
     }
     if level == "ad":
         for name in ("adset_id", "adset_name", "ad_id", "ad_name"):
-            row[name] = str(item.get(name, ""))
+            row[name] = _text(item.get(name))
     for name in BREAKDOWNS[breakdown] if breakdown else ():
-        row[name] = str(item.get(name, ""))
+        row[name] = _text(item.get(name))
     row.update(
         {
             "impressions": _int(item.get("impressions")),
