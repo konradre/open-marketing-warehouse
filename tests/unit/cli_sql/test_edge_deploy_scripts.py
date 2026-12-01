@@ -131,19 +131,14 @@ def test_bootstrap_stops_at_the_first_file_the_server_rejects(tmp_path: Path) ->
     assert "CREATE USER" in sent and "SETTINGS PROFILE" not in sent and "GRANT" not in sent
 
 
-_SED_BUG = pytest.mark.xfail(
-    strict=True, reason="BUG: bootstrap substitutes passwords with sed; & | \\ in a password are mangled"
-)
-
-
 @pytest.mark.parametrize(
     "password",
     [
         "plain-Secret-123",
         "with/slash",
-        pytest.param("with&ampersand", marks=_SED_BUG, id="ampersand"),
-        pytest.param("with|pipe", marks=_SED_BUG, id="pipe"),
-        pytest.param("with\\backslash", marks=_SED_BUG, id="backslash"),
+        pytest.param("with&ampersand", id="ampersand"),
+        pytest.param("with|pipe", id="pipe"),
+        pytest.param("with\\backslash", id="backslash"),
     ],
 )
 def test_bootstrap_sets_the_password_exactly_as_given(tmp_path: Path, password: str) -> None:
@@ -160,9 +155,6 @@ def test_bootstrap_sets_the_password_exactly_as_given(tmp_path: Path, password: 
         assert re.sub(r"\\(.)", r"\1", literal.group(1)) == password, line
 
 
-@pytest.mark.xfail(
-    strict=True, reason="BUG: bootstrap pastes the password into a SQL literal without escaping '"
-)
 def test_bootstrap_escapes_a_quote_in_a_password_or_refuses_it(tmp_path: Path) -> None:
     """A ``'`` in the password must reach the server escaped (``\\'``), or the script must refuse before
     sending anything; pasted as is, it ends the literal and the rest of the value becomes SQL."""
