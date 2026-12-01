@@ -1,8 +1,10 @@
 """Maintain ``marts.campaign_keys`` from the campaign entities every ad pipeline loads (DESIGN.md §6).
 
 The default key of a campaign is the **slug of its name**: lower case, runs of anything but letters and
-digits collapsed to one underscore. Campaigns that carry the same name on two platforms therefore share a
-key without any manual work, and Stripe or Twenty attribution metadata only has to carry that slug. Rows
+digits collapsed to one underscore. Letters and digits are those of any script (``Распродажа``, ``セール``,
+``Café``), never only ASCII, so a name with letters always has a key and accents keep names apart.
+Campaigns that carry the same name on two platforms therefore share a key without any manual work, and
+Stripe or Twenty attribution metadata only has to carry that slug. Rows
 written here have ``origin = 'derived'``; rows set by hand (``omw campaign-keys set``) have
 ``origin = 'manual'`` and are never overwritten by a sync. ``plan_campaign_keys`` is the same decision
 without the write (``omw campaign-keys sync --dry-run``).
@@ -10,7 +12,7 @@ without the write (``omw campaign-keys sync --dry-run``).
 
 from __future__ import annotations
 
-import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -26,7 +28,6 @@ from omw.pipelines.ops_log import warehouse_client
 CAMPAIGN_KEYS = "marts.campaign_keys"
 METRIC_LAYER_SQL = SQL_DIR / "60_metric_layer.sql"
 COLUMNS = ["source", "native_id", "campaign_key", "campaign_name", "origin", "updated_at"]
-_NON_WORD = re.compile(r"[^a-z0-9]+")
 
 
 @dataclass(frozen=True)
@@ -45,8 +46,20 @@ CAMPAIGN_TABLES: tuple[CampaignTable, ...] = (
 
 
 def slug(name: str) -> str:
-    """``"Widgets - Prospecting"`` -> ``widgets_prospecting``; empty names stay empty."""
-    return _NON_WORD.sub("_", name.lower()).strip("_")
+    """``"Widgets - Prospecting"`` -> ``widgets_prospecting``; empty names stay empty.
+
+    The name is lower-cased and put in NFC, so ``é`` typed as one character or as ``e`` plus an accent gives
+    one key. A combining mark stays with the letter or digit before it (it is part of that letter); every
+    other run of characters that are not letters or digits becomes one underscore.
+    """
+    text = unicodedata.normalize("NFC", name.lower())
+    out: list[str] = []
+    for char in text:
+        if char.isalnum() or (out and out[-1] != "_" and unicodedata.category(char).startswith("M")):
+            out.append(char)
+        elif out and out[-1] != "_":
+            out.append("_")
+    return "".join(out).strip("_")
 
 
 def ensure_table(client: Warehouse) -> None:
