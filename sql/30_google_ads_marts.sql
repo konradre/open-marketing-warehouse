@@ -1,6 +1,8 @@
 -- Google Ads marts (DESIGN.md §4): campaign, ad group and search term daily performance, cost in the account currency.
 -- Applied by omw.pipelines.google_ads after each successful load. SQL SECURITY DEFINER keeps raw invisible to the agent.
 -- cost_micros is Google's integer micro-amount: the views divide by 1 000 000 into a Decimal so no float rounding.
+-- The micros are cast to Decimal128 before the division: toDecimal64(x, 6) holds only |x| < 10^12, one million
+-- currency units, which one day of an IDR, VND or KRW account passes. The result fits the declared Decimal(18, 6).
 
 CREATE OR REPLACE VIEW marts.google_ads_campaigns (
     source LowCardinality(String) COMMENT 'Always google_ads',
@@ -21,7 +23,7 @@ CREATE OR REPLACE VIEW marts.google_ads_campaigns (
 ) DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT source, report, customer_id, currency, date, campaign_id, campaign_name, campaign_status, channel_type,
        toUInt64(impressions) AS impressions, toUInt64(clicks) AS clicks,
-       toDecimal64(cost_micros, 6) / 1000000 AS cost, cost_micros, conversions, conversions_value
+       toDecimal128(cost_micros, 6) / 1000000 AS cost, cost_micros, conversions, conversions_value
 FROM raw.google_ads___performance_campaigns;
 
 CREATE OR REPLACE VIEW marts.google_ads_ad_groups (
@@ -44,7 +46,7 @@ CREATE OR REPLACE VIEW marts.google_ads_ad_groups (
 ) DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT source, report, customer_id, currency, date, campaign_id, campaign_name, ad_group_id, ad_group_name, ad_group_status,
        toUInt64(impressions) AS impressions, toUInt64(clicks) AS clicks,
-       toDecimal64(cost_micros, 6) / 1000000 AS cost, cost_micros, conversions, conversions_value
+       toDecimal128(cost_micros, 6) / 1000000 AS cost, cost_micros, conversions, conversions_value
 FROM raw.google_ads___performance_ad_groups;
 
 CREATE OR REPLACE VIEW marts.google_ads_campaign_list (
@@ -63,7 +65,7 @@ CREATE OR REPLACE VIEW marts.google_ads_campaign_list (
     daily_budget Decimal(18, 6) COMMENT 'Daily budget in the account currency (budget_micros / 1 000 000)'
 ) DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT source, customer_id, currency, time_zone, campaign_id, campaign_name, campaign_status, serving_status,
-       channel_type, bidding_strategy_type, start_date, end_date, toDecimal64(budget_micros, 6) / 1000000 AS daily_budget
+       channel_type, bidding_strategy_type, start_date, end_date, toDecimal128(budget_micros, 6) / 1000000 AS daily_budget
 FROM raw.google_ads___campaigns
 WHERE campaign_status != 'REMOVED';
 
@@ -88,7 +90,7 @@ CREATE OR REPLACE VIEW marts.google_ads_search_terms (
 ) DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT source, report, customer_id, currency, date, campaign_id, campaign_name, ad_group_id, ad_group_name, search_term,
        search_term_status, toUInt64(impressions) AS impressions, toUInt64(clicks) AS clicks,
-       toDecimal64(cost_micros, 6) / 1000000 AS cost, cost_micros, conversions, conversions_value
+       toDecimal128(cost_micros, 6) / 1000000 AS cost, cost_micros, conversions, conversions_value
 FROM raw.google_ads___performance_search_terms;
 
 CREATE OR REPLACE VIEW marts.google_ads_asset_groups (
@@ -111,5 +113,5 @@ CREATE OR REPLACE VIEW marts.google_ads_asset_groups (
 ) DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT source, report, customer_id, currency, date, campaign_id, campaign_name, asset_group_id, asset_group_name,
        asset_group_status, toUInt64(impressions) AS impressions, toUInt64(clicks) AS clicks,
-       toDecimal64(cost_micros, 6) / 1000000 AS cost, cost_micros, conversions, conversions_value
+       toDecimal128(cost_micros, 6) / 1000000 AS cost, cost_micros, conversions, conversions_value
 FROM raw.google_ads___performance_asset_groups;
