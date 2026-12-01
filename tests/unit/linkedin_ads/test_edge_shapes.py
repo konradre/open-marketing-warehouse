@@ -205,10 +205,6 @@ def test_exactly_three_months_before_sunset_warns() -> None:
     assert check_version("202610", date(2027, 7, 1)).expiring
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: check_version floors months_left, so it warns up to ~4 months before sunset, not within 3",
-)
 @pytest.mark.parametrize("today", [date(2027, 6, 2), date(2027, 6, 15), date(2027, 6, 30)])
 def test_more_than_three_months_before_sunset_does_not_warn(today: date) -> None:
     """version.py promises a warning "three months before sunset" (THREADS T8: "within 3 months"). On these
