@@ -22,13 +22,21 @@ through. An object two of them name is kept once, at its newest state."""
 KINDS = {"customer": "customers", "subscription": "subscriptions", "invoice": "invoices"}
 """Stripe's ``object`` value -> the table the object merges into."""
 
+STATE_CHANGES = frozenset({"customer.subscription.deleted"})
+"""``.deleted`` events that are a change of state, not a removal: Stripe sends
+``customer.subscription.deleted`` when a subscription ends, and its object is the subscription with
+``status: canceled``, still listed with ``status=all``. It is merged like an update, so an older ``active``
+state never wins over the cancellation."""
+
 
 def latest_changes(events: Iterable[dict[str, Any]]) -> dict[str, dict[str, dict[str, Any]]]:
-    """table -> object id -> the object as the newest event left it. Deletions are left to the daily run,
-    which lists what exists; the merge never removes a row."""
+    """table -> object id -> the object as the newest event left it. Deletions (a deleted customer or draft
+    invoice) are left to the daily run, which lists what exists; the merge never removes a row. A
+    subscription's cancellation is not a deletion (see ``STATE_CHANGES``)."""
     found: dict[str, dict[str, tuple[int, dict[str, Any]]]] = {table: {} for table in KINDS.values()}
     for event in events:
-        if str(event.get("type", "")).endswith(".deleted"):
+        kind = str(event.get("type", ""))
+        if kind.endswith(".deleted") and kind not in STATE_CHANGES:
             continue
         obj = (event.get("data") or {}).get("object") or {}
         table = KINDS.get(str(obj.get("object", "")))
