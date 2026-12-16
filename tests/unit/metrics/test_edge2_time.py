@@ -186,3 +186,25 @@ def test_a_utc_source_day_still_in_progress_is_never_served_as_settled(
     settled = "'2026-10-04'" not in planned.sql  # resolved to a UTC day that is over
     disclosed = any("2026-10-04" in c and "not over" in c for c in planned.caveats)
     assert settled or disclosed, (planned.sql, planned.caveats)
+
+
+@pytest.mark.parametrize("metric", ["revenue", "meta_spend"])
+def test_a_pinned_today_pins_the_utc_sources_too(
+    catalog: Catalog, monkeypatch: pytest.MonkeyPatch, metric: str
+) -> None:
+    """The eval pins ``today``; a Stripe or Twenty plan must not read the wall clock behind it, or the same
+    question gets other caveats on another day. ``today`` pinned to 1 October, the clock in December."""
+    _freeze(monkeypatch, datetime(2026, 12, 17, 12, 0, tzinfo=UTC), "UTC")
+    pinned = date(2026, 10, 1)
+    request = MetricRequest(metrics=[metric], filters={"currency": "USD"}, time_range="today")
+    planned = compile_request(catalog, request, today=pinned)
+    assert planned.reaches_today
+    assert any("2026-10-01" in c and "not over" in c for c in planned.caveats), planned.caveats
+
+
+def test_a_utc_today_given_beside_today_dates_the_utc_sources(catalog: Catalog) -> None:
+    """Ahead of UTC: the accounts are on 2 October, Stripe's UTC day is still 1 October."""
+    request = MetricRequest(metrics=["revenue"], filters={"currency": "USD"}, time_range="yesterday")
+    planned = compile_request(catalog, request, today=date(2026, 10, 2), utc_today=date(2026, 10, 1))
+    assert planned.reaches_today
+    assert any("2026-10-01" in c and "not over" in c for c in planned.caveats), planned.caveats

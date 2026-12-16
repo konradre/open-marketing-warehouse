@@ -188,9 +188,16 @@ def _report_query(
     )
 
 
-def compile_request(catalog: Catalog, request: MetricRequest, today: date | None = None) -> Plan:
-    today = today or intraday_today()  # the ad accounts' day, the one the sources' `date` columns hold
-    utc_today = _utc_today()  # Stripe and Twenty date by this day instead (SEMANTICS.md)
+def compile_request(
+    catalog: Catalog, request: MetricRequest, today: date | None = None, utc_today: date | None = None
+) -> Plan:
+    """``today`` is the ad accounts' day; ``utc_today`` the day Stripe and Twenty date by (SEMANTICS.md).
+    Both are read from one clock when neither is given. A caller that pins ``today`` (the eval, a test) pins
+    the whole plan: without its own ``utc_today``, that day is the UTC day too, never the wall clock's."""
+    if today is None:
+        today = intraday_today()
+        utc_today = utc_today or _utc_today()
+    utc_today = utc_today or today
     requested = resolve_metrics(catalog, request.metrics)
     derived = [name for name in requested if name in catalog.derived]
     base: list[Metric] = []
