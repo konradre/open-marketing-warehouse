@@ -106,7 +106,11 @@ def run_backfill(
     client: SearchConsoleClient | None = None,
     **source_kwargs: Any,
 ) -> BackfillResult:
-    """Load chunks oldest first until done, ``max_chunks`` is reached, or a chunk fails."""
+    """Load chunks oldest first until done, ``max_chunks`` is reached, or a chunk fails (a failed chunk is
+    in the result; the completed ones are kept).
+
+    A package an earlier run left pending is loaded first. When that load fails again, the load error is
+    raised before any chunk is fetched, and the package stays pending for the next healthy run."""
     if max_chunks is not None and max_chunks < 0:
         raise ValueError(f"max_chunks must be 0 or more, got {max_chunks}")
     today = today or date.today()
