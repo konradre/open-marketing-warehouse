@@ -129,7 +129,6 @@ def test_periods_are_inclusive_days_and_reject_what_is_not_a_day() -> None:
     assert one.days == 1 and one.previous() == Period(date(2026, 9, 29), date(2026, 9, 29))
 
 
-@pytest.mark.xfail(strict=True, reason="BUG: Period.__contains__ raises TypeError for a datetime instant")
 def test_a_utc_instant_falls_in_the_period_of_its_day() -> None:
     assert datetime(2026, 9, 15, 12, 0, tzinfo=UTC) in SEP
     assert datetime(2026, 10, 1, 0, 0, tzinfo=UTC) not in SEP

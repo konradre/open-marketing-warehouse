@@ -129,9 +129,6 @@ def test_a_manual_key_must_not_be_blank(key: str) -> None:
     assert warehouse.inserted == []
 
 
-@pytest.mark.xfail(
-    strict=True, reason="BUG: campaign_keys.py list_campaign_keys pastes --source into SQL unquoted"
-)
 def test_a_source_name_with_a_quote_cannot_change_the_listing_query() -> None:
     warehouse = FakeWarehouse()
     warehouse.when(f"FROM {CAMPAIGN_KEYS} FINAL", [])
