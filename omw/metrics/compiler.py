@@ -308,9 +308,10 @@ def _comparison_caveats(comparison: Comparison | None) -> list[str]:
     months = comparison.compare in ("month", "year")
     whole = TimeRange(start=current.start, end=current.end).whole_months
     if months and not whole and previous.days != current.days:
+        word = "shorter" if previous.days < current.days else "longer"
         return [
             f"the previous window ({previous.start} to {previous.end}) has {_days(previous.days)} against "
-            f"{_days(current.days)}: the earlier month is shorter"
+            f"{_days(current.days)}: the earlier month is {word}"
         ]
     return []
 

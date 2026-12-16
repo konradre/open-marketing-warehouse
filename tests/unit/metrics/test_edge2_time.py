@@ -114,13 +114,6 @@ def test_a_window_from_yesterday_to_today_includes_today(catalog: Catalog) -> No
     assert plan.reaches_today and any(f"{TODAY} is not over" in c for c in plan.caveats)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: compiler.py _comparison_caveats says 'the earlier month is shorter' whenever the day counts "
-        "differ, also when the previous window is the longer one (a clamped end, or a leap year before)"
-    ),
-)
 @pytest.mark.parametrize(
     ("compare", "current", "previous_days"),
     [
