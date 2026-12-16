@@ -201,10 +201,6 @@ def test_two_identical_pulls_shape_identical_rows(pacer: MetaPacer) -> None:
     assert first == second and first
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='BUG: a null actions/action_values from Meta loads as the text "null", not the JSON list "[]"',
-)
 def test_null_actions_are_an_empty_json_list_like_missing_ones() -> None:
     """The marts columns promise "JSON list of {action_type, value}"; a missing list already loads as "[]"
     (round 1), and leads turn a null ``field_data`` into "[]". A null must too."""
@@ -215,11 +211,6 @@ def test_null_actions_are_an_empty_json_list_like_missing_ones() -> None:
 # ---- repeated options --------------------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a level or breakdown named twice (--level campaign --level campaign) crashes in dlt with "
-    "InvalidResourceDataTypeMultiplePipes instead of being pulled once",
-)
 @pytest.mark.parametrize("option", [{"levels": ["campaign", "campaign"]}, {"breakdowns": ["countries"] * 2}])
 def test_a_level_or_breakdown_named_twice_is_pulled_once(pacer: MetaPacer, option: dict[str, Any]) -> None:
     """``main`` appends every ``--level``/``--breakdown`` given; repeating one must not crash the run nor

@@ -131,8 +131,8 @@ def shape_insight(
             "ctr": _float(item.get("ctr")),
             "cpc": _float(item.get("cpc")),
             "cpm": _float(item.get("cpm")),
-            "actions": json.dumps(item.get("actions", []), separators=(",", ":")),
-            "action_values": json.dumps(item.get("action_values", []), separators=(",", ":")),
+            "actions": json.dumps(item.get("actions") or [], separators=(",", ":")),
+            "action_values": json.dumps(item.get("action_values") or [], separators=(",", ":")),
         }
     )
     return row
@@ -303,6 +303,10 @@ def meta_ads(
         raise ValueError(
             f"unknown entities {sorted(unknown_entities)}; choose from {sorted(ENTITY_RESOURCES)}"
         )
+    # A level or breakdown repeated on the command line (``--level campaign --level campaign``) must be
+    # pulled once, not yielded as two dlt resources of the same name (dlt rejects that at build time).
+    levels = list(dict.fromkeys(levels))
+    breakdowns = list(dict.fromkeys(breakdowns))
     if accounts is None:
         if not access_token:
             raise ValueError("meta_ads needs access_token (sources.meta_ads.access_token)")
