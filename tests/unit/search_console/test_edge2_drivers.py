@@ -238,11 +238,6 @@ def test_backfill_with_nothing_left_does_not_touch_the_marts(tmp_path: Path, mar
     assert client.calls == [] and marts_calls == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: run_backfill returns early on a failed chunk before apply_marts, so chunks it completed "
-    "and kept are loaded into raw but the marts views are not (re)applied for them",
-)
 def test_backfill_that_fails_after_completing_chunks_still_applies_the_marts(
     tmp_path: Path, marts_calls: list[Path]
 ) -> None:
@@ -272,11 +267,6 @@ def test_backfill_the_day_after_completion_loads_one_day_and_advances_progress(t
     assert _progress(pipeline) == day
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a negative max_chunks (--max-chunks -1) slices plan[:-1], loading every chunk but the last "
-    "and reporting more chunks remaining than were planned",
-)
 def test_a_negative_chunk_budget_loads_nothing(tmp_path: Path) -> None:
     client = FakeSearchConsoleClient()
     try:
@@ -371,11 +361,6 @@ def test_cli_backfill_defaults_to_web(monkeypatch: pytest.MonkeyPatch) -> None:
     assert backfill.calls[0][0][2] == ["web"] and backfill.calls[0][1] == {"max_chunks": None}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: main() wraps the configured site_urls in list(), so a single property configured as a "
-    'string (site_urls = "sc-domain:...") is backfilled one character at a time',
-)
 def test_cli_backfill_treats_a_single_configured_property_as_one_property(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

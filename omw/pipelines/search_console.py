@@ -107,6 +107,8 @@ def run_backfill(
     **source_kwargs: Any,
 ) -> BackfillResult:
     """Load chunks oldest first until done, ``max_chunks`` is reached, or a chunk fails."""
+    if max_chunks is not None and max_chunks < 0:
+        raise ValueError(f"max_chunks must be 0 or more, got {max_chunks}")
     today = today or date.today()
     result = BackfillResult()
     if pipeline.has_pending_data:
@@ -136,12 +138,18 @@ def run_backfill(
             result.failed = (site_url, search_type, chunk)
             result.error = exc
             result.remaining = len(plan) - index
-            return result
+            break
         result.completed.append((site_url, search_type, chunk))
-    result.remaining = len(plan) - budget
+    else:
+        result.remaining = len(plan) - budget
     if result.completed and marts_sql is not None:
         apply_marts(pipeline, marts_sql)
     return result
+
+
+def as_list(configured: Any) -> list[str]:
+    """A configured list, where a single value written as a bare string is one entry, not its characters."""
+    return [configured] if isinstance(configured, str) else list(configured)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -151,6 +159,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     backfill = commands.add_parser("backfill", help="load the 16 months Google keeps, oldest first")
     backfill.add_argument("--max-chunks", type=int, default=None, help="stop after this many 90-day chunks")
     args = parser.parse_args(argv)
+    if args.command == "backfill" and args.max_chunks is not None and args.max_chunks < 0:
+        parser.error("--max-chunks must be 0 or more")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     pipeline = build_pipeline()
@@ -158,8 +168,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         counts = run_daily(pipeline)
         log.info("daily sync loaded %s", counts)
         return 0
-    site_urls = list(dlt.config["sources.search_console.site_urls"])
-    search_types = list(dlt.config.get("sources.search_console.search_types", list) or ["web"])
+    site_urls = as_list(dlt.config["sources.search_console.site_urls"])
+    search_types = as_list(dlt.config.get("sources.search_console.search_types", list) or ["web"])
     result = run_backfill(pipeline, site_urls, search_types, max_chunks=args.max_chunks)
     log.info("backfill: %s chunks completed, %s remaining", len(result.completed), result.remaining)
     if not result.ok:
