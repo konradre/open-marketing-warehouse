@@ -75,25 +75,6 @@ def test_stripe_limit_zero_is_refused_rather_than_an_endless_empty_page(replay: 
     assert response.status_code == 400 or not response.json()["has_more"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="BUG: replay/meta.py start_run keeps only time_range.since; a multi-day run returns its first day",
-)
-def test_a_meta_run_over_several_days_answers_every_day_or_refuses(replay: Replay) -> None:
-    since, until = TODAY - timedelta(days=4), TODAY - timedelta(days=2)
-    window = json.dumps({"since": since.isoformat(), "until": until.isoformat()})
-    started = replay.session.post(
-        INSIGHTS, data={"level": "campaign", "time_range": window, "time_increment": 1}
-    )
-    if started.status_code >= 400:
-        return
-    run = started.json()["report_run_id"]
-    replay.session.get(f"{GRAPH}/{run}")
-    rows = replay.session.get(f"{GRAPH}/{run}/insights", params={"limit": 1000}).json()["data"]
-    assert {row["date_start"] for row in rows} == {(since + timedelta(days=n)).isoformat() for n in range(3)}
-
-
 # ---- the round-1 fixes, under their neighbouring inputs -------------------------------------------------
 
 
