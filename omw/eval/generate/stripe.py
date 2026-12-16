@@ -228,7 +228,7 @@ def build_stripe(rng: Rng, world: World) -> None:
                     "customer_id": customer.id,
                     "subscription_id": customer.subscription_id if subscription else "",
                     "status": status,
-                    "created": paid - timedelta(hours=1),
+                    "created": max(paid - timedelta(hours=1), customer.created),
                     "paid_at": paid if status == "paid" else EPOCH,
                     "voided_at": paid if status == "void" else EPOCH,
                     "currency": customer.currency.lower(),
@@ -289,7 +289,9 @@ def build_stripe(rng: Rng, world: World) -> None:
     for customer in everyone:
         signup = customer.created
         if signup.date() >= START:
-            invoice(customer, signup, 0 if customer.trial else customer.amount, "subscription_create", "paid")
+            # drafted when the subscription is created, paid an hour later (always on the same day)
+            paid = signup + timedelta(hours=1)
+            invoice(customer, paid, 0 if customer.trial else customer.amount, "subscription_create", "paid")
         for day in _renewals(customer):
             status = rng.weighted(
                 (("paid", 0.95), ("open", 0.03), ("void", 0.02)), "stripe", customer.number, day
@@ -330,6 +332,8 @@ def _balance(
     world: World, source_id: str, kind: str, category: str, at: datetime, currency: str, amount: int, fee: int
 ) -> None:
     transaction = f"txn_{source_id}"
+    available_on = at + timedelta(days=2)
+    status = "available" if available_on <= NOW else "pending"  # funds are pending until then
     world.add_raw(
         "stripe___balance_transactions",
         [
@@ -339,14 +343,14 @@ def _balance(
                 "type": kind,
                 "created": int((at - EPOCH).total_seconds()),
                 "created_at": at,
-                "available_on": at + timedelta(days=2),
+                "available_on": available_on,
                 "currency": currency.lower(),
                 "amount": amount,
                 "fee": fee,
                 "net": amount - fee,
                 "source_id": source_id,
                 "reporting_category": category,
-                "status": "available",
+                "status": status,
             }
         ],
     )
@@ -360,7 +364,7 @@ def _balance(
                 "transaction_id": transaction,
                 "type": kind,
                 "reporting_category": category,
-                "status": "available",
+                "status": status,
                 "currency": currency,
                 "gross": Decimal(amount) / 100,
                 "fee": Decimal(fee) / 100,

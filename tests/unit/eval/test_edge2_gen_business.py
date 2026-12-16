@@ -19,11 +19,6 @@ from omw.eval.world import NOW, World
 # --- records that point at other records ----------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a sign-up invoice is created an hour before its paid time, which is the moment the "
-    "customer and the subscription are created, so 82 invoices exist before their customer does",
-)
 def test_no_invoice_is_created_before_its_customer_and_subscription(world: World) -> None:
     """Stripe drafts the first invoice when the subscription is created, not an hour earlier."""
     customers = {row["id"]: row["created"] for row in world.raw["stripe___customers"]}
@@ -37,11 +32,6 @@ def test_no_invoice_is_created_before_its_customer_and_subscription(world: World
     assert early == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: an opportunity picks any of the 50 companies and their contacts, created up to 16 "
-    "August and 5 September, so deals from June on name a company or a person that does not exist yet",
-)
 def test_an_opportunity_names_only_a_company_and_a_person_created_before_it(world: World) -> None:
     companies = {row["id"]: row["created_at"] for row in world.raw["twenty___companies"]}
     people = {row["id"]: row["created_at"] for row in world.raw["twenty___people"]}
@@ -54,11 +44,6 @@ def test_an_opportunity_names_only_a_company_and_a_person_created_before_it(worl
     assert early == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a 'deal+person' note or task falls back to the deal's contact, who can have been "
-    "created after the note, so a target points at a person that does not exist yet",
-)
 def test_a_note_or_task_is_attached_only_to_records_that_exist_when_it_is_written(world: World) -> None:
     created = {
         row["id"]: row["created_at"]
@@ -74,11 +59,6 @@ def test_a_note_or_task_is_attached_only_to_records_that_exist_when_it_is_writte
     assert early == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: every balance transaction is status 'available' although available_on is two days after "
-    "it was created, so a charge from 30 September is available before its funds are (Stripe: pending)",
-)
 def test_a_balance_transaction_is_available_only_once_its_funds_are(world: World) -> None:
     early = [
         row["id"]
