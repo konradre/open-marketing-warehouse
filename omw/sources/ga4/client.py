@@ -20,6 +20,11 @@ MAX_LIMIT = 250_000
 TokenProvider = Callable[[], str]
 
 
+class GA4PagingError(RuntimeError):
+    """A page came back empty while the report still counted rows past it: the answer is short. Taken for
+    complete, the days it never reached would be cleared from their slices (``omw.sources.slices``)."""
+
+
 class GA4AccessError(PermissionError):
     """The API refused the credentials for a property (HTTP 401/403). Not retried."""
 
@@ -78,13 +83,18 @@ class GA4Client:
         dimensions: Sequence[str],
         metrics: Sequence[str],
     ) -> Iterator[dict[str, Any]]:
-        """Every row of the report (``dimensionValues`` / ``metricValues``), across all pages."""
+        """Every row of the report (``dimensionValues`` / ``metricValues``), across all pages.
+
+        Ordered on every dimension, so an offset names the same row on every page. A page that returns
+        no row while its ``rowCount`` says more are left raises ``GA4PagingError``: a short answer must
+        not pass for a complete one."""
         offset = 0
         while True:
             body = {
                 "dateRanges": [{"startDate": start.isoformat(), "endDate": end.isoformat()}],
                 "dimensions": [{"name": name} for name in dimensions],
                 "metrics": [{"name": name} for name in metrics],
+                "orderBys": [{"dimension": {"dimensionName": name}} for name in dimensions],
                 "limit": self._limit,
                 "offset": offset,
                 "keepEmptyRows": False,
@@ -94,6 +104,11 @@ class GA4Client:
             rows = payload.get("rows", [])
             yield from rows
             row_count = int(payload.get("rowCount", 0))
+            if not rows and offset < row_count:
+                raise GA4PagingError(
+                    f"GA4 property {property_id} returned no rows at offset {offset} of a report counting "
+                    f"{row_count} ({start}..{end}, {', '.join(dimensions)}); the answer is short"
+                )
             offset += len(rows)
             if not rows or offset >= row_count:
                 return

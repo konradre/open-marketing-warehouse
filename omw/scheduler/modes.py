@@ -24,6 +24,7 @@ from omw.demo.load import LOADERS, Run
 from omw.demo.replay import Replay
 from omw.eval import connect
 from omw.pipelines.client import pipeline_client
+from omw.pipelines.sync_log import data_row_counts
 from omw.scheduler.jobs import Job, intraday_budgets
 
 log = logging.getLogger(__name__)
@@ -60,15 +61,14 @@ def configured_budgets() -> dict[str, float] | None:
 
 
 def last_row_counts(pipeline_name: str) -> dict[str, int]:
-    """Rows per table in the last normalize step of a pipeline that just ran in this process."""
+    """Rows per table in the last normalize step of a pipeline that just ran in this process, without the
+    clearing rows of its re-pulled slices (they delete an empty day and load nothing)."""
     try:
         trace = dlt.attach(pipeline_name).last_trace
     except Exception as exc:  # noqa: BLE001 - the counts are a courtesy; never fail a finished sync on them
         log.debug("no trace for %s: %s", pipeline_name, exc)
         return {}
-    if trace is None or trace.last_normalize_info is None:
-        return {}
-    return dict(trace.last_normalize_info.row_counts)
+    return data_row_counts(pipeline_name, trace)
 
 
 class SyncFailedError(RuntimeError):

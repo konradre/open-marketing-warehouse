@@ -15,6 +15,7 @@ from omw.sources.ids import id_list
 from omw.sources.search_console.client import SearchConsoleClient, service_account_token_provider
 from omw.sources.search_console.grains import GRAINS, MERGE_KEY, Grain, column, column_hints, shape_row
 from omw.sources.search_console.windows import Window, daily_window
+from omw.sources.slices import Fetched, replace_slices, sliced_columns
 
 SOURCE_NAME = "search_console"
 SyncMode = Literal["daily", "backfill"]
@@ -40,21 +41,24 @@ def _grain_resource(
     data_state: str,
     window: Window,
 ) -> DltResource:
-    def rows() -> Iterator[dict[str, Any]]:
+    columns = sliced_columns(column_hints(grain))
+
+    def fetches() -> Iterator[Fetched]:
         for site_url in site_urls:
             for search_type in search_types:
                 api_rows = client.query(
                     site_url, window.start, window.end, grain.api_dimensions, search_type, data_state
                 )
-                for api_row in api_rows:
-                    yield shape_row(grain, site_url, search_type, api_row)
+                rows = (shape_row(grain, site_url, search_type, api_row) for api_row in api_rows)
+                yield Fetched({"site_url": site_url, "search_type": search_type}, window, rows)
 
     resource = dlt.resource(
-        rows,
+        # A day the re-pull no longer returns is cleared from its slice (omw.sources.slices).
+        lambda: replace_slices(fetches(), MERGE_KEY, columns),
         name=grain.name,
         write_disposition=MERGE_DISPOSITION,
         merge_key=list(MERGE_KEY),
-        columns=column_hints(grain),
+        columns=columns,
     )
     return clickhouse_adapter(resource, sort=list(grain.sort_key))
 
@@ -122,9 +126,17 @@ def search_console(
                 "search_console needs credentials_path (sources.search_console.credentials_path)"
             )
         client = SearchConsoleClient(service_account_token_provider(credentials_path))
-    site_urls = id_list(site_urls)  # a property listed twice is fetched and loaded once
+    site_urls = id_list(
+        site_urls
+    )  # one property written bare is one property; a property listed twice is read once
+    if isinstance(search_types, str):
+        # A bare string is a sequence of characters: one query per character, each a search type no one has.
+        raise ValueError("search_console takes search_types as a list, not a single string")
     if not site_urls:
         raise ValueError("search_console needs at least one site_url")
+    # A search type listed twice would be fetched twice into one load, and delete-insert keeps both copies of
+    # every row: each one is read once.
+    search_types = list(dict.fromkeys(search_types))
     unknown = set(grains) - set(GRAINS)
     if unknown:
         raise ValueError(f"unknown grains {sorted(unknown)}; choose from {sorted(GRAINS)}")

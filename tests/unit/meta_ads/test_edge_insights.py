@@ -2,8 +2,10 @@
 
 There is no in-process destination that applies dlt's ``delete-insert`` merge here (no DuckDB, no Docker in
 unit tests), so ``_replace`` models it as dlt documents it: every destination row whose merge-key values
-match a row of the load is deleted, then the load is inserted. The model is checked against the hints the
-resource declares, so it only holds while those hints say ``delete-insert`` on that key.
+match a row of the load is deleted, then the load is inserted, except the rows its ``hard_delete`` column
+flags (the clearing rows of ``omw.sources.slices``), which only delete. The model is checked against the
+hints the resource declares, so it only holds while those hints say ``delete-insert`` on that key with that
+``hard_delete`` column. ``tests/unit/test_slices.py`` checks the same against the SQL dlt runs on ClickHouse.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from omw.pacing import MetaPacer
 from omw.sources.meta_ads import meta_ads
 from omw.sources.meta_ads.helpers import JobPolling
 from omw.sources.meta_ads.source import insights_params, shape_insight
+from omw.sources.slices import CLEARED, is_cleared
 from omw.sources.windows import Window
 from tests.unit.meta_ads.conftest import ACCOUNT, FakeAccount, FakeJob, fixture_rows
 
@@ -42,15 +45,17 @@ def _source(accounts: dict[str, Any], pacer: MetaPacer, **kwargs: Any) -> Any:
 def _merge_key(source: Any, resource: str) -> list[str]:
     hints: dict[str, Any] = dict(source.resources[resource].compute_table_schema())
     assert hints["write_disposition"] == "merge" and hints["x-merge-strategy"] == "delete-insert"
+    assert hints["columns"][CLEARED].get("hard_delete") is True
     return [name for name, column in hints["columns"].items() if column.get("merge_key")]
 
 
 def _replace(table: list[dict[str, Any]], load: Iterable[dict[str, Any]], key: Sequence[str]) -> None:
-    """dlt's ``delete-insert`` on ``merge_key``: drop the rows the load's key values match, then insert."""
+    """dlt's ``delete-insert`` on ``merge_key``: drop the rows the load's key values match, then insert
+    the load's rows that the ``hard_delete`` column does not flag."""
     rows = list(load)
     loaded = {tuple(row[k] for k in key) for row in rows}
     table[:] = [row for row in table if tuple(row[k] for k in key) not in loaded]
-    table.extend(rows)
+    table.extend(row for row in rows if not is_cleared(row))
 
 
 class EmptyDays(FakeAccount):
@@ -166,8 +171,10 @@ def test_the_result_is_paged_with_the_page_size(pacer: MetaPacer) -> None:
 
 def test_an_empty_day_does_not_end_the_window(pacer: MetaPacer) -> None:
     account = EmptyDays({"2026-10-02"}, pacer=pacer)
-    rows = list(_source({ACCOUNT: account}, pacer).resources["insights_campaigns"])
+    items = list(_source({ACCOUNT: account}, pacer).resources["insights_campaigns"])
+    rows = [r for r in items if not is_cleared(r)]  # the empty day yields a clearing row, not data
     assert {r["date"] for r in rows} == {date(2026, 10, 1), date(2026, 10, 3)}
+    assert [r["date"] for r in items if is_cleared(r)] == [date(2026, 10, 2)]
     assert len(account.insight_params) == 3
 
 
@@ -282,10 +289,6 @@ def test_an_ad_set_paused_since_keeps_its_ad_rows_while_live_ones_are_replaced(p
     assert {r["spend"] for r in table if r["adset_id"] != paused} == {Decimal("1.00")}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a re-pulled day that now returns no rows yields nothing; delete-insert keeps its old rows",
-)
 def test_a_day_meta_no_longer_reports_is_cleared_by_the_re_pull(pacer: MetaPacer) -> None:
     """The run replaces the ``(account_id, date)`` slice it fetched (module docstring, DESIGN.md §4). A day
     in the window that now comes back empty was fetched too; its earlier rows must not survive as spend."""

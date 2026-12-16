@@ -15,10 +15,11 @@ import dlt
 import pytest
 import responses
 
-from omw.pipelines.linkedin_ads import run_daily
+from omw.pipelines.linkedin_ads import live_tests, run_daily
 from omw.sources.linkedin_ads import LinkedInAuth, linkedin_ads
 from omw.sources.linkedin_ads.analytics import CAMPAIGN_BATCH, AnalyticsCapError, fetch_analytics
 from omw.sources.linkedin_ads.source import API_BASE
+from omw.sources.slices import CLEARED, is_cleared
 from omw.sources.windows import Window
 from tests.unit.linkedin_ads.capped import CappedAnalytics
 from tests.unit.linkedin_ads.conftest import ACCOUNT, fast_session, fixture, register_api
@@ -117,14 +118,17 @@ def _pull(auth: LinkedInAuth, window: Window, elements: list[dict[str, Any]]) ->
         rows = list(resource)
     hints: dict[str, Any] = dict(resource.compute_table_schema())
     assert hints["write_disposition"] == "merge" and hints["x-merge-strategy"] == "delete-insert"
+    assert hints["columns"][CLEARED].get("hard_delete") is True
     return rows, [name for name, column in hints["columns"].items() if column.get("merge_key")]
 
 
 def _load(table: list[dict[str, Any]], rows: list[dict[str, Any]], merge_key: list[str]) -> list[Any]:
     """dlt's ``delete-insert`` with a ``merge_key``: rows sharing a key value with the new rows are deleted,
-    then the new rows inserted (dlthub.com/docs, merge loading)."""
+    then the new rows inserted, except those the ``hard_delete`` column flags (dlthub.com/docs, merge
+    loading; ``tests/unit/test_slices.py`` checks it against the SQL dlt runs on ClickHouse)."""
     fresh = {tuple(r[k] for k in merge_key) for r in rows}
-    return [r for r in table if tuple(r[k] for k in merge_key) not in fresh] + rows
+    kept = [r for r in table if tuple(r[k] for k in merge_key) not in fresh]
+    return kept + [r for r in rows if not is_cleared(r)]
 
 
 def _slice(table: list[dict[str, Any]], day: int) -> list[tuple[str, int, Decimal]]:
@@ -153,11 +157,6 @@ def test_a_restated_day_replaces_its_rows_and_a_rerun_is_idempotent(auth: Linked
     assert _slice(after, 1) == _slice(table, 1) and _slice(after, 3) == _slice(table, 3)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: the (account_id, date) merge key replaces only days that come back; a day gone empty keeps "
-    "its stale rows",
-)
 def test_a_day_that_comes_back_empty_in_the_re_pulled_window_is_cleared(auth: LinkedInAuth) -> None:
     """DESIGN §4: a sync replaces the (source, report, window) slice. LinkedIn returns no row for a day with
     no activity left (for example after an invalid-click credit), so the re-pull of the same window has days
@@ -183,10 +182,6 @@ def _pipeline(tmp_path: Path) -> dlt.Pipeline:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: run_daily calls pipeline.run, not run_then_log, so a zero-row pull still logs a sync row",
-)
 @responses.activate
 def test_a_window_that_pulls_no_analytics_is_not_logged_as_a_sync(tmp_path: Path, auth: LinkedInAuth) -> None:
     """dlt-custom-source: zero rows for a window that should have data is a failure, not a success. The
@@ -206,6 +201,114 @@ def test_a_window_that_pulls_no_analytics_is_not_logged_as_a_sync(tmp_path: Path
         return
     assert counts.get("ad_analytics", 0) == 0 and counts.get("campaigns") == 3  # the pull was empty
     assert counts.get("sync_windows", 0) == 0
+
+
+def test_an_account_with_no_live_campaign_and_no_analytics_is_still_a_sync(
+    tmp_path: Path, auth: LinkedInAuth, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every campaign of the account is paused: an empty window is the right answer, not a failed pull."""
+    from tests.unit.linkedin_ads import conftest
+
+    recorded = conftest.body
+
+    def paused(name: str) -> str:
+        text = recorded(name)
+        return (
+            text.replace('"status": "ACTIVE"', '"status": "PAUSED"')
+            if name.startswith("campaigns_")
+            else text
+        )
+
+    monkeypatch.setattr(conftest, "body", paused)
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mock:
+        register_api(mock, cap=15_000)  # adAnalytics answers by date range: nothing in late November
+        counts = run_daily(
+            _pipeline(tmp_path),
+            today=date(2026, 12, 1),
+            account_ids=[ACCOUNT],
+            auth=auth,
+            session=fast_session(auth),
+            marts_sql=None,
+            campaign_keys=False,
+        )
+    assert counts.get("ad_analytics", 0) == 0 and counts.get("campaigns") == 3
+    assert counts["sync_windows"] == 1
+
+
+def test_an_account_whose_campaign_groups_are_all_paused_is_still_a_sync(
+    tmp_path: Path, auth: LinkedInAuth, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A campaign keeps reading ``ACTIVE`` inside a paused campaign group, yet it cannot deliver: with every
+    group of the account paused, an empty window is the right answer, not a failed pull."""
+    from tests.unit.linkedin_ads import conftest
+
+    recorded = conftest.body
+
+    def paused_groups(name: str) -> str:
+        text = recorded(name)
+        return text.replace('"status": "ACTIVE"', '"status": "PAUSED"') if name == "campaign_groups" else text
+
+    monkeypatch.setattr(conftest, "body", paused_groups)
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mock:
+        register_api(mock, cap=15_000)  # adAnalytics answers by date range: nothing in late November
+        counts = run_daily(
+            _pipeline(tmp_path),
+            today=date(2026, 12, 1),
+            account_ids=[ACCOUNT],
+            auth=auth,
+            session=fast_session(auth),
+            marts_sql=None,
+            campaign_keys=False,
+        )
+    assert counts.get("ad_analytics", 0) == 0 and counts.get("campaign_groups") == 2
+    assert counts["sync_windows"] == 1
+
+
+def test_an_account_whose_creatives_are_all_paused_is_still_a_sync(
+    tmp_path: Path, auth: LinkedInAuth, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every campaign and campaign group reads ``ACTIVE``, but every creative of the account is paused: no
+    creative can serve, so an empty window is the right answer, not a failed pull."""
+    from tests.unit.linkedin_ads import conftest
+
+    recorded = conftest.body
+
+    def paused_creatives(name: str) -> str:
+        text = recorded(name)
+        return (
+            text.replace('"intendedStatus": "ACTIVE"', '"intendedStatus": "PAUSED"')
+            if name == "creatives"
+            else text
+        )
+
+    monkeypatch.setattr(conftest, "body", paused_creatives)
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mock:
+        register_api(mock, cap=15_000)  # adAnalytics answers by date range: nothing in late November
+        counts = run_daily(
+            _pipeline(tmp_path),
+            today=date(2026, 12, 1),
+            account_ids=[ACCOUNT],
+            auth=auth,
+            session=fast_session(auth),
+            marts_sql=None,
+            campaign_keys=False,
+        )
+    assert counts.get("ad_analytics", 0) == 0 and counts.get("creatives") == 2
+    assert counts["sync_windows"] == 1
+
+
+def test_the_creatives_gate_only_a_run_that_pulls_the_campaigns_too() -> None:
+    """The creatives join the gate when the same run pulls them beside the campaigns; a run without the
+    campaigns gates nothing, so a creatives entry alone could not make an account idle."""
+    assert set(live_tests({"campaigns", "campaign_groups", "creatives"})) == {
+        "campaigns",
+        "campaign_groups",
+        "creatives",
+    }
+    assert set(live_tests({"campaigns"})) == {"campaigns"}
+    assert set(live_tests({"creatives", "campaign_groups"})) == {"campaigns"}
+    assert live_tests({"campaigns", "creatives"})["creatives"]({"intended_status": "ACTIVE"})
+    assert not live_tests({"campaigns", "creatives"})["creatives"]({"intended_status": "PAUSED"})
 
 
 @responses.activate

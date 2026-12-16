@@ -153,12 +153,6 @@ def test_the_round_1_fix_leaves_a_window_split_of_the_campaign_pivot_alone() -> 
     assert _keys(pages) == _keys([account.rows("CAMPAIGN")]) and "campaigns=" not in "".join(account.requests)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a capped creative day split by a campaign pivot that names only some of its campaigns loads "
-    "fewer rows than the capped response already proved exist, and does not fail; awaits the operator's "
-    "slices design ruling",
-)
 def test_a_campaign_pivot_that_misses_a_campaign_does_not_load_a_short_creative_day() -> None:
     """The creative pivot of the day came back at the cap (10 of 12 rows). The campaign pivot of the same day
     names campaign 800001 only (LinkedIn settles the pivots apart: the round-1 fix's own premise), so only its

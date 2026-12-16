@@ -17,6 +17,7 @@ from omw.sources.linkedin_ads import LinkedInAuth, linkedin_ads
 from omw.sources.linkedin_ads import auth as auth_module
 from omw.sources.linkedin_ads.auth import TOKEN_URL
 from omw.sources.linkedin_ads.source import API_BASE
+from omw.sources.slices import is_cleared
 from omw.sources.windows import Window
 from tests.unit.linkedin_ads.conftest import ACCOUNT, VERSION, body, fast_session, fixture
 
@@ -245,8 +246,12 @@ def test_each_account_keeps_its_own_currency_and_rows(auth: LinkedInAuth) -> Non
     responses.add_callback(responses.GET, ANALYTICS, callback=answer)
     numeric: Any = [int(ACCOUNT), int(other)]  # TOML config may hand the ids over as integers
     source = linkedin_ads(account_ids=numeric, auth=auth, session=fast_session(auth), window=WINDOW)
-    rows = list(source.resources["ad_analytics"])
+    items = list(source.resources["ad_analytics"])
+    rows = [r for r in items if not is_cleared(r)]  # each account's empty days yield clearing rows
     assert sorted((r["account_id"], r["currency"], r["campaign_id"]) for r in rows) == [
         (ACCOUNT, "EUR", f"{ACCOUNT}1"),
         (other, "USD", f"{other}1"),
     ]
+    day = rows[0]["date"]
+    cleared = sorted((r["account_id"], r["date"]) for r in items if is_cleared(r))
+    assert cleared == sorted((a, d) for a in (ACCOUNT, other) for d in WINDOW if d != day)

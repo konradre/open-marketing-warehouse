@@ -54,7 +54,11 @@ class FakeGoogleAdsClient(GoogleAdsClient):
         if customer_id in self.fail_customers:
             raise ConnectionError(f"simulated outage for {customer_id}")
         if "segments.date" not in query:
-            return fixture_results("campaign_entities")
+            # The API answers each customer with its own id; the fixture was recorded for one customer.
+            rows = fixture_results("campaign_entities")
+            for row in rows:
+                row["customer"]["id"] = customer_id
+            return rows
         if "FROM search_term_view" in query:
             name = "search_terms_stream"
         elif "FROM asset_group" in query:

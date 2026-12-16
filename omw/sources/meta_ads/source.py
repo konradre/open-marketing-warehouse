@@ -1,4 +1,5 @@
-"""The dlt source: merge entities, per-level insights replacing their slice, and a ``sync_windows`` log."""
+"""The dlt source: merge entities, per-level insights replacing their (account, day) slices, and a
+``sync_windows`` log."""
 
 from __future__ import annotations
 
@@ -37,6 +38,7 @@ from omw.sources.meta_ads.settings import (
     insights_sort_key,
 )
 from omw.sources.search_console.grains import column
+from omw.sources.slices import Fetched, replace_slices, sliced_columns
 from omw.sources.windows import Window
 
 log = logging.getLogger(__name__)
@@ -171,8 +173,10 @@ def _insights_resource(
     breakdown: str | None = None,
 ) -> DltResource:
     name = f"insights_{breakdown or LEVEL_REPORT[level]}"
+    merge_key = insights_merge_key(level)
+    columns = sliced_columns(insights_columns(level, breakdown))
 
-    def rows() -> Iterator[list[dict[str, Any]]]:
+    def fetches() -> Iterator[Fetched]:
         for account_id, account in accounts.items():
             for day in window:
                 # One async job per day; a day is yielded only once fully fetched, so a pacer stop in the
@@ -184,14 +188,15 @@ def _insights_resource(
                     shape_insight(level, account_id, currencies[account_id], export(item), breakdown)
                     for item in job.get_result(params={"limit": page_size})
                 ]
-                yield day_rows
+                yield Fetched({"account_id": account_id}, (day,), day_rows)
 
     resource = dlt.resource(
-        lambda: _paced(pacer, name, rows()),
+        # A fetched day that came back empty is cleared from its (account, day) slice (omw.sources.slices).
+        lambda: replace_slices(_paced(pacer, name, fetches()), merge_key, columns),
         name=name,
         write_disposition=MERGE_DISPOSITION,
-        merge_key=list(insights_merge_key(level)),
-        columns=insights_columns(level, breakdown),
+        merge_key=list(merge_key),
+        columns=columns,
     )
     return clickhouse_adapter(resource, sort=insights_sort_key(level, breakdown))
 

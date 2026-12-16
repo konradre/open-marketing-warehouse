@@ -10,7 +10,7 @@ import pytest
 import requests
 import responses
 
-from omw.sources.ga4 import METRICS, GA4AccessError, GA4Client
+from omw.sources.ga4 import METRICS, GA4AccessError, GA4Client, GA4PagingError
 from omw.sources.ga4.client import MAX_LIMIT, default_session
 from tests.unit.ga4.conftest import PROPERTY
 
@@ -70,11 +70,14 @@ def test_three_pages_with_a_short_last_page_yield_every_row_once_in_order() -> N
 
 
 @responses.activate
-def test_an_empty_page_before_row_count_is_reached_ends_paging() -> None:
+def test_an_empty_page_before_row_count_is_reached_raises() -> None:
+    """Review T25: the page still counts five rows and returns none. Ending paging there passed a short
+    answer for a complete one, and the slices clear the days it never reached."""
     rows = [_row("20261001", "a"), _row("20261001", "b")]
     responses.post(URL, json=_page(rows, 5))
     responses.post(URL, json=_page([], 5))
-    assert _pull(_client(limit=2)) == rows
+    with pytest.raises(GA4PagingError):
+        _pull(_client(limit=2))
     assert len(responses.calls) == 2
 
 

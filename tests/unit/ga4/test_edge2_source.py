@@ -3,7 +3,8 @@ second identical run, a failure mid-run and the resume, the empty-window guard w
 regressions of the round-1 property de-duplication fix.
 
 ``_merge`` models the destination's ``delete-insert`` merge on ``(property_id, date)``, as in round 1: every
-stored row whose merge key appears in the new rows goes, then the new rows go in.
+stored row whose merge key appears in the new rows goes, then the new rows go in, except the clearing rows
+its ``hard_delete`` column flags (``omw.sources.slices``), which only delete.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import pytest
 from omw.pipelines.ga4 import EmptyWindowError, row_counts, run_daily
 from omw.sources.ga4 import GRAINS, RE_PULL_DAYS, ga4
 from omw.sources.ga4.grains import MERGE_KEY
+from omw.sources.slices import is_cleared
 from omw.sources.windows import Window, intraday_window
 from tests.unit.ga4.conftest import PROPERTY, FakeGA4Client, fixture_rows
 
@@ -34,7 +36,9 @@ def _rows(source: Any, grain: str) -> list[dict[str, Any]]:
 
 def _merge(table: list[dict[str, Any]], new: list[dict[str, Any]]) -> list[dict[str, Any]]:
     keys = {tuple(r[k] for k in MERGE_KEY) for r in new}
-    return [r for r in table if tuple(r[k] for k in MERGE_KEY) not in keys] + new
+    return [r for r in table if tuple(r[k] for k in MERGE_KEY) not in keys] + [
+        r for r in new if not is_cleared(r)
+    ]
 
 
 def _pipeline(tmp_path: Path, **dummy: Any) -> dlt.Pipeline:
@@ -95,14 +99,6 @@ class _DayGone(FakeGA4Client):
                 yield api_row
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: the merge key is (property_id, date), so a day inside the re-pulled window that GA4 now "
-        "returns no rows for keeps its old rows; DESIGN.md §4 promises the window slice is replaced; "
-        "awaits the operator's slices design ruling"
-    ),
-)
 @pytest.mark.parametrize("grain", sorted(GRAINS))
 def test_a_day_that_empties_inside_the_window_is_cleared(grain: str) -> None:
     table = _rows(ga4(property_ids=[PROPERTY], client=FakeGA4Client(), window=WINDOW), grain)
@@ -232,14 +228,6 @@ class _OneEmpty(FakeGA4Client):
         return super().run_report(property_id, start, end, dimensions, metrics)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: the empty-window guard counts core rows over all properties, so a property that returns "
-        "no rows beside one that does is logged in sync_windows as synced and its outage goes unnoticed; "
-        "awaits the operator's slices design ruling"
-    ),
-)
 def test_a_property_with_an_empty_window_is_not_logged_as_synced(tmp_path: Path) -> None:
     try:
         counts = run_daily(

@@ -27,6 +27,7 @@ from omw.sources.linkedin_ads.leads import lead_responses_path
 from omw.sources.linkedin_ads.shapes import shape_analytics, shape_campaign, shape_campaign_group, urn_id
 from omw.sources.linkedin_ads.source import API_BASE, analytics_path
 from omw.sources.linkedin_ads.version import VersionExpiredError
+from omw.sources.slices import is_cleared
 from omw.sources.windows import Window
 from tests.unit.linkedin_ads.capped import CappedAnalytics
 from tests.unit.linkedin_ads.conftest import ACCOUNT, VERSION, body, fast_session, fixture, register_api
@@ -361,6 +362,7 @@ def test_the_resources_load_every_row_when_linkedin_cuts_responses_off(auth: Lin
         ("ad_analytics_creatives", "creative_id", "ad_analytics_creatives"),
     ):
         rows = list(source.resources[name])
+        assert not any(is_cleared(r) for r in rows)  # every day of the window has rows: nothing is cleared
         want = sorted(
             (e["dateRange"]["start"]["day"], e["pivotValues"][0].rsplit(":", 1)[-1], e["impressions"])
             for e in fixture(fixture_name)["elements"]
@@ -372,4 +374,8 @@ def test_the_resources_load_every_row_when_linkedin_cuts_responses_off(auth: Lin
     responses.reset()
     register_api(responses, cap=4)
     unsplit = linkedin_ads(account_ids=[ACCOUNT], auth=auth, session=fast_session(auth), window=WINDOW)
-    assert len(list(unsplit.resources["ad_analytics_creatives"])) == 4
+    unsplit_rows = list(unsplit.resources["ad_analytics_creatives"])
+    assert len([r for r in unsplit_rows if not is_cleared(r)]) == 4
+    # ... and the days the cut-off answer left out look empty, so the one request clears them.
+    short_days = {r["date"] for r in unsplit_rows if not is_cleared(r)}
+    assert sorted(r["date"] for r in unsplit_rows if is_cleared(r)) == sorted(set(WINDOW) - short_days)

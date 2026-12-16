@@ -3,7 +3,8 @@
 A platform revises recent days after the fact, so the daily sync re-fetches a rolling window and must
 replace it, never append to it (DESIGN.md §4). ``observe`` reads one headline table per source before and
 after the sync; ``compare`` says how many days came back with different numbers, how many are new, and how
-many rows share a key with another row, which has to be none.
+many rows share a key with another row, which has to be none. A day the re-pull found empty is cleared from
+the window (``omw.sources.slices``): it came back with no number, and counts as restated to zero.
 """
 
 from __future__ import annotations
@@ -91,11 +92,9 @@ class Change:
 
     @property
     def restated(self) -> list[str]:
-        """Days that were loaded before and came back with a different number."""
+        """Days that were loaded before and came back with a different number, or with none (cleared)."""
         return sorted(
-            day
-            for day, value in self.after.by_day.items()
-            if day in self.before.by_day and value != self.before.by_day[day]
+            day for day, value in self.before.by_day.items() if self.after.by_day.get(day, 0.0) != value
         )
 
     @property
@@ -108,7 +107,8 @@ class Change:
         if not self.restated:
             return ""
         day = self.restated[-1]
-        return f"{day}: {self.before.by_day[day]:,.2f} -> {self.after.by_day[day]:,.2f} {self.watch.label}"
+        after = self.after.by_day.get(day, 0.0)
+        return f"{day}: {self.before.by_day[day]:,.2f} -> {after:,.2f} {self.watch.label}"
 
 
 def observe(client: Warehouse, watch: Watch) -> Observation:
