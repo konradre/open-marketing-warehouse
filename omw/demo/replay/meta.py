@@ -147,6 +147,12 @@ def graph(fixtures: Fixtures, account_ids: list[str]) -> Handler:
         account_id = node.removeprefix("act_")
         if node.startswith("act_") and account_id in account_ids:
             if call.method == "POST" and edge == "insights":
+                window = params.get("time_range") or {}
+                if window.get("until", window.get("since")) != window.get("since"):
+                    # The fixtures hold one report per day, as the source asks (one day per run): a run over
+                    # several days is refused, never answered with its first day only.
+                    message = f"(#100) fixture mode answers one day per report run, not {window}"
+                    return 400, {"error": {"message": message, "type": "OAuthException", "code": 100}}
                 run = start_run(account_id, params)
                 if run is None:
                     message = f"(#100) fixture mode has no report for breakdowns {params.get('breakdowns')}"

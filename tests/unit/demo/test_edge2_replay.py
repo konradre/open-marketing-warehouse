@@ -75,6 +75,28 @@ def test_stripe_limit_zero_is_refused_rather_than_an_endless_empty_page(replay: 
     assert response.status_code == 400 or not response.json()["has_more"]
 
 
+def test_a_meta_run_over_several_days_answers_every_day_or_refuses(replay: Replay) -> None:
+    """Round-2 #32, removed by T23 and restored by T24: the replay refuses a run it would answer short."""
+    since, until = TODAY - timedelta(days=4), TODAY - timedelta(days=2)
+    window = json.dumps({"since": since.isoformat(), "until": until.isoformat()})
+    started = replay.session.post(
+        INSIGHTS, data={"level": "campaign", "time_range": window, "time_increment": 1}
+    )
+    if started.status_code >= 400:
+        return
+    run = started.json()["report_run_id"]
+    replay.session.get(f"{GRAPH}/{run}")
+    rows = replay.session.get(f"{GRAPH}/{run}/insights", params={"limit": 1000}).json()["data"]
+    assert {row["date_start"] for row in rows} == {(since + timedelta(days=n)).isoformat() for n in range(3)}
+
+
+def test_a_meta_run_over_several_days_is_a_400_and_one_day_is_served(replay: Replay) -> None:
+    window = json.dumps({"since": DAY, "until": (TODAY - timedelta(days=2)).isoformat()})
+    assert replay.session.post(INSIGHTS, data={"level": "campaign", "time_range": window}).status_code == 400
+    one = json.dumps({"since": DAY, "until": DAY})
+    assert replay.session.post(INSIGHTS, data={"level": "campaign", "time_range": one}).status_code == 200
+
+
 # ---- the round-1 fixes, under their neighbouring inputs -------------------------------------------------
 
 
