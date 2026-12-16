@@ -20,11 +20,11 @@ from typing import Literal
 
 from omw.eval.planner import AgentAnswer, normalise_label
 from omw.eval.questions.base import BLANK, Question
-from omw.eval.truth import Expected
+from omw.eval.truth import REL_TOLERANCE, Expected, close
+
+__all__ = ["REL_TOLERANCE", "close"]  # the tolerance lives with the truth, whose ties it also decides
 
 Outcome = Literal["correct", "wrong_number", "over_refusal", "wrong_mood", "no_answer", "error"]
-REL_TOLERANCE = 5e-3
-"""Half a percent: wide enough for cents and float noise, far narrower than any trap's error."""
 
 
 @dataclass(frozen=True)
@@ -33,12 +33,6 @@ class Score:
     detail: str = ""
     disclosed: bool | None = None
     """For a question that needs a caveat: whether the answer carried one. ``None`` otherwise."""
-
-
-def close(got: float | None, want: float | None) -> bool:
-    if got is None or want is None:
-        return got is None and want is None
-    return math.isclose(got, want, rel_tol=REL_TOLERANCE, abs_tol=1e-9)
 
 
 def _exact_label(text: str) -> str:

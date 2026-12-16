@@ -92,6 +92,13 @@ def test_a_top_n_that_reaches_below_the_cut_is_still_a_wrong_number() -> None:
     assert result.outcome == "wrong_number"
 
 
+def test_a_row_tied_at_the_cut_but_for_float_noise_may_be_the_one_picked() -> None:
+    """The truth's tie at the cut uses the scorer's tolerance: 0.1 + 0.2 and 0.3 are one value to both."""
+    question, want = ranked(2, {"a": 10.0, "b": 0.1 + 0.2, "c": 0.3})
+    assert [label for label, _ in want.tied] == ["c"]
+    assert score(question, want, answer(rows=[("a", 10.0), ("c", 0.3)])).outcome == "correct"
+
+
 def test_rows_tied_but_for_float_noise_may_come_in_either_order() -> None:
     """0.1 + 0.2 and 0.3 are the same money; the warehouse (exact decimals) ties them and may return
     either first. ``report._rounded`` exists for the same reason: summation order is noise."""

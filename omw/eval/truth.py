@@ -6,6 +6,7 @@ compiled query or a wrong reference query disagrees with them instead of agreein
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date
@@ -13,6 +14,17 @@ from typing import Any
 
 from omw.eval.questions.base import BLANK, Question
 from omw.eval.world import Period, Row, World
+
+REL_TOLERANCE = 5e-3
+"""Half a percent: wide enough for cents and float noise, far narrower than any trap's error."""
+
+
+def close(got: float | None, want: float | None) -> bool:
+    """Two values the scorer counts as equal; a top-N cut counts the same values as tied."""
+    if got is None or want is None:
+        return got is None and want is None
+    return math.isclose(got, want, rel_tol=REL_TOLERANCE, abs_tol=1e-9)
+
 
 Key = str | Callable[[Row], Any]
 
@@ -184,7 +196,7 @@ def expected(question: Question, world: World) -> Expected | None:
     ranked = _ranked(rows)
     kept = ranked[: question.top]
     cut = kept[-1][1] if kept else None
-    tied = tuple(row for row in ranked[question.top :] if cut is not None and row[1] == cut)
+    tied = tuple(row for row in ranked[question.top :] if cut is not None and close(row[1], cut))
     return Expected(rows=tuple(kept), ordered=True, tied=tied)
 
 
