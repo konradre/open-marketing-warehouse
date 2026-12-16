@@ -1,6 +1,9 @@
 """Lead ads: the leads submitted on each ad (``/<ad_id>/leads``), merged on id, each ad asked for the leads
 created after its own newest one.
 
+A lead's ``date`` is its creation day in the ad account's time zone, the day Meta reports spend on, so
+``cost_per_lead`` joins leads to spend on the same day; ``created_time`` stays the UTC instant.
+
 Needs the ``leads_retrieval`` permission on the token. The answers (``field_data``) stay in ``raw`` as JSON;
 the marts view only counts leads, so the agent never sees personal data.
 """
@@ -9,7 +12,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator, Mapping
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 
 import dlt
@@ -50,7 +53,8 @@ def parse_time(value: Any) -> datetime:
     return datetime.strptime(str(value), "%Y-%m-%dT%H:%M:%S%z").astimezone(UTC)
 
 
-def shape_lead(account_id: str, item: Mapping[str, Any]) -> dict[str, Any]:
+def shape_lead(account_id: str, item: Mapping[str, Any], timezone: tzinfo = UTC) -> dict[str, Any]:
+    """One lead row; ``timezone`` is the ad account's, the one its ``date`` is reckoned in."""
     created = parse_time(item.get("created_time"))
     fields = item.get("field_data") or []
     return {
@@ -58,7 +62,7 @@ def shape_lead(account_id: str, item: Mapping[str, Any]) -> dict[str, Any]:
         "account_id": account_id,
         "id": str(item["id"]),
         "created_time": created,
-        "date": created.date(),
+        "date": created.astimezone(timezone).date(),
         "ad_id": str(item.get("ad_id") or ""),
         "ad_name": str(item.get("ad_name") or ""),
         "adset_id": str(item.get("adset_id") or ""),
@@ -122,8 +126,12 @@ def leads_resource(
     page_size: int,
     paced: Callable[[str, Iterator[Any]], Iterator[Any]],
     lead_fetcher: LeadFetcher = sdk_lead_fetcher,
+    timezones: Mapping[str, tzinfo] | None = None,
 ) -> DltResource:
     """One ``leads`` resource: every ad of every account, each asked for the leads after its own newest.
+
+    ``timezones`` holds each account's time zone (UTC when an account is not in it): a lead is dated by
+    its creation day there, as spend is.
 
     Leads are asked ad by ad, so the newest lead of one ad says nothing about the others, and the cursor
     is kept per ad in the resource state. A pass the pacer stopped moves the cursors of the ads it asked
@@ -136,11 +144,14 @@ def leads_resource(
     def rows() -> Iterator[list[dict[str, Any]]]:
         asked: dict[str, str] = dlt.current.resource_state().setdefault(STATE_KEY, {})
         for account_id, account in accounts.items():
+            timezone = (timezones or {}).get(account_id, UTC)
             ads = account.get_ads(fields=["id"], params={"limit": page_size})
             for ad in ads:
                 ad_id = str(export(ad)["id"])
                 params = lead_params(cursor(asked, ad_id), page_size)
-                page = [shape_lead(account_id, item) for item in lead_fetcher(account, ad_id, params)]
+                page = [
+                    shape_lead(account_id, item, timezone) for item in lead_fetcher(account, ad_id, params)
+                ]
                 if page:
                     yield page
                     asked[ad_id] = max(row["created_time"] for row in page).isoformat()

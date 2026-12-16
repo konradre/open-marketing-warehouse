@@ -9,7 +9,7 @@ from dlt.sources.helpers.requests import Client as RetryingClient
 from facebook_business.adobjects.adaccount import AdAccount
 from facebook_business.api import FacebookAdsApi
 
-from omw.pacing import MetaPacer
+from omw.pacing import MetaPacer, PacedAdapter
 
 TRANSIENT_ERROR_CODES = frozenset({1, 2, 341})
 """Graph API codes Meta documents as "try again": unknown error, service unavailable, temporary block.
@@ -34,18 +34,24 @@ def paced_session(
     session: requests.Session | None = None,
 ) -> requests.Session:
     """A requests session that retries 5xx/429 and Meta's transient codes a bounded number of times, with
-    the pacer wrapped around every send. ``session`` replaces the retrying session (tests, fixture mode);
-    it is paced here, so pass it in unpaced and pace it once."""
-    if session is None:
-        session = RetryingClient(
-            request_timeout=timeout,
-            raise_for_status=False,
-            retry_condition=transient_error,
-            request_max_attempts=max_attempts,
-            request_backoff_factor=2,
-        ).session
+    the pacer under the retries: every attempt is paced, so a rate-limit error stops the run on its first
+    response instead of being retried. ``session`` replaces the retrying session (tests, fixture mode); it
+    is paced here, so pass it in unpaced and pace it once."""
+    if session is not None:
+        session.params = {"access_token": access_token}
+        return pacer.install(session)
+    session = RetryingClient(
+        request_timeout=timeout,
+        raise_for_status=False,
+        retry_condition=transient_error,
+        request_max_attempts=max_attempts,
+        request_backoff_factor=2,
+    ).session
+    adapter = PacedAdapter(pacer)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
     session.params = {"access_token": access_token}
-    return pacer.install(session)
+    return session
 
 
 def connect(

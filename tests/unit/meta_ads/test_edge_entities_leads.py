@@ -196,10 +196,6 @@ class AccountInLosAngeles(FakeAccount):
         return {**data, "timezone_name": "America/Los_Angeles", "timezone_offset_hours_utc": -7}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a lead's date is its UTC day, not the ad account's day that spend is reported on",
-)
 def test_a_lead_is_dated_by_the_ad_account_day_like_its_spend(pacer: MetaPacer) -> None:
     """SEMANTICS.md: ``date`` is the day in the source's time zone (the ad account). Spend comes dated in the
     account's day; ``cost_per_lead`` joins leads to it on ``date``. A lead submitted at 20:00 Pacific on

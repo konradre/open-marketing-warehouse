@@ -4,7 +4,7 @@ The Meta source reaches the Marketing API through the SDK, and the SDK through a
 pacer wraps. Fixture mode answers at that session, so the SDK's cursors, the async report runs and the
 pacer all run as in production:
 
-- ``GET /act_<id>``: the account (the source reads its currency).
+- ``GET /act_<id>``: the account (the source reads its currency, and its time zone for leads).
 - ``GET /act_<id>/campaigns|adsets|ads``: entity lists, with ``fields``, ``effective_status`` and cursors.
 - ``POST /act_<id>/insights``: starts an async report run for the day, level and breakdowns asked for.
   ``GET /<run>`` reports it running once, then complete; ``GET /<run>/insights`` pages its rows.
