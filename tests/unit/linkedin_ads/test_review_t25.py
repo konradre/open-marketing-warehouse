@@ -7,6 +7,8 @@ row was counted twice.
   log, the finding that rejected 72cdd11 (b) and 8d7954f (b), on LinkedIn.
 - An account id listed twice was fetched twice into one load: ``delete-insert`` deletes the slice once and
   inserts both copies of every row.
+- A day read in one request that names a creative twice loaded both copies; option A fails only a split day
+  that does.
 """
 
 from __future__ import annotations
@@ -21,11 +23,16 @@ import responses
 
 from omw.pipelines.linkedin_ads import EmptyWindowError, run_daily
 from omw.sources.linkedin_ads import LinkedInAuth
+from omw.sources.linkedin_ads.analytics import AnalyticsDuplicateError, analytics_resource
+from omw.sources.windows import Window
+from tests.unit.linkedin_ads.capped import CappedAnalytics
 from tests.unit.linkedin_ads.conftest import ACCOUNT, fast_session, register_api
+from tests.unit.linkedin_ads.test_slice_chunks import FakeClient
 
 START = '"start": 1788566400000'  # 2026-09-05, every recorded campaign and group starts then
 LATE_NOVEMBER = date(2026, 12, 1)  # the recorded analytics hold nothing in its 7-day window
 EARLY_OCTOBER = date(2026, 10, 4)  # the recorded analytics fill its window
+WINDOW = Window(date(2026, 10, 1), date(2026, 10, 3))
 
 
 def _pipeline(tmp_path: Path, name: str = "linkedin_t25") -> dlt.Pipeline:
@@ -95,3 +102,30 @@ def test_an_account_listed_twice_is_read_once(tmp_path: Path, auth: LinkedInAuth
     twice = _run(tmp_path, auth, EARLY_OCTOBER, [ACCOUNT, f" {ACCOUNT}", ACCOUNT], name="twice")
     assert once["ad_analytics"] > 0 and once["ad_analytics_creatives"] > 0
     assert twice == once
+
+
+# --- a creative answered twice on a day read in one request ---
+
+
+def test_a_creative_answered_twice_on_an_unsplit_day_fails_instead_of_loading_twice() -> None:
+    """Option A fails a split day that names a creative twice; a day read in one request loaded both copies
+    (delete-insert keeps every row of the load), counting that creative's spend twice."""
+    account = CappedAnalytics({"810001": 2, "810002": 1}, WINDOW.start, days=3, cap=10**6)
+
+    def twice(path: str) -> list[dict[str, Any]]:
+        rows = account(path)
+        return rows + rows[:1] if "pivot=CREATIVE" in path else rows
+
+    resource = analytics_resource(FakeClient(twice), [ACCOUNT], WINDOW, "CREATIVE", 10**6)  # type: ignore[arg-type]
+    with pytest.raises(Exception) as failure:
+        list(resource)
+    cause: BaseException | None = failure.value
+    while cause is not None and not isinstance(cause, AnalyticsDuplicateError):
+        cause = cause.__cause__ or cause.__context__
+    assert isinstance(cause, AnalyticsDuplicateError)
+
+
+def test_the_same_creative_on_two_days_or_in_two_accounts_is_no_duplicate() -> None:
+    account = CappedAnalytics({"810001": 2}, WINDOW.start, days=3, cap=10**6)
+    resource = analytics_resource(FakeClient(account), [ACCOUNT, "512345679"], WINDOW, "CREATIVE", 10**6)  # type: ignore[arg-type]
+    assert len(list(resource)) == 2 * 2 * 3  # dlt hands the rows on one by one

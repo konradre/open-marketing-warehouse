@@ -75,6 +75,11 @@ class AnalyticsCapError(RuntimeError):
     """A request that cannot be made any smaller still reached the response cap."""
 
 
+class AnalyticsDuplicateError(RuntimeError):
+    """One account's answers name the same pivot value twice on one day. ``delete-insert`` would store both
+    copies and count that row twice."""
+
+
 class SplitDayError(AnalyticsCapError):
     """The campaign batches of a capped day do not add up to what the day is known to hold."""
 
@@ -279,8 +284,17 @@ def analytics_resource(
             currency = str(response.json().get("currency") or "")
             # Each request claims only the days it asked for the whole account: a day no such request
             # answered, or one answered only by campaign batches, is never cleared.
+            seen: set[tuple[Any, str]] = set()
             for answer in fetch_answers(fetch, account_id, window, pivot, cap):
                 rows = [shape_analytics(account_id, currency, item, pivot) for item in answer.elements]
+                for row in rows:
+                    key = (row["date"], row[pivot_id])
+                    if key in seen:
+                        raise AnalyticsDuplicateError(
+                            f"adAnalytics answered {pivot_id} {key[1]} twice for account {account_id} on "
+                            f"{key[0]} (pivot {pivot}); loading both would count it twice"
+                        )
+                    seen.add(key)
                 yield Fetched({"account_id": account_id}, answer.window if answer.complete else (), rows)
 
     resource = dlt.resource(
