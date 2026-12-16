@@ -42,12 +42,12 @@ def _key(row: Row, key: Key) -> str:
 
 
 def by(rows: Iterable[Row], key: Key, column: str) -> dict[str, float]:
-    """Sum of ``column`` per label: exact for money (``Decimal``), made a float once, as ``total`` does."""
-    found: dict[str, Any] = {}
+    """Sum of ``column`` per label, the way ``total`` sums: exact for money (``Decimal``), compensated
+    (built-in ``sum``) for float columns, made a float once."""
+    found: dict[str, list[Any]] = {}
     for row in rows:
-        label = _key(row, key)
-        found[label] = found.get(label, 0) + row[column]
-    return {label: float(amount) for label, amount in found.items()}
+        found.setdefault(_key(row, key), []).append(row[column])
+    return {label: float(sum(values)) for label, values in found.items()}
 
 
 def count_by(rows: Iterable[Row], key: Key) -> dict[str, float]:

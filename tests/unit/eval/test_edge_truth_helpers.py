@@ -56,6 +56,12 @@ def test_by_and_total_agree_on_every_label() -> None:
         assert round(grouped[label], 2) == round(total([r for r in rows if r["c"] == label], "v"), 2)
 
 
+def test_by_and_total_agree_exactly_on_a_float_column() -> None:
+    """Google's fractional conversions are floats: a label's sum is the same number ``total`` gives."""
+    rows = [{"c": "x", "v": 0.1 * (n % 7) + 0.37} for n in range(500)]
+    assert by(rows, "c", "v")["x"] == total(rows, "v")
+
+
 def test_labels_are_text_with_iso_days_lower_case_booleans_and_a_blank_for_empty() -> None:
     assert label_of(date(2026, 9, 1)) == "2026-09-01"
     assert label_of(True) == "true" and label_of(False) == "false"
