@@ -364,7 +364,9 @@ def _balance(
                 "transaction_id": transaction,
                 "type": kind,
                 "reporting_category": category,
-                "status": status,
+                # The view derives the status as of query time, and every available_on (NOW + 2 days at
+                # most) has passed before any query runs: the marts row reads available.
+                "status": "available",
                 "currency": currency,
                 "gross": Decimal(amount) / 100,
                 "fee": Decimal(fee) / 100,
