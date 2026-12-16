@@ -72,18 +72,7 @@ class EventsClient(FakeStripeClient):
     "newest_first",
     [
         pytest.param(True, id="deleted-listed-first"),
-        pytest.param(
-            False,
-            id="updated-listed-first",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason=(
-                    "BUG: latest_changes keeps the first event seen on a tie of `created`, so an update "
-                    "listed before a cancellation of the same second merges the subscription as active, "
-                    "although canceled is terminal in Stripe"
-                ),
-            ),
-        ),
+        pytest.param(False, id="updated-listed-first"),
     ],
 )
 def test_a_cancellation_and_an_update_in_the_same_second_leave_the_subscription_canceled(
@@ -149,15 +138,6 @@ def test_a_cancellation_alone_is_merged_and_other_deletions_alone_are_not() -> N
     assert changed == {"customers": {}, "subscriptions": {"sub_T20": CANCELED}, "invoices": {}}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: latest_changes skips customer.deleted and invoice.deleted but keeps the object's older event, "
-        "so an object created and deleted inside the hourly window is merged at its live state; the daily "
-        "run never lists it again and the merge never removes a row, so the warehouse keeps an object Stripe "
-        "no longer has"
-    ),
-)
 @pytest.mark.parametrize(
     ("created_kind", "deleted_kind", "table", "obj"),
     [

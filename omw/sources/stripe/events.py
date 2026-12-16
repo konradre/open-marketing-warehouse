@@ -30,20 +30,27 @@ state never wins over the cancellation."""
 
 
 def latest_changes(events: Iterable[dict[str, Any]]) -> dict[str, dict[str, dict[str, Any]]]:
-    """table -> object id -> the object as the newest event left it. Deletions (a deleted customer or draft
-    invoice) are left to the daily run, which lists what exists; the merge never removes a row. A
-    subscription's cancellation is not a deletion (see ``STATE_CHANGES``)."""
-    found: dict[str, dict[str, tuple[int, dict[str, Any]]]] = {table: {} for table in KINDS.values()}
+    """table -> object id -> the object as the newest event left it. An object whose newest event is a
+    deletion (a deleted customer or draft invoice) is left out, never merged at an older live state; the
+    merge removes no row. A subscription's cancellation is not a deletion (see ``STATE_CHANGES``).
+
+    ``created`` has one-second resolution, so on a tie the terminal event wins (a deletion, a cancellation),
+    whatever order the events are listed in: a canceled subscription never becomes active again."""
+    found: dict[str, dict[str, tuple[tuple[int, bool], bool, dict[str, Any]]]] = {
+        t: {} for t in KINDS.values()
+    }
     for event in events:
         kind = str(event.get("type", ""))
-        if kind.endswith(".deleted") and kind not in STATE_CHANGES:
-            continue
+        removed = kind.endswith(".deleted") and kind not in STATE_CHANGES
         obj = (event.get("data") or {}).get("object") or {}
         table = KINDS.get(str(obj.get("object", "")))
         if table is None or not obj.get("id"):
             continue
-        created = int(event.get("created") or 0)
+        rank = (int(event.get("created") or 0), kind.endswith(".deleted"))
         seen = found[table].get(obj["id"])
-        if seen is None or created > seen[0]:
-            found[table][obj["id"]] = (created, obj)
-    return {table: {key: obj for key, (_, obj) in objects.items()} for table, objects in found.items()}
+        if seen is None or rank > seen[0]:
+            found[table][obj["id"]] = (rank, removed, obj)
+    return {
+        table: {key: obj for key, (_, removed, obj) in objects.items() if not removed}
+        for table, objects in found.items()
+    }
