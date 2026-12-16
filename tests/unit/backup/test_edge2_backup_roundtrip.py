@@ -407,11 +407,6 @@ def test_after_restoring_an_older_backup_the_newer_one_is_still_listed(stack: Sq
     assert listed == {older.name: "present", newer.name: "present"}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: latest() reads only 'created' log rows, and a backup's own 'created' row is written after "
-    "the file is taken, so on a stack restored from it `omw backup verify` says there is no backup",
-)
 def test_on_a_new_host_the_restored_backup_is_the_one_the_drill_takes(tmp_path: Path, clock: Clock) -> None:
     old_host = SqlStack(LIVE, tmp_path)
     made = backup.create(old_host)

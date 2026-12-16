@@ -191,10 +191,16 @@ def create(client: Warehouse, name: str | None = None, now: datetime | None = No
 
 
 def latest(client: Warehouse) -> str | None:
-    """The newest backup the log knows to have been created."""
+    """The newest backup the log knows to have been created, or the manifest holds.
+
+    A backup's own ``created`` row is written after the file is taken, so on a stack restored from it (the
+    new-host path) only the manifest inside the file names it.
+    """
     apply_ops_sql(client, BACKUP_SQL)
     rows = client.query(
-        f"SELECT argMax(backup, at), count() FROM {BACKUP_LOG} WHERE event = 'created'"
+        "SELECT argMax(backup, at), count() FROM ("
+        f"SELECT backup, at FROM {BACKUP_LOG} WHERE event = 'created' "
+        f"UNION ALL SELECT backup, min(taken_at) AS at FROM {MANIFEST} GROUP BY backup)"
     ).result_rows
     return str(rows[0][0]) if rows and rows[0][1] else None
 
