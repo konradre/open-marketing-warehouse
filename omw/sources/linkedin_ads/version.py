@@ -57,13 +57,16 @@ def check_version(version: str = LINKEDIN_VERSION, today: date | None = None) ->
     released = date(int(match.group(1)), int(match.group(2)), 1)
     sunset = _add_months(released, SUPPORT_MONTHS)
     months_left = (sunset.year - today.year) * 12 + (sunset.month - today.month) - (today.day > 1)
+    # Warn from the day three calendar months before sunset; whole months left alone floors a day like
+    # 2027-06-02 (sunset 2027-10-01) to three months and would warn nearly four months early.
+    warn_from = _add_months(sunset, -WARN_MONTHS)
     return VersionStatus(
         version=version,
         released=released,
         sunset=sunset,
         months_left=max(months_left, 0),
         expired=today >= sunset,
-        expiring=today < sunset and months_left <= WARN_MONTHS,
+        expiring=warn_from <= today < sunset,
     )
 
 

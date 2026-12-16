@@ -11,7 +11,7 @@ So the paging here is on the request side. A response that reaches the cap is ne
 2. a single day is asked per batch of campaigns (the campaigns with activity that day, from the campaign
    pivot of the same day), and a batch that still reaches the cap is halved down to one campaign;
 3. one campaign on one day at the cap cannot be split further and fails the run, rather than loading a
-   slice that is silently short.
+   slice that is silently short; so does a capped day whose campaign pivot names no campaign to split by.
 """
 
 from __future__ import annotations
@@ -111,6 +111,11 @@ def fetch_analytics(
         for page in fetch_analytics(fetch, account_id, window, "CAMPAIGN", cap):
             active.update(urn_id((item.get("pivotValues") or [""])[0]) for item in page)
         campaigns = sorted(active - {""})
+        if not campaigns:
+            raise AnalyticsCapError(
+                f"adAnalytics returned {len(elements)} rows for one day ({scope}), at the response cap "
+                f"{cap}, but the campaign pivot of that day named no campaign to split by"
+            )
         for start in range(0, len(campaigns), CAMPAIGN_BATCH):
             batch = campaigns[start : start + CAMPAIGN_BATCH]
             yield from fetch_analytics(fetch, account_id, window, pivot, cap, batch)
