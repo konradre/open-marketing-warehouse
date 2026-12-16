@@ -272,12 +272,19 @@ def restore(client: Warehouse, name: str, force: bool = False) -> Drill:
             f"the restore drill of {name} failed, nothing was replaced: {'; '.join(drill.problems)}"
         )
     current = _objects(client, DATABASES)
-    for kind in ("view", "table"):
-        for database, table, found in current:
-            if found == kind:
-                client.command(f"DROP TABLE IF EXISTS {_ident(database, table)} SYNC")
     statement = ", ".join(f"DATABASE {database}" for database in DATABASES)
-    client.query(f"RESTORE {statement} FROM {_target(name)}")
+    try:
+        for kind in ("view", "table"):
+            for database, table, found in current:
+                if found == kind:
+                    client.command(f"DROP TABLE IF EXISTS {_ident(database, table)} SYNC")
+        client.query(f"RESTORE {statement} FROM {_target(name)}")
+    except Exception as exc:
+        raise BackupError(
+            f"the restore of {name} failed after the live tables were dropped, so the warehouse may be "
+            f"empty or incomplete: {brief(exc)}. The backup file is untouched: run "
+            f"`omw backup restore {name} --force` again"
+        ) from exc
     apply_ops_sql(client, BACKUP_SQL)
     _log(
         client,

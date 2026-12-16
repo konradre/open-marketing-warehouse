@@ -383,12 +383,6 @@ def test_a_restore_that_fails_after_the_drops_can_be_run_again_without_force(sta
     assert [row[1:3] for row in stack.logged()] == [(made.name, "restored")]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: restore() wraps neither the final RESTORE nor its drops: a failure after the live tables "
-    "were dropped escapes as the driver's exception (a traceback from `omw backup restore`, nothing logged), "
-    "although BackupError is the error for a backup that may not be restored",
-)
 def test_a_restore_that_fails_after_the_drops_is_a_backup_error(stack: SqlStack) -> None:
     made = backup.create(stack)
     stack.fail_once["RESTORE DATABASE raw, "] = RuntimeError("Code: 1000. DB::Exception: I/O error")
