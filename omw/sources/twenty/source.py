@@ -80,8 +80,31 @@ def deleted_at_filter(value: datetime | str) -> str:
     return f'and(deletedAt[is]:NOT_NULL,deletedAt[gte]:"{value}")'
 
 
+class StuckCursorError(RuntimeError):
+    """A page announced more pages but handed back the cursor it was asked with."""
+
+
+class GuardedCursorPaginator(JSONResponseCursorPaginator):
+    """The cursor paginator, refusing a cursor that does not move.
+
+    Without the guard a server answering ``hasNextPage: true`` with the cursor it was just given would be
+    asked for the same page for ever, holding the shared scheduler lock; the run fails instead.
+    """
+
+    def init_request(self, request: Any) -> None:
+        super().init_request(request)
+        self._asked_with: str | None = None
+
+    def update_state(self, response: Any, data: list[Any] | None = None) -> None:
+        asked_with = getattr(self, "_asked_with", None)
+        super().update_state(response, data)
+        if self.has_next_page and self._next_reference is not None and self._next_reference == asked_with:
+            raise StuckCursorError(f"twenty paging is stuck: the page after cursor {asked_with!r} repeats it")
+        self._asked_with = self._next_reference
+
+
 def paginator() -> JSONResponseCursorPaginator:
-    return JSONResponseCursorPaginator(
+    return GuardedCursorPaginator(
         cursor_path="pageInfo.endCursor", cursor_param="starting_after", has_more_path="pageInfo.hasNextPage"
     )
 

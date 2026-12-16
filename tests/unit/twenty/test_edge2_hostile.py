@@ -69,11 +69,6 @@ class _PagedForeverError(Exception):
 
 
 @responses.activate
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a page that announces more and hands back the cursor it was asked with is requested again "
-    "and again; the run never ends (no repeated-cursor guard on the paginator)",
-)
 def test_a_cursor_that_never_moves_stops_the_paging_instead_of_asking_forever() -> None:
     calls = 0
 
@@ -177,11 +172,6 @@ def test_the_stage_rewrite_is_idempotent_and_switching_back_restores_the_file(sq
     assert narrower == render_won_stages(["WON"])(text)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: lost_stages(won=...) takes a bare string as a list of letters, though won_stages and "
-    "lost_stages' own list treat a bare string as one stage; a stage both won and lost slips through",
-)
 def test_a_won_stage_given_as_a_bare_string_still_cannot_also_be_lost() -> None:
     with pytest.raises(ValueError, match="CUSTOMER is also a closed-won stage"):
         lost_stages(["CUSTOMER"], won="CUSTOMER")
