@@ -427,8 +427,10 @@ name (`Widgets - Prospecting` → `widgets_prospecting`), so campaigns named ali
 and Stripe or Twenty attribution metadata only has to carry that slug. The slug keeps letters of any script
 (`Café Promo` → `café_promo`, `Распродажа` → `распродажа`). Before T19 it kept ASCII letters only
 (`caf_promo`; a name with no ASCII letter or digit had no key): a key stored under that rule is kept while the
-campaign keeps its name, and a new campaign of the same name on another platform gets the stored key too, so
-metadata tagged with the older form keeps joining. A rename derives today's form; to move a campaign to it
+campaign keeps its name (up to case, spacing or Unicode form), and a new campaign of the same name on another
+platform gets the stored key too, so metadata tagged with the older form keeps joining. An older form that two
+different names shared (`Promo ü` and `Promo` were both `promo`) stays with the rows that hold it and goes to
+no new campaign. A rename derives today's form; to move a campaign to it
 without a rename, retag its Stripe and Twenty metadata, then `omw campaign-keys set` the new key. Rows set by
 hand outrank derived ones and survive every sync:
 

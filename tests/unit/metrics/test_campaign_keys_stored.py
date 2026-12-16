@@ -8,6 +8,7 @@ name, and gives it to every campaign of that name.
 
 from __future__ import annotations
 
+import unicodedata
 from datetime import datetime
 
 from omw.metrics.campaign_keys import (
@@ -113,3 +114,30 @@ def test_the_plan_and_the_sync_agree_on_stored_keys() -> None:
     plan = plan_campaign_keys(_warehouse(stored, meta, google))
     planned = {(p.source, p.native_id): p.campaign_key for p in plan if p.action in WRITTEN}
     assert planned == _written(_warehouse(stored, meta, google))
+
+
+def test_an_old_collision_of_two_names_is_kept_by_its_rows_but_given_to_no_new_campaign() -> None:
+    """Under the ASCII rule ``Promo ü`` and ``Promo`` both slugged to ``promo``. The stored Meta row keeps it
+    (its name has not changed), but a new ``Promo ü`` gets today's slug: ``promo`` is Google's ``Promo``."""
+    stored = [
+        ["meta_ads", "1", "promo", "Promo ü", "derived"],
+        ["google_ads", "9", "promo", "Promo", "derived"],
+    ]
+    meta, google = [["1", "Promo ü"], ["5", "Promo ü"]], [["9", "Promo"]]
+    assert _written(_warehouse(stored, meta, google)) == {
+        ("meta_ads", "1"): "promo",
+        ("meta_ads", "5"): "promo_ü",
+        ("google_ads", "9"): "promo",
+    }
+
+
+def test_a_name_changed_only_in_case_spacing_or_unicode_form_keeps_its_row_key() -> None:
+    """``Café Promo`` written once in NFD and once in NFC: two stored forms for one slug. A campaign whose
+    name changes only in case, spacing or Unicode form has kept its name and keeps its own key."""
+    nfd = unicodedata.normalize("NFD", "Café Promo")
+    stored = [
+        ["meta_ads", "1", "cafe_promo", nfd, "derived"],
+        ["meta_ads", "2", "caf_promo", "Café Promo", "derived"],
+    ]
+    written = _written(_warehouse(stored, [["1", "café promo "], ["2", "Café Promo"]], []))
+    assert written == {("meta_ads", "1"): "cafe_promo", ("meta_ads", "2"): "caf_promo"}

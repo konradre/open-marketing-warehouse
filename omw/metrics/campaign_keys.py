@@ -116,11 +116,19 @@ def stored_rule_keys(stored: Stored) -> dict[str, str]:
     A derived row always stores the slug of its name as the rule stood when it was written; where that is
     not today's slug, Stripe or Twenty metadata may carry the older form, and every campaign of that name
     keeps it. When two stored forms exist for one slug (a name written in two Unicode forms), the smallest
-    wins, so every platform agrees on one."""
+    wins, so every platform agrees on one.
+
+    An older form that derived rows of two different names hold (``Promo ü`` and ``Promo`` both stored
+    ``promo`` under the ASCII rule) is the old rule's collision, not a name's key: the rows that hold it keep
+    it, but it is handed to no new campaign, which would join another campaign's spend."""
+    holders: dict[str, set[str]] = {}
+    for key, name, origin in stored.values():
+        if origin == "derived" and key:
+            holders.setdefault(key, set()).add(slug(name))
     found: dict[str, str] = {}
     for key, name, origin in stored.values():
         current = slug(name)
-        if origin == "derived" and key and current and key != current:
+        if origin == "derived" and key and current and key != current and holders[key] == {current}:
             found[current] = min(key, found.get(current, key))
     return found
 
@@ -128,9 +136,9 @@ def stored_rule_keys(stored: Stored) -> dict[str, str]:
 def derived_key(name: str, own: tuple[str, str, str] | None, earlier: dict[str, str]) -> str:
     """The key a sync derives for a campaign called ``name`` whose derived row in force is ``own``.
 
-    The row's stored key while the campaign keeps its name, else the key stored for that name under an
-    earlier slug rule, else the slug."""
-    if own is not None and own[2] == "derived" and own[1] == name and own[0]:
+    The row's stored key while the campaign keeps its name (the same name up to case, spacing or Unicode
+    form, i.e. the same slug), else the key stored for that name under an earlier slug rule, else the slug."""
+    if own is not None and own[2] == "derived" and own[0] and slug(own[1]) == slug(name):
         return own[0]
     key = slug(name)
     return earlier.get(key, key)
