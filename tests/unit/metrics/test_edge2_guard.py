@@ -37,13 +37,6 @@ def test_a_heredoc_at_the_start_of_a_token_still_hides_what_it_holds() -> None:
     assert assert_single_select("SELECT $x$; DROP TABLE t$x$ AS a") == "SELECT $x$; DROP TABLE t$x$ AS a"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: guard.py normalises whitespace with Python's \\s, which does not match U+200B, U+200D, U+2060 "
-        "or U+FEFF; ClickHouse skips them as whitespace, so `INTO<U+200B>OUTFILE` passes the guard"
-    ),
-)
 @pytest.mark.parametrize("space", ["​", "‍", "⁠", "﻿"])
 def test_into_outfile_split_by_a_unicode_space_clickhouse_skips_is_refused(space: str) -> None:
     with pytest.raises(SqlGuardError, match="forbidden keyword"):

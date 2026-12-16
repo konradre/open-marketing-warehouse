@@ -36,6 +36,9 @@ _BARE_CONTINUES = frozenset("$_")
 """Besides a letter or digit, a character that keeps a ``$`` inside the bare word it follows (``a$x$`` is
 one identifier, not an identifier and a heredoc): ClickHouse's lexer reads a bare word as
 ``[A-Za-z_][A-Za-z0-9_$]*``, so a heredoc can open only where a new token starts."""
+_INVISIBLE_SPACE = "​‌‍⁠᠎﻿"
+"""Characters ``skipWhitespacesUTF8`` treats as whitespace between tokens that Python's ``\\s`` does not:
+zero-width space, zero-width non-joiner/joiner, word joiner, Mongolian vowel separator, byte-order mark."""
 _QUOTES = {"'": "''", '"': '""', "`": "``"}
 """Opening quote -> what the quoted text is replaced with: an empty literal or identifier of the same kind."""
 _UNICODE_QUOTES = {"\u2018": ("\u2019", "''"), "\u201c": ("\u201d", '""')}
@@ -146,7 +149,7 @@ def assert_single_select(sql: str) -> str:
     first = words[0].lower() if words else ""
     if first not in ("select", "with"):
         raise SqlGuardError(f"not a SELECT: starts with {first!r}")
-    lowered = f" {re.sub(r'\s+', ' ', bare.lower())} "
+    lowered = f" {re.sub(rf'[\s{_INVISIBLE_SPACE}]+', ' ', bare.lower())} "
     for word in FORBIDDEN:
         if re.search(rf"(?<![a-z_]){re.escape(word)}(?![a-z_])", lowered):
             raise SqlGuardError(f"forbidden keyword {word!r}")
