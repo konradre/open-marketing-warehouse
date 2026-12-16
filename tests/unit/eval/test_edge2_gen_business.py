@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from omw.eval.generate import build_world
+from omw.eval.generate.crm import build_twenty
 from omw.eval.generate.rng import Rng
 from omw.eval.generate.stripe import EPOCH, Customer, _renewals, attribution
 from omw.eval.world import NOW, World
@@ -57,6 +58,15 @@ def test_a_note_or_task_is_attached_only_to_records_that_exist_when_it_is_writte
         if record and created[record] > target["created_at"]
     ]
     assert early == []
+
+
+@pytest.mark.parametrize("seed", [1, 3, 29])
+def test_a_note_or_task_names_only_records_that_exist_under_any_seed(seed: int) -> None:
+    """The rule holds for the generator, not only for the default seed: seeds 3 and 29 used to attach a
+    note or task to a company created after it (the company target drew from every company)."""
+    crm = World(seed=seed)
+    build_twenty(Rng(seed), crm)
+    test_a_note_or_task_is_attached_only_to_records_that_exist_when_it_is_written(crm)
 
 
 def test_a_balance_transaction_is_available_only_once_its_funds_are(world: World) -> None:

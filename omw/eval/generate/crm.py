@@ -304,7 +304,12 @@ def _activity(
                     if person_id:
                         targets.append((person_id, "", ""))
             elif shape == "company":
-                targets.append(("", _uuid(1, rng.integer(0, 49, *key, "company")), ""))
+                company: Row | None = companies[_uuid(1, rng.integer(0, 49, *key, "company"))]
+                if company and company["created_at"] > created:  # ... and only a company that exists by then
+                    ready_companies = [c for c in companies.values() if c["created_at"] <= created]
+                    company = rng.pick(ready_companies, *key, "company_early") if ready_companies else None
+                if company:
+                    targets.append(("", company["id"], ""))
             for index, (person_id, company_id, opportunity_id) in enumerate(targets):
                 target = {"source": "twenty", "id": _uuid(6, number * 10 + index), **_stamps(created)}
                 target |= {"person_id": person_id, "company_id": company_id, "opportunity_id": opportunity_id}
