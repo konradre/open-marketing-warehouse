@@ -153,7 +153,15 @@ class SecondAccount(FakeAccount):
     def _entities(self, name: str, fields: Any, params: dict[str, Any]) -> Any:
         status = "ACTIVE" if self.live else "PAUSED"
         for row in super()._entities(name, fields, params):
-            yield {**row, "id": f"{row['id']}9", "account_id": self.account_id, "effective_status": status}
+            # Every id of this account is its own, the parent ids its rows point to as well.
+            parents = {k: f"{row[k]}9" for k in ("campaign_id", "adset_id") if row.get(k)}
+            yield {
+                **row,
+                **parents,
+                "id": f"{row['id']}9",
+                "account_id": self.account_id,
+                "effective_status": status,
+            }
 
     def get_insights(self, params: dict[str, Any], is_async: bool = False) -> Any:
         job = super().get_insights(params, is_async)

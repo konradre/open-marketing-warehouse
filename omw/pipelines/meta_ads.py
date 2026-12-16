@@ -40,7 +40,7 @@ from omw.metrics.campaign_keys import sync_after_load
 from omw.pacing import MetaPacer, PacerStop
 from omw.pipelines.marts import SQL_DIR, apply_marts
 from omw.pipelines.ops_log import PacingEvent, record_pacing_events, warehouse_client
-from omw.pipelines.sync_log import run_then_log
+from omw.pipelines.sync_log import LiveGate, run_then_log
 from omw.sources.meta_ads import SOURCE_NAME, InsightsLevel, SyncMode, cadence_window, check_token, meta_ads
 from omw.sources.meta_ads.settings import BREAKDOWNS, LEVEL_REPORT
 from omw.sources.meta_ads.token import TokenExpiredError
@@ -147,6 +147,31 @@ def live_tests(pulled: Collection[str], window: Window) -> dict[str, Callable[[M
     return tests
 
 
+def live_gate(window: Window) -> LiveGate:
+    """The accounts with something that can deliver: a live campaign (``live_tests``) holding a live ad set
+    holding a live ad, each level when the run pulled it. The levels are joined: ``effective_status``
+    follows the parents, but a schedule does not, so an ad set in schedule under an ended campaign, beside a
+    campaign in schedule holding only ended ad sets, cannot deliver."""
+
+    def live(rows: Mapping[str, list[Mapping[str, Any]]]) -> set[Any]:
+        tests = live_tests(set(rows), window)
+        campaigns = {str(row.get("id")): row for row in rows["campaigns"] if tests["campaigns"](row)}
+        leaves: list[Mapping[str, Any]] = list(campaigns.values())
+        if "ad_sets" in tests:
+            leaves = [
+                row
+                for row in rows["ad_sets"]
+                if tests["ad_sets"](row) and str(row.get("campaign_id")) in campaigns
+            ]
+        if "ads" in tests:
+            parents = {str(row.get("id")) for row in leaves}
+            parent = "adset_id" if "ad_sets" in tests else "campaign_id"
+            leaves = [row for row in rows["ads"] if tests["ads"](row) and str(row.get(parent)) in parents]
+        return {row.get("account_id") for row in leaves}
+
+    return LiveGate("campaigns", ("campaigns", "ad_sets", "ads"), live)
+
+
 def pacing_events(
     mode: SyncMode, account_ids: Sequence[str], pacer: MetaPacer, stopped: PacerStop | None
 ) -> list[PacingEvent]:
@@ -237,7 +262,7 @@ def run(
             require_rows=None if mode == "today" else f"insights_{LEVEL_REPORT[levels[0]]}",
             synced=lambda: pacer.stopped is None,
             per="account_id",
-            live=live_tests(set(source.resources.selected), window),
+            live=live_gate(window),
         )
         result.counts = sync.counts
         if pacer.stopped is None:  # a stopped run explains its own missing days
