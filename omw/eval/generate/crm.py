@@ -74,9 +74,11 @@ def _stamps(created: datetime, deleted: bool = False, last: datetime | None = No
 
 def _moved(rng: Rng, created: datetime, key: tuple[object, ...]) -> datetime:
     """When an opportunity moves out of NEW: one to thirty days after it was created, never after the last
-    day of the calendar."""
+    day of the calendar. A deal created after the cap (the last evening) moves a minute after it was
+    created, still on the last day."""
     last = datetime(END.year, END.month, END.day, 18, 0)
-    return min(created + timedelta(days=rng.integer(1, 30, *key, "moved_after")), last)
+    moved = min(created + timedelta(days=rng.integer(1, 30, *key, "moved_after")), last)
+    return moved if moved > created else created + timedelta(minutes=1)
 
 
 def build_twenty(rng: Rng, world: World) -> None:
