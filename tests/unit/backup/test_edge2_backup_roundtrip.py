@@ -493,3 +493,16 @@ def test_the_latest_backup_is_the_newest_created_not_the_newest_drilled(stack: S
     with pytest.raises(backup.BackupError):
         backup.create(stack, "third.zip")
     assert backup.latest(stack) == second.name  # a failed backup is never the one to drill
+
+
+def test_a_restore_that_fails_after_the_drops_keeps_the_newer_backups_listed(stack: SqlStack) -> None:
+    """The drops take ``ops`` with the newer backups' records; the run that follows must still list them."""
+    older = backup.create(stack, now=datetime(2026, 11, 17, 6, 0, tzinfo=UTC))
+    newer = backup.create(stack, now=datetime(2026, 11, 18, 6, 0, tzinfo=UTC))
+    stack.fail_once["RESTORE DATABASE raw, "] = RuntimeError("Code: 1000. DB::Exception: I/O error")
+    with pytest.raises(backup.BackupError, match="I/O error"):
+        backup.restore(stack, older.name, force=True)
+    assert {item.name for item in backup.listing(stack, stack.directory)} >= {newer.name}
+    backup.restore(stack, older.name, force=True)
+    listed = {item.name: item.file for item in backup.listing(stack, stack.directory)}
+    assert listed == {older.name: "present", newer.name: "present"}

@@ -339,6 +339,14 @@ def restore(client: Warehouse, name: str, force: bool = False) -> Drill:
                     client.command(f"DROP TABLE IF EXISTS {_ident(database, table)} SYNC")
         client.query(f"RESTORE {statement} FROM {_target(name)}")
     except Exception as exc:
+        # The drops took ops with them: the newer backups' records live only in memory. Write them back
+        # into fresh bookkeeping tables, so the run the message asks for reads them again.
+        try:
+            apply_ops_sql(client, BACKUP_SQL)
+        except Exception as again:  # noqa: BLE001 - the restore's error is the one to raise
+            log.warning("cannot recreate the backup bookkeeping: %s", again)
+        else:
+            _put_back(client, manifest, events)
         raise BackupError(
             f"the restore of {name} failed after the live tables were dropped, so the warehouse may be "
             f"empty or incomplete: {brief(exc)}. The backup file is untouched: run "
