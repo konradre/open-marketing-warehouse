@@ -124,12 +124,19 @@ def build_twenty(rng: Rng, world: World) -> None:
     for day in days():
         for slot in range(int(rng.between(0, 3.4, "twenty", day, "opportunities"))):
             key = ("opportunity", number)
+            created = datetime(day.year, day.month, day.day, rng.integer(8, 18, *key, "hour"), slot)
             company = companies[_uuid(1, rng.integer(0, 49, *key, "company"))]
+            if company["created_at"] > created:  # a deal names only a company that exists by then
+                company = rng.pick(
+                    [c for c in companies.values() if c["created_at"] <= created], *key, "early"
+                )
             contacts = [p for p in people.values() if p["company_id"] == company["id"]]
             person = rng.pick(contacts, *key, "person") if rng.chance(0.75, *key, "has_person") else None
+            if person and person["created_at"] > created:  # ... and a person who does
+                ready = [p for p in contacts if p["created_at"] <= created]
+                person = rng.pick(ready, *key, "person_early") if ready else None
             currency = rng.weighted((("USD", 0.8), ("EUR", 0.15), ("", 0.05)), *key, "currency")
             amount = rng.integer(4, 120, *key, "amount") * 500 if currency else 0
-            created = datetime(day.year, day.month, day.day, rng.integer(8, 18, *key, "hour"), slot)
             own = _attribution(rng, 0.35, *key)
             stage = rng.weighted(STAGES, *key, "stage")
             row = {
@@ -290,7 +297,12 @@ def _activity(
                 deal = rng.pick(earlier, *key, "deal")
                 targets.append(("", "", deal["id"]))
                 if shape == "deal+person":
-                    targets.append((deal["person_id"] or rng.pick(contacts, *key, "person")["id"], "", ""))
+                    person_id = deal["person_id"] or rng.pick(contacts, *key, "person")["id"]
+                    if people[person_id]["created_at"] > created:  # a target names only a person who exists
+                        ready = [p for p in contacts if p["created_at"] <= created]
+                        person_id = rng.pick(ready, *key, "person_early")["id"] if ready else ""
+                    if person_id:
+                        targets.append((person_id, "", ""))
             elif shape == "company":
                 targets.append(("", _uuid(1, rng.integer(0, 49, *key, "company")), ""))
             for index, (person_id, company_id, opportunity_id) in enumerate(targets):
