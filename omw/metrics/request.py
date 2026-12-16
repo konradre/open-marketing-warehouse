@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 from datetime import date, timedelta
 from typing import Literal, get_args
 
@@ -69,7 +70,9 @@ class TimeRange(BaseModel):
 
 
 def _month_end(day: date) -> date:
-    return date(day.year + (day.month == 12), day.month % 12 + 1, 1) - timedelta(days=1)
+    """The last day of ``day``'s month, found without building a date in the month after: for December of
+    year 9999 that month does not exist as a ``date``, though the last day of December 9999 does."""
+    return date(day.year, day.month, calendar.monthrange(day.year, day.month)[1])
 
 
 def _months_back(day: date, months: int) -> date:

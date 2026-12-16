@@ -167,14 +167,6 @@ def _execute(sql: str) -> tuple[list[str], list[list[Any]]]:
     return [], []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: request.py TimeRange.shifted and whole_months raise OverflowError/ValueError at the ends of "
-        "the calendar (year 1, December 9999); compile_request lets them escape, so query_metrics raises "
-        "instead of answering with a mood"
-    ),
-)
 @pytest.mark.parametrize(
     ("time_range", "compare"),
     [

@@ -138,7 +138,12 @@ def check_time(
         )
     if request.compare is None:
         return current, None, None
-    previous = current.shifted(request.compare)
+    try:
+        previous = current.shifted(request.compare)
+    except (OverflowError, ValueError) as exc:
+        # the calendar has no date before year 1 (or, for a far-future window, no later one either): there
+        # is no earlier window to compare with, not a bug to raise past the caller
+        raise RefuseError(f"there is no earlier window to compare {current.start} with: {exc}") from exc
     return current, previous, Comparison.between(request.compare, current, previous)
 
 
