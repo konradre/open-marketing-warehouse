@@ -16,10 +16,11 @@ An account is live when, among the campaigns the same run pulled, one reads ``ef
 and its schedule reaches into the window: no ``stop_time`` on a day before the window, no ``start_time`` on a
 day after it. Meta has no ended status: a campaign or ad set past its schedule still reads ``ACTIVE``. When
 the run pulled the ad sets too, the account also needs one ad set held to the same test (``start_time``,
-``end_time``). A day is the calendar day of the timestamp in the offset Meta wrote it in (the account's time
-zone); a timestamp that cannot be read bounds nothing. Any other account (every campaign or ad set paused,
-ended or not yet started) may spend nothing and is still a sync; a run that does not pull the campaigns
-cannot tell the two apart and requires insights from every account.
+``end_time``); when it pulled the ads, one ad whose ``effective_status`` is ``ACTIVE`` (an ad under live
+parents may still be paused or disapproved). A day is the calendar day of the timestamp in the offset Meta
+wrote it in (the account's time zone); a timestamp that cannot be read bounds nothing. Any other account
+(every campaign, ad set or ad paused, ended or not yet started) may spend nothing and is still a sync; a run
+that does not pull the campaigns cannot tell the two apart and requires insights from every account.
 """
 
 from __future__ import annotations
@@ -49,7 +50,7 @@ log = logging.getLogger(__name__)
 
 PIPELINE_NAME = "meta_ads"
 LIVE_STATUSES = ("ACTIVE",)
-"""Campaign and ad set ``effective_status`` values that may deliver. Meta has no ended value: one past its
+"""Campaign, ad set and ad ``effective_status`` values that may deliver. Meta has no ended value: one past its
 schedule still reads ``ACTIVE``, so the schedule is read as well."""
 OPS_SQL = SQL_DIR / "20_meta_ads_ops.sql"
 
@@ -126,14 +127,23 @@ def is_live_ad_set(ad_set: Mapping[str, Any], window: Window) -> bool:
     return _live_in(ad_set, window, "start_time", "end_time")
 
 
+def is_live_ad(ad: Mapping[str, Any]) -> bool:
+    """``ACTIVE``: an ad paused, disapproved, in review or held by a paused parent does not deliver. An ad has
+    no schedule of its own; its ad set's is read by ``is_live_ad_set``."""
+    return str(ad.get("effective_status") or "") in LIVE_STATUSES
+
+
 def live_tests(pulled: Collection[str], window: Window) -> dict[str, Callable[[Mapping[str, Any]], bool]]:
-    """The ``live`` resources of ``run_then_log``: the campaigns, and the ad sets when the run pulls both.
-    Without the campaigns nothing is gated, and every account must load insights."""
+    """The ``live`` resources of ``run_then_log``: the campaigns, and the ad sets and the ads each when the
+    run pulls it beside the campaigns. Without the campaigns nothing is gated, and every account must load
+    insights."""
     tests: dict[str, Callable[[Mapping[str, Any]], bool]] = {
         "campaigns": lambda row: is_live_campaign(row, window)
     }
     if "campaigns" in pulled and "ad_sets" in pulled:
         tests["ad_sets"] = lambda row: is_live_ad_set(row, window)
+    if "campaigns" in pulled and "ads" in pulled:
+        tests["ads"] = is_live_ad
     return tests
 
 

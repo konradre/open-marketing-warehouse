@@ -6,9 +6,10 @@ Checks the pinned ``LinkedIn-Version`` first: warns within three months of its s
 A window in which a live account loaded no campaign analytics fails the run and logs no sync. An account is
 live when one of the campaigns the same run pulled has status ``ACTIVE`` (LinkedIn sets ``COMPLETED`` once a
 campaign's schedule ends) and, when the run pulled the campaign groups too, one of its groups has status
-``ACTIVE`` (a campaign keeps reading ``ACTIVE`` inside a paused group). Any other account (every campaign or
-group paused, completed or otherwise stopped) may come back empty and is still a sync; a run that does not
-pull the campaigns requires analytics from every account.
+``ACTIVE`` (a campaign keeps reading ``ACTIVE`` inside a paused group); when it pulled the creatives, one of
+its creatives has ``intendedStatus`` ``ACTIVE``. Any other account (every campaign, group or creative paused,
+completed or otherwise stopped) may come back empty and is still a sync; a run that does not pull the
+campaigns requires analytics from every account.
 """
 
 from __future__ import annotations
@@ -33,8 +34,8 @@ log = logging.getLogger(__name__)
 
 PIPELINE_NAME = "linkedin_ads"
 LIVE_CAMPAIGN_STATUSES = ("ACTIVE",)
-"""Campaign and campaign group ``status`` values of an account that is expected to have analytics in its
-window."""
+"""Campaign and campaign group ``status`` values, and creative ``intendedStatus`` values, of an account that
+is expected to have analytics in its window."""
 MARTS_SQL = SQL_DIR / "80_linkedin_ads_marts.sql"
 LEADS_SQL = SQL_DIR / "80_linkedin_ads_marts_leads.sql"
 
@@ -50,12 +51,20 @@ def is_live_campaign(campaign: Mapping[str, Any]) -> bool:
     return str(campaign.get("status") or "") in LIVE_CAMPAIGN_STATUSES
 
 
+def is_live_creative(creative: Mapping[str, Any]) -> bool:
+    """A creative that may serve: its ``intended_status`` is live."""
+    return str(creative.get("intended_status") or "") in LIVE_CAMPAIGN_STATUSES
+
+
 def live_tests(pulled: Collection[str]) -> dict[str, Callable[[Mapping[str, Any]], bool]]:
-    """The ``live`` resources of ``run_then_log``: the campaigns, and the campaign groups when the run pulls
-    both. Without the campaigns nothing is gated, and every account must load analytics."""
+    """The ``live`` resources of ``run_then_log``: the campaigns, and the campaign groups and the creatives
+    each when the run pulls it beside the campaigns. Without the campaigns nothing is gated, and every account
+    must load analytics."""
     tests: dict[str, Callable[[Mapping[str, Any]], bool]] = {"campaigns": is_live_campaign}
     if "campaigns" in pulled and "campaign_groups" in pulled:
         tests["campaign_groups"] = is_live_campaign
+    if "campaigns" in pulled and "creatives" in pulled:
+        tests["creatives"] = is_live_creative
     return tests
 
 

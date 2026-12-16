@@ -15,7 +15,7 @@ import dlt
 import pytest
 import responses
 
-from omw.pipelines.linkedin_ads import run_daily
+from omw.pipelines.linkedin_ads import live_tests, run_daily
 from omw.sources.linkedin_ads import LinkedInAuth, linkedin_ads
 from omw.sources.linkedin_ads.analytics import CAMPAIGN_BATCH, AnalyticsCapError, fetch_analytics
 from omw.sources.linkedin_ads.source import API_BASE
@@ -262,6 +262,53 @@ def test_an_account_whose_campaign_groups_are_all_paused_is_still_a_sync(
         )
     assert counts.get("ad_analytics", 0) == 0 and counts.get("campaign_groups") == 2
     assert counts["sync_windows"] == 1
+
+
+def test_an_account_whose_creatives_are_all_paused_is_still_a_sync(
+    tmp_path: Path, auth: LinkedInAuth, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every campaign and campaign group reads ``ACTIVE``, but every creative of the account is paused: no
+    creative can serve, so an empty window is the right answer, not a failed pull."""
+    from tests.unit.linkedin_ads import conftest
+
+    recorded = conftest.body
+
+    def paused_creatives(name: str) -> str:
+        text = recorded(name)
+        return (
+            text.replace('"intendedStatus": "ACTIVE"', '"intendedStatus": "PAUSED"')
+            if name == "creatives"
+            else text
+        )
+
+    monkeypatch.setattr(conftest, "body", paused_creatives)
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mock:
+        register_api(mock, cap=15_000)  # adAnalytics answers by date range: nothing in late November
+        counts = run_daily(
+            _pipeline(tmp_path),
+            today=date(2026, 12, 1),
+            account_ids=[ACCOUNT],
+            auth=auth,
+            session=fast_session(auth),
+            marts_sql=None,
+            campaign_keys=False,
+        )
+    assert counts.get("ad_analytics", 0) == 0 and counts.get("creatives") == 2
+    assert counts["sync_windows"] == 1
+
+
+def test_the_creatives_gate_only_a_run_that_pulls_the_campaigns_too() -> None:
+    """The creatives join the gate when the same run pulls them beside the campaigns; a run without the
+    campaigns gates nothing, so a creatives entry alone could not make an account idle."""
+    assert set(live_tests({"campaigns", "campaign_groups", "creatives"})) == {
+        "campaigns",
+        "campaign_groups",
+        "creatives",
+    }
+    assert set(live_tests({"campaigns"})) == {"campaigns"}
+    assert set(live_tests({"creatives", "campaign_groups"})) == {"campaigns"}
+    assert live_tests({"campaigns", "creatives"})["creatives"]({"intended_status": "ACTIVE"})
+    assert not live_tests({"campaigns", "creatives"})["creatives"]({"intended_status": "PAUSED"})
 
 
 @responses.activate

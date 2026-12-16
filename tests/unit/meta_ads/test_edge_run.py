@@ -11,7 +11,7 @@ import dlt
 import pytest
 
 from omw.pacing import Decision, MetaPacer, PacerStop, StopReason
-from omw.pipelines.meta_ads import pacing_events, run
+from omw.pipelines.meta_ads import live_tests, pacing_events, run
 from omw.sources.meta_ads import CADENCES, cadence_window, check_token
 from omw.sources.meta_ads.token import TokenExpiredError
 from omw.sources.windows import Window
@@ -232,6 +232,8 @@ class ScheduledAccount(SecondAccount):
         {"ad_sets": {"end_time": "2026-09-01T00:00:00+0000"}},
         {"ad_sets": {"start_time": "2026-10-04T08:00:00+0200"}},
         {"ad_sets": {"effective_status": "PAUSED"}},
+        {"ads": {"effective_status": "PAUSED"}},
+        {"ads": {"effective_status": "DISAPPROVED"}},
     ],
     ids=[
         "campaigns-stopped",
@@ -240,14 +242,17 @@ class ScheduledAccount(SecondAccount):
         "ad-sets-ended",
         "ad-sets-not-started",
         "ad-sets-paused",
+        "ads-paused",
+        "ads-disapproved",
     ],
 )
 def test_an_account_that_cannot_deliver_in_the_window_is_still_a_sync(
     tmp_path: Path, pacer: MetaPacer, fields: dict[str, dict[str, str]]
 ) -> None:
     """Every campaign reads ``ACTIVE``, yet none could deliver in the window: the campaigns stopped before it
-    or start after it, or every ad set ended before it, starts after it or is paused. No insights is the
-    right answer, and the account holds back no one's sync log."""
+    or start after it, or every ad set ended before it, starts after it or is paused, or every ad is paused
+    or disapproved under live parents. No insights is the right answer, and the account holds back no one's
+    sync log."""
     idle = ScheduledAccount(IDLE, fields, pacer=pacer)
     result = _run_accounts(tmp_path, pacer, {ACCOUNT: FakeAccount(pacer=pacer), IDLE: idle})
     assert result.ok and result.empty == []
@@ -282,3 +287,22 @@ def test_without_the_ad_sets_the_campaigns_decide(tmp_path: Path, pacer: MetaPac
     accounts = {ACCOUNT: FakeAccount(pacer=pacer), IDLE: ended}
     result = _run_accounts(tmp_path, pacer, accounts, entities=["campaigns", "ads"])
     assert not result.ok and result.empty == [IDLE] and result.counts.get("sync_windows", 0) == 0
+
+
+def test_without_the_ads_the_campaigns_and_ad_sets_decide(tmp_path: Path, pacer: MetaPacer) -> None:
+    """A run that pulls the campaigns and ad sets but not the ads judges those alone: paused ads are not
+    seen, and the account must load insights."""
+    paused = ScheduledAccount(IDLE, {"ads": {"effective_status": "PAUSED"}}, pacer=pacer)
+    accounts = {ACCOUNT: FakeAccount(pacer=pacer), IDLE: paused}
+    result = _run_accounts(tmp_path, pacer, accounts, entities=["campaigns", "ad_sets"])
+    assert not result.ok and result.empty == [IDLE] and result.counts.get("sync_windows", 0) == 0
+
+
+def test_the_ads_gate_only_a_run_that_pulls_the_campaigns_too() -> None:
+    window = cadence_window("daily", date(2026, 10, 4))
+    assert set(live_tests({"campaigns", "ad_sets", "ads"}, window)) == {"campaigns", "ad_sets", "ads"}
+    assert set(live_tests({"campaigns", "ad_sets"}, window)) == {"campaigns", "ad_sets"}
+    assert set(live_tests({"ad_sets", "ads"}, window)) == {"campaigns"}
+    tests = live_tests({"campaigns", "ads"}, window)
+    assert tests["ads"]({"effective_status": "ACTIVE"})
+    assert not tests["ads"]({"effective_status": "ADSET_PAUSED"})

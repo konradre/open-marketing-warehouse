@@ -185,8 +185,9 @@ accident guard, not the boundary.
   a daily or weekly run in which a property, a customer, or an ad account running a live campaign loaded no
   core rows writes no sync log row. Meta and LinkedIn read "live" from the entities the same run pulled:
   LinkedIn from the campaigns' `status` (and the campaign groups' when pulled), Meta from the campaigns'
-  `effective_status` and schedule (and the ad sets' when pulled; Meta has no ended status). A run that pulls
-  no campaigns requires rows from every account.
+  `effective_status` and schedule (and the ad sets' when pulled; Meta has no ended status). When the run
+  pulls the ads (Meta) or the creatives (LinkedIn) too, an account also needs one with `effective_status` or
+  `intendedStatus` `ACTIVE`. A run that pulls no campaigns requires rows from every account.
 - Row-count sanity against the previous window.
 - Expiry: a credential with a recorded end date warns ahead of it and fails after it.
 
