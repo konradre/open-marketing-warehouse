@@ -59,6 +59,12 @@ def test_a_configured_zero_warning_window_is_kept(monkeypatch: pytest.MonkeyPatc
     assert read_warn_days() == 0
 
 
+def test_a_negative_warning_window_still_warns_on_the_last_valid_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DESIGN §7: a credential warns ahead of its end date. A negative window would warn on no day at all."""
+    monkeypatch.setenv("CHECKS__EXPIRY_WARN_DAYS", "-1")
+    assert read_warn_days() == 0
+
+
 def test_the_warning_window_defaults_to_14_days(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CHECKS__EXPIRY_WARN_DAYS", raising=False)
     assert read_warn_days() == 14
