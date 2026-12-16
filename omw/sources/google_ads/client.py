@@ -28,11 +28,16 @@ SCOPE = "https://www.googleapis.com/auth/adwords"
 TokenProvider = Callable[[], str]
 
 
+def _error_code(error: Any) -> dict[str, Any]:
+    code = error.get("errorCode") if isinstance(error, dict) else None
+    return code if isinstance(code, dict) else {}
+
+
 class GoogleAdsQueryError(RuntimeError):
     """A query the API refused, with the ``GoogleAdsFailure`` errors Google returned."""
 
     def __init__(self, customer_id: str, status: int, message: str, errors: list[dict[str, Any]]) -> None:
-        codes = [next(iter(e.get("errorCode", {}).items()), ("unknown", "?")) for e in errors]
+        codes = [next(iter(_error_code(e).items()), ("unknown", "?")) for e in errors]
         summary = ", ".join(f"{kind}={code}" for kind, code in codes) or "no error details"
         super().__init__(
             f"Google Ads refused the query for customer {customer_id} (HTTP {status}): {message} [{summary}]"
@@ -92,11 +97,22 @@ def _failure_errors(payload: Any) -> list[dict[str, Any]]:
     error = payload.get("error") if isinstance(payload, dict) else None
     if not isinstance(error, dict):
         return []
-    for detail in error.get("details", []):
+    details = error.get("details")
+    for detail in details if isinstance(details, list) else []:
         if isinstance(detail, dict) and str(detail.get("@type", "")).endswith("GoogleAdsFailure"):
-            found: list[dict[str, Any]] = detail.get("errors", [])
-            return found
+            found = detail.get("errors")
+            return [e for e in found if isinstance(e, dict)] if isinstance(found, list) else []
     return []
+
+
+def _chunk_status(error: Any) -> int:
+    """The HTTP-style code a stream chunk's ``error`` carries; 400 when it has none or it is not a number."""
+    code = error.get("code") if isinstance(error, dict) else None
+    if isinstance(code, int) and not isinstance(code, bool):
+        return code
+    if isinstance(code, str) and code.strip().isdigit():
+        return int(code)
+    return 400
 
 
 def _error_message(payload: Any) -> str:
@@ -154,17 +170,28 @@ class GoogleAdsClient:
             )
         if isinstance(payload, dict):
             payload = [payload]
+        if not isinstance(payload, list):
+            raise GoogleAdsQueryError(
+                customer_id, response.status_code, f"response is not a stream: {str(payload)[:100]}", []
+            )
         rows: list[dict[str, Any]] = []
         for chunk in payload:
             if not isinstance(chunk, dict):
-                continue
-            if "error" in chunk:
                 raise GoogleAdsQueryError(
                     customer_id,
-                    int(chunk["error"].get("code", 400)),
-                    _error_message(chunk),
-                    _failure_errors(chunk),
+                    response.status_code,
+                    f"stream chunk is not an object: {str(chunk)[:100]}",
+                    [],
                 )
-            rows.extend(chunk.get("results", []))
+            if "error" in chunk:
+                raise GoogleAdsQueryError(
+                    customer_id, _chunk_status(chunk["error"]), _error_message(chunk), _failure_errors(chunk)
+                )
+            results = chunk.get("results", [])
+            if not isinstance(results, list):
+                raise GoogleAdsQueryError(
+                    customer_id, response.status_code, "stream chunk results is not a list", []
+                )
+            rows.extend(results)
         log.debug("google ads customer %s: %s rows in %s chunks", customer_id, len(rows), len(payload))
         return rows

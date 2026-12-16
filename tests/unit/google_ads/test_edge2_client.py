@@ -168,12 +168,6 @@ def test_the_query_text_is_sent_verbatim_even_with_quotes_and_unicode() -> None:
 # --- hostile bodies with status 200 ----------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a 200 body that is not a stream (JSON string, number, null, non-object chunks) reads as "
-    "no rows "
-    "or crashes with TypeError instead of a GoogleAdsQueryError",
-)
 @responses.activate
 @pytest.mark.parametrize("body", ['"ok"', '[1, "x"]', "null", "42", "true", '[{"results": null}]'])
 def test_a_200_body_that_is_not_a_stream_is_a_failed_query(body: str) -> None:
@@ -186,10 +180,6 @@ def test_a_200_body_that_is_not_a_stream_is_a_failed_query(body: str) -> None:
     assert info.value.status == 200 and info.value.customer_id == CUSTOMER
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a chunk whose results is an object, not a list, extends the rows with its keys (strings)",
-)
 @responses.activate
 def test_a_chunk_whose_results_is_an_object_is_a_failed_query() -> None:
     responses.post(URL, json=[{"results": {"campaign": {"id": "1"}}}])
@@ -197,12 +187,6 @@ def test_a_chunk_whose_results_is_an_object_is_a_failed_query() -> None:
         _client().search_stream(CUSTOMER, QUERY)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a malformed error (string, null, non-numeric code, non-object errors) raises "
-    "AttributeError, "
-    "TypeError or ValueError and loses the HTTP status instead of a GoogleAdsQueryError",
-)
 @responses.activate
 @pytest.mark.parametrize(
     ("status", "body"),
