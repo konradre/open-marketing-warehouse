@@ -24,11 +24,6 @@ MEASURES = ("impressions", "clicks", "cents", "conversions")
 # --- the whole-number split -----------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: split shares out in float arithmetic, so a total above 2**53 loses whole units: "
-    "split(10**17 + 1, [1, 1, 1]) adds up to 10**17 - 1, not to the total",
-)
 @pytest.mark.parametrize("weights", [[1, 1, 1], [0.1, 0.2, 0.7]])
 def test_split_of_a_total_beyond_float_precision_still_adds_up_exactly(weights: list[float]) -> None:
     """The docstring promises whole numbers "that add up to it exactly"; a Python int has no ceiling."""
@@ -51,11 +46,6 @@ def test_split_takes_a_negative_zero_weight_as_zero_after_the_negative_weight_fi
 # --- the keyed generator --------------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: Rng joins its keys with '|' unescaped, so the keys ('a|b',) and ('a', 'b') draw the "
-    "same number; a key holding '|' (a campaign name like 'Widgets | Prospecting') aliases another",
-)
 def test_two_different_key_tuples_never_draw_the_same_number() -> None:
     """A draw "depends on *what* it is" (``rng.py``): two different keys are two different things."""
     rng = Rng(20260601)
@@ -76,11 +66,6 @@ def test_parts_add_up_to_their_day_on_every_measure_whatever_the_keys() -> None:
         assert all(getattr(member, name) >= 0 for member in members for name in MEASURES)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: parts splits impressions and clicks with separate jitter, so on a day whose clicks are "
-    "close to its impressions a breakdown member gets more clicks than impressions",
-)
 def test_a_breakdown_member_never_gets_more_clicks_than_impressions() -> None:
     """``Day(4, 4, ...)`` is a valid campaign day (every impression clicked); a creative of it that was
     clicked more often than it was shown is not."""
@@ -171,11 +156,6 @@ def test_a_last_change_inside_the_first_day_does_not_pull_the_stamps_back() -> N
         assert stamps["created_at"] < stamps["updated_at"] < stamps["deleted_at"] <= NOW
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: _moved caps the move at 18:00 on the last calendar day, so a deal created on 30 "
-    "September at 18:00 or later moves out of NEW at or before the moment it was created",
-)
 def test_a_deal_created_late_on_the_last_day_moves_after_it_was_created() -> None:
     """Deals are created up to 18:03 on the last day (hour 8-18, minute = slot); the move is "one to thirty
     days after it was created", and in any case after it."""
