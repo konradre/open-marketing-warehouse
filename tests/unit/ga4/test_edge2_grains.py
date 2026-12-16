@@ -49,10 +49,6 @@ def _views() -> dict[str, dict[str, Any]]:
 # --- values ---------------------------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: integer metrics go through float(), so a count above 2**53 is rounded, not kept exact",
-)
 def test_a_large_integer_metric_is_kept_exact() -> None:
     big = 2**53 + 1
     row = shape_row(GRAINS["core"], PROPERTY, _api_row(["20261001"], _metrics(sessions=str(big))))
