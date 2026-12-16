@@ -64,12 +64,6 @@ def _error(code: int, message: str = "limit") -> str:
 # ---- behind dlt's retrying session ------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: paced_session installs the pacer OUTSIDE dlt's retry wrapper; a 429 carrying "
-    "rate-limit code 613 is retried max_attempts times with backoff before the pacer sees it "
-    "(a retry storm at the limit, against DESIGN.md §5)",
-)
 def test_a_429_rate_limit_is_a_stop_after_one_call_not_a_retry_storm(
     mocked: responses.RequestsMock, backoff: Recorder
 ) -> None:
@@ -83,11 +77,6 @@ def test_a_429_rate_limit_is_a_stop_after_one_call_not_a_retry_storm(
     assert backoff.sleeps == [] and sleeps.sleeps == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: usage headers on a response that dlt retries (a 503 at 97%) never reach the pacer; it "
-    "only sees the last attempt, so a stop-level reading is lost and the next call goes out anyway",
-)
 def test_a_stop_level_reading_on_a_retried_response_still_stops_the_run(
     mocked: responses.RequestsMock, backoff: Recorder
 ) -> None:
