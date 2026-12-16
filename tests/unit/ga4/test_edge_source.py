@@ -83,10 +83,6 @@ def test_rerunning_the_same_window_is_idempotent(grain: str, fake_client: FakeGA
     assert _merge(_merge([], first), second) == second
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: property ids are normalised but not de-duplicated: one property is pulled and stored twice",
-)
 def test_a_property_listed_in_both_forms_is_pulled_once(fake_client: FakeGA4Client) -> None:
     source = ga4(property_ids=[PROPERTY, f"properties/{PROPERTY}"], client=fake_client, window=WINDOW)
     rows = _rows(source, "core")

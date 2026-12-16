@@ -95,7 +95,8 @@ def ga4(
         if not credentials_path:
             raise ValueError("ga4 needs credentials_path (sources.ga4.credentials_path)")
         client = GA4Client(service_account_token_provider(credentials_path))
-    properties = [str(p).removeprefix("properties/") for p in property_ids]
+    # Normalise, then de-duplicate (order kept): "123" and "properties/123" are one property, pulled once.
+    properties = list(dict.fromkeys(str(p).removeprefix("properties/") for p in property_ids))
     window = window or trailing_window(today or date.today(), days)
 
     for name in grains:
