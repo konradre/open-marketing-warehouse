@@ -122,6 +122,13 @@ def rest_base_url(base_url: str) -> str:
     return base_url.rstrip("/") + "/rest/"
 
 
+def newest_wins(columns: dict[str, Any]) -> dict[str, Any]:
+    """The column hints with ``updated_at`` as the dedup sort: a record read twice in one run (edited while
+    paging, or deleted between the live and deleted passes) merges as its newest version, not an arbitrary
+    one."""
+    return {**columns, "updated_at": {**columns["updated_at"], "dedup_sort": "desc"}}
+
+
 def _resource(name: str, deleted: bool) -> EndpointResource:
     """One object's live pass (``updatedAt`` cursor) or its deleted pass (``deletedAt`` cursor)."""
     path, shaper, columns = OBJECTS[name]
@@ -138,9 +145,7 @@ def _resource(name: str, deleted: bool) -> EndpointResource:
     resource: EndpointResource = {
         "name": f"{DELETED_PREFIX}{name}" if deleted else name,
         "endpoint": endpoint,
-        # a record read twice in one run (edited while paging, or deleted between the passes) merges as its
-        # newest version, not an arbitrary one
-        "columns": {**columns, "updated_at": {**columns["updated_at"], "dedup_sort": "desc"}},
+        "columns": newest_wins(columns),
         "processing_steps": [{"map": shaper}],
     }
     if deleted:
