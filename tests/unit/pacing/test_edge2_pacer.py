@@ -46,21 +46,11 @@ def _error(code: int, message: str = "limit") -> str:
 # ---- configuration ----------------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: PacerConfig rejects NaN thresholds but accepts a NaN max_sleep_seconds (nan < 0 is "
-    "False); every delay becomes NaN and the pacer silently never sleeps above slow_at",
-)
 def test_a_nan_max_sleep_is_rejected() -> None:
     with pytest.raises(ValueError):
         PacerConfig(max_sleep_seconds=float("nan"))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: PacerConfig accepts an infinite max_sleep_seconds; the first sleep above slow_at is "
-    "time.sleep(inf), which raises OverflowError mid-run",
-)
 def test_an_infinite_max_sleep_is_rejected() -> None:
     with pytest.raises(ValueError):
         PacerConfig(max_sleep_seconds=float("inf"))
@@ -153,20 +143,10 @@ def test_a_non_string_message_is_rendered_not_fatal() -> None:
     assert rate_limit_error(400, body) == (4, "{'text': 'nested'}")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: rate_limit_error catches ValueError only; a deeply nested error body raises "
-    "RecursionError out of MetaPacer.check instead of returning 'not a rate limit'",
-)
 def test_a_deeply_nested_error_body_is_not_a_rate_limit_and_not_fatal() -> None:
     assert rate_limit_error(502, DEEP) is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a usage header holding an integer too large for a float raises OverflowError through "
-    "MetaPacer.check; the response is lost and the run fails instead of being paced",
-)
 def test_check_survives_an_oversized_integer_in_a_usage_header() -> None:
     pacer, _ = _pacer()
     headers = {

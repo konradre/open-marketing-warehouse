@@ -79,7 +79,7 @@ def _number(value: Any) -> float | None:
 def _parse(value: str) -> Any:
     try:
         return json.loads(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return None
 
 
@@ -124,6 +124,8 @@ def read_usage(headers: Mapping[str, str]) -> Usage:
                     )
                     minutes = _number(entry.get(_REGAIN_KEY))
                     if minutes is not None:
-                        regain = max(regain, int(minutes))
+                        # Round up, not truncate: a fractional block (0.5 minutes still to wait) must still
+                        # count as a block, not as 0 (int() would floor it away).
+                        regain = max(regain, math.ceil(minutes))
 
     return Usage(tuple(readings), tier, regain)

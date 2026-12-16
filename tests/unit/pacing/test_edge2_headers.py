@@ -26,11 +26,6 @@ def _entry(**fields: object) -> str:
 # ---- hostile JSON: never fatal ----------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: _number calls float() on a JSON integer too large for a float; OverflowError escapes "
-    "read_usage although malformed headers must never be fatal",
-)
 def test_an_integer_percentage_too_large_for_a_float_is_ignored_not_fatal() -> None:
     usage = read_usage(
         {
@@ -42,11 +37,6 @@ def test_an_integer_percentage_too_large_for_a_float_is_ignored_not_fatal() -> N
     assert usage.pct == 40.0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: the round-1 non-finite fix covers 1e400 but not an integer literal of the same size; "
-    "int-too-large raises OverflowError out of read_usage instead of being ignored",
-)
 def test_an_integer_regain_time_too_large_for_a_float_is_ignored_not_fatal() -> None:
     raw = '{"' + BUSINESS + '": [{"type": "ads_insights", "call_count": 50, '
     raw += '"estimated_time_to_regain_access": ' + HUGE_INT + "}]}"
@@ -54,11 +44,6 @@ def test_an_integer_regain_time_too_large_for_a_float_is_ignored_not_fatal() -> 
     assert usage.pct == 50.0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: _parse catches TypeError/ValueError only; a deeply nested header raises RecursionError "
-    "out of read_usage although malformed headers must never be fatal",
-)
 @pytest.mark.parametrize("header", [INSIGHTS_THROTTLE, AD_ACCOUNT_USAGE, APP_USAGE, BUSINESS_USE_CASE_USAGE])
 def test_a_deeply_nested_header_is_ignored_not_fatal(header: str) -> None:
     other = APP_USAGE if header != APP_USAGE else AD_ACCOUNT_USAGE
@@ -148,11 +133,6 @@ def test_a_negative_regain_time_is_not_a_block_and_does_not_hide_a_positive_one(
     assert read_usage(only_negative).regain_access_minutes == 0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: int() truncates a fractional regain time, so 0.5 minutes still to wait reads as 0 "
-    "(not blocked) and the pacer keeps calling a blocked use case",
-)
 @pytest.mark.parametrize("raw", [0.5, "0.9", 0.01])
 def test_a_fractional_positive_regain_time_is_still_a_block(raw: object) -> None:
     usage = read_usage({BUSINESS_USE_CASE_USAGE: _entry(estimated_time_to_regain_access=raw)})

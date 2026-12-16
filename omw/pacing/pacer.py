@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -58,8 +59,8 @@ class PacerConfig:
     def __post_init__(self) -> None:
         if not 0 <= self.slow_at < self.stop_at <= 100:
             raise ValueError(f"need 0 <= slow_at < stop_at <= 100, got {self.slow_at}, {self.stop_at}")
-        if self.max_sleep_seconds < 0:
-            raise ValueError("max_sleep_seconds must not be negative")
+        if not math.isfinite(self.max_sleep_seconds) or self.max_sleep_seconds < 0:
+            raise ValueError("max_sleep_seconds must be a finite number that is not negative")
 
 
 @dataclass(frozen=True)
@@ -91,7 +92,7 @@ def rate_limit_error(status_code: int, body: str) -> tuple[int, str] | None:
         return None
     try:
         payload = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     error = payload.get("error") if isinstance(payload, dict) else None
     if not isinstance(error, dict):
