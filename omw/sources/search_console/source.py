@@ -125,8 +125,15 @@ def search_console(
                 "search_console needs credentials_path (sources.search_console.credentials_path)"
             )
         client = SearchConsoleClient(service_account_token_provider(credentials_path))
+    if isinstance(site_urls, str) or isinstance(search_types, str):
+        # A bare string is a sequence of characters: one query per character, each a property no one has.
+        raise ValueError("search_console takes site_urls and search_types as lists, not a single string")
     if not site_urls:
         raise ValueError("search_console needs at least one site_url")
+    # A property (or search type) listed twice would be fetched twice into one load, and delete-insert keeps
+    # both copies of every row: each one is read once.
+    site_urls = list(dict.fromkeys(site_urls))
+    search_types = list(dict.fromkeys(search_types))
     unknown = set(grains) - set(GRAINS)
     if unknown:
         raise ValueError(f"unknown grains {sorted(unknown)}; choose from {sorted(GRAINS)}")

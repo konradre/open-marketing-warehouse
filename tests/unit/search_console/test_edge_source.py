@@ -209,11 +209,6 @@ def test_empty_site_urls_are_rejected(fake_client: FakeSearchConsoleClient) -> N
         search_console(site_urls=[], client=fake_client)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a single property passed as a string is iterated character by character, one query per "
-    "character, instead of being rejected or treated as one property",
-)
 def test_a_single_property_string_is_not_split_into_characters(fake_client: FakeSearchConsoleClient) -> None:
     try:
         source = search_console(site_urls=SITE, client=fake_client, window=FIXTURE_DAYS, grains=["core"])
@@ -223,11 +218,6 @@ def test_a_single_property_string_is_not_split_into_characters(fake_client: Fake
     assert {c["site_url"] for c in fake_client.calls} == {SITE}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a property listed twice is fetched twice and its rows loaded twice in one load "
-    "(delete-insert keeps both copies), duplicating every day",
-)
 def test_a_property_listed_twice_loads_each_day_once(fake_client: FakeSearchConsoleClient) -> None:
     rows = _rows(fake_client, "core", site_urls=[SITE, SITE])
     assert len(rows) == FIXTURE_DAYS.days
