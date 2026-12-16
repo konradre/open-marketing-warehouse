@@ -75,6 +75,18 @@ def default_session(
     ).session
 
 
+def _error_chunk(payload: Any) -> Any:
+    """The object that carries ``error``: the payload itself, or the first stream chunk with one.
+
+    searchStream answers with a JSON array of chunks even when it refuses the query, so a 4xx body is often
+    ``[{"error": {...}}]`` rather than a bare ``{"error": {...}}``."""
+    if isinstance(payload, list):
+        for chunk in payload:
+            if isinstance(chunk, dict) and "error" in chunk:
+                return chunk
+    return payload
+
+
 def _failure_errors(payload: Any) -> list[dict[str, Any]]:
     """The ``errors`` list from a ``GoogleAdsFailure`` detail, if the error payload carries one."""
     error = payload.get("error") if isinstance(payload, dict) else None
@@ -136,8 +148,9 @@ class GoogleAdsClient:
             response.raise_for_status()
             raise GoogleAdsQueryError(customer_id, response.status_code, "response is not JSON", []) from None
         if response.status_code >= 400:
+            failure = _error_chunk(payload)
             raise GoogleAdsQueryError(
-                customer_id, response.status_code, _error_message(payload), _failure_errors(payload)
+                customer_id, response.status_code, _error_message(failure), _failure_errors(failure)
             )
         if isinstance(payload, dict):
             payload = [payload]

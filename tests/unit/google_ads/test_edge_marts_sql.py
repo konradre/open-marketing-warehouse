@@ -42,10 +42,6 @@ def test_the_conversion_divides_by_one_million_into_the_scale_six() -> None:
             assert int(scale) == 6
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: toDecimal64(micros, 6) overflows past 1e12 micros; a 1M+ IDR/VND/KRW day breaks the view",
-)
 @pytest.mark.parametrize("currency", sorted(LARGE_UNIT_DAYS_MICROS))
 def test_a_large_unit_currency_day_converts_without_overflow(currency: str) -> None:
     """``cost`` is declared ``Decimal(18, 6)``: it holds amounts below 10^12 currency units. The intermediate

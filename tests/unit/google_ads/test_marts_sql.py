@@ -22,4 +22,4 @@ def test_five_commented_definer_views() -> None:
         assert columns, statement[:80]
         if "campaign_list" not in statement:
             assert "cost" in columns and "cost_micros" in columns and "currency" in columns
-            assert "toDecimal64(cost_micros, 6) / 1000000 AS cost" in statement
+            assert "toDecimal128(cost_micros, 6) / 1000000 AS cost" in statement
