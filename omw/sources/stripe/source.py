@@ -56,7 +56,7 @@ def stripe(
     both modes.
 
     ``client`` is injectable for tests; otherwise a REST client from ``api_key`` (a restricted key with
-    read access to the four objects).
+    read access to the four objects and to events).
     """
     if client is None:
         if not api_key:

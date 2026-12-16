@@ -248,7 +248,7 @@ day, currency and campaign key; `marts.stripe_subscriptions` lists subscriptions
 revenue after refunds and fees.
 
 Access: create a restricted API key (Developers > API keys) with read access to customers, subscriptions,
-invoices and balance transactions, and put it in `.dlt/secrets.toml` under `[sources.stripe]`.
+invoices, balance transactions and events (the hourly `stripe_today` reads the events), and put it in `.dlt/secrets.toml` under `[sources.stripe]`.
 
 ```bash
 uv run python -m omw.pipelines.stripe daily
