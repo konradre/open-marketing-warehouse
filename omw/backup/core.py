@@ -300,7 +300,7 @@ def prune(directory: Path, keep: int, client: Warehouse | None = None) -> list[s
     )
     removed: list[str] = []
     for path in scheduled[:-keep]:
-        path.unlink()
+        path.unlink(missing_ok=True)  # another prune (the scheduler's) may have removed it since the listing
         removed.append(path.name)
         if client is not None:
             _log(client, path.name, "pruned")

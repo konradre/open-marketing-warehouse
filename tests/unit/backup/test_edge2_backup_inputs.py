@@ -26,11 +26,6 @@ from tests.unit.checks.conftest import FakeWarehouse, Result
 # --- prune under concurrency --------------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: prune unlinks without missing_ok, so a file another prune (the scheduler's, or "
-    "`make backup-prune`) removed first raises FileNotFoundError, which `omw backup` does not catch",
-)
 def test_a_prune_racing_another_prune_finishes_without_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
