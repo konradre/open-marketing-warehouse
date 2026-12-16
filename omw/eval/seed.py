@@ -63,7 +63,8 @@ def seeded(client: Warehouse) -> bool:
 def interrupted(found: dict[str, str]) -> bool:
     """Whether the raw tables found are what a seed that failed during its load leaves: the first tables of
     ``RAW_TABLES``, created one after the other, and nothing else. The marker is written last, so a failed
-    seed has none, yet those tables are its own."""
+    seed has none, yet those tables are its own. Data a pipeline loaded never matches: every dlt load also
+    leaves its own ``<source>____dlt_*`` tables, which the seed never creates."""
     names = set(found)
     return bool(names) and names == set(list(RAW_TABLES)[: len(names)])
 
