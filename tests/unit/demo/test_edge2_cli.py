@@ -102,13 +102,7 @@ def test_two_daily_syncs_in_a_row_are_both_the_demo_s_own(
 
 # ---- a run that fails part-way, then runs again ---------------------------------------------------------
 
-PARTIAL = (
-    "BUG: demo/warehouse.py reset() drops the ownership record before loading and mark() only runs after "
-    "every source succeeded, so the demo's own partial load reads as foreign data and the re-run is refused"
-)
 
-
-@pytest.mark.xfail(strict=True, raises=warehouse.DemoRefusedError, reason=PARTIAL)
 def test_a_first_load_that_failed_part_way_can_be_run_again_without_force(
     stack: tuple[DroppingWarehouse, Pipelines, list[tuple[str, ...]]], demo_dir: Path, manifest: Manifest
 ) -> None:
@@ -124,7 +118,6 @@ def test_a_first_load_that_failed_part_way_can_be_run_again_without_force(
     assert warehouse.owned(client)
 
 
-@pytest.mark.xfail(strict=True, raises=warehouse.DemoRefusedError, reason=PARTIAL)
 def test_a_daily_sync_that_failed_part_way_can_be_run_again(
     stack: tuple[DroppingWarehouse, Pipelines, list[tuple[str, ...]]], demo_dir: Path, manifest: Manifest
 ) -> None:

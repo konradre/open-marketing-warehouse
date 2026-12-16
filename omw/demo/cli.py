@@ -61,6 +61,19 @@ def _run(out: Path, manifest: Manifest, snapshot: Snapshot, pipelines_dir: str, 
     return Run(manifest, snapshot, replay, warehouse.destination(), pipelines_dir, first)
 
 
+def _load(pipeline: Any, manifest: Manifest, run: Run) -> None:
+    """Run the pipelines. When one fails, record what had landed as the demo's own partial load, so that
+    running the same command again replaces it without ``--force``."""
+    try:
+        load_snapshot(run)
+    except BaseException:
+        try:
+            warehouse.mark(pipeline, manifest, partial=True)
+        except Exception:  # noqa: BLE001 - the pipeline's error is the one to raise
+            log.warning("could not record the partial load: the next run needs --force")
+        raise
+
+
 def write_fixtures(out: Path, today: date | None, days: int, seed: int, fault: str | None = None) -> Manifest:
     manifest = generate(out, today, days, seed, fault)
     funnel = manifest.data["funnel"]
@@ -79,7 +92,7 @@ def first_load(out: Path, manifest: Manifest, pipelines_dir: str, force: bool) -
     pipeline = client("pipeline")
     warehouse.reset(pipeline, force)
     run = _run(out, manifest, "initial", pipelines_dir, first=True)
-    load_snapshot(run)
+    _load(pipeline, manifest, run)
     for source, (tables, rows) in warehouse.row_counts(pipeline).items():
         say(f"  {source:<15} {rows:>6,} rows in {tables} tables")
     if run.pacing is not None:
@@ -103,12 +116,12 @@ def first_load(out: Path, manifest: Manifest, pipelines_dir: str, force: bool) -
 def daily_sync(out: Path, manifest: Manifest, pipelines_dir: str, force: bool = False) -> list[Change]:
     """One ordinary daily sync against the ``restated`` snapshot, with what it changed."""
     pipeline = client("pipeline")
-    if not warehouse.owned(pipeline) and not force:
+    if not (warehouse.owned(pipeline) or warehouse.interrupted(pipeline)) and not force:
         raise warehouse.DemoRefusedError(
             "the warehouse does not hold the demo's first load: run `omw demo load --snapshot initial` first"
         )
     before = observe_all(pipeline)
-    load_snapshot(_run(out, manifest, "restated", pipelines_dir, first=False))
+    _load(pipeline, manifest, _run(out, manifest, "restated", pipelines_dir, first=False))
     warehouse.mark(pipeline, manifest)
     return compare(before, observe_all(pipeline))
 
