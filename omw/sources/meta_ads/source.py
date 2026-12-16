@@ -17,6 +17,7 @@ from dlt.destinations.adapters import clickhouse_adapter
 from dlt.extract import DltResource
 
 from omw.pacing import MetaPacer, PacerStop
+from omw.sources.ids import id_list
 from omw.sources.meta_ads.api import connect, paced_session
 from omw.sources.meta_ads.cadences import SyncMode, cadence_window
 from omw.sources.meta_ads.helpers import DEFAULT_POLLING, JobPolling, export, page_entities, wait_for_job
@@ -288,6 +289,7 @@ def meta_ads(
 
     pacer = pacer or MetaPacer()
     sleep = sleep or time.sleep
+    account_ids = id_list(account_ids)
     if not account_ids:
         raise ValueError("meta_ads needs at least one account id (sources.meta_ads.account_ids)")
     unknown_levels = set(levels) - set(LEVEL_KEYS)

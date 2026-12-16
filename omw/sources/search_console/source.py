@@ -11,6 +11,7 @@ from dlt.common.schema.typing import TMergeDispositionDict
 from dlt.destinations.adapters import clickhouse_adapter
 from dlt.extract import DltResource
 
+from omw.sources.ids import id_list
 from omw.sources.search_console.client import SearchConsoleClient, service_account_token_provider
 from omw.sources.search_console.grains import GRAINS, MERGE_KEY, Grain, column, column_hints, shape_row
 from omw.sources.search_console.windows import Window, daily_window
@@ -121,6 +122,7 @@ def search_console(
                 "search_console needs credentials_path (sources.search_console.credentials_path)"
             )
         client = SearchConsoleClient(service_account_token_provider(credentials_path))
+    site_urls = id_list(site_urls)  # a property listed twice is fetched and loaded once
     if not site_urls:
         raise ValueError("search_console needs at least one site_url")
     unknown = set(grains) - set(GRAINS)

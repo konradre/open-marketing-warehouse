@@ -28,6 +28,7 @@ from omw.pacing import MetaPacer, PacerStop
 from omw.pipelines.marts import SQL_DIR, apply_marts
 from omw.pipelines.ops_log import PacingEvent, record_pacing_events, warehouse_client
 from omw.pipelines.sync_log import run_then_log
+from omw.sources.ids import id_list
 from omw.sources.meta_ads import SOURCE_NAME, InsightsLevel, SyncMode, check_token, meta_ads
 from omw.sources.meta_ads.settings import BREAKDOWNS, LEVEL_REPORT
 from omw.sources.meta_ads.token import TokenExpiredError
@@ -236,7 +237,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-    account_ids = [str(a) for a in dlt.config["sources.meta_ads.account_ids"]]
+    account_ids = id_list(dlt.config["sources.meta_ads.account_ids"])
     intraday = args.mode == "today"
     # The hourly run keeps to ``today_levels`` (campaign unless set) and leaves breakdowns and leads to the
     # daily one unless asked on the command line: each level or breakdown is one more report job per day of

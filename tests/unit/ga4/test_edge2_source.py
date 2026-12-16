@@ -294,3 +294,13 @@ def test_de_duplication_applies_to_every_grain(fake_client: FakeGA4Client) -> No
         keys = Counter(tuple(r[k] for k in GRAINS[grain].sort_key) for r in rows)
         assert rows and max(keys.values()) == 1, grain
     assert Counter(c["property_id"] for c in fake_client.calls) == {PROPERTY: len(GRAINS)}
+
+
+def test_a_bare_string_property_id_is_one_property_or_refused(fake_client: FakeGA4Client) -> None:
+    """Round-2 #83, removed by T23 and restored by T24: a bare string is one property, never nine."""
+    try:
+        source = ga4(property_ids=PROPERTY, client=fake_client, window=WINDOW, grains=["core"])
+    except (TypeError, ValueError):
+        return
+    _rows(source, "core")
+    assert {c["property_id"] for c in fake_client.calls} == {PROPERTY}

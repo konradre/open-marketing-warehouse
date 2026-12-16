@@ -14,6 +14,7 @@ from dlt.extract import DltResource
 from omw.sources.columns import column
 from omw.sources.ga4.client import GA4Client, service_account_token_provider
 from omw.sources.ga4.grains import GRAINS, MERGE_KEY, METRICS, Grain, column_hints, shape_row
+from omw.sources.ids import id_list
 from omw.sources.windows import Window, trailing_window
 
 SOURCE_NAME = "ga4"
@@ -86,6 +87,7 @@ def ga4(
     ``property_ids`` are numeric GA4 property ids. ``client`` is injectable for tests; otherwise a
     service-account client from ``credentials_path``.
     """
+    property_ids = id_list(property_ids)
     if not property_ids:
         raise ValueError("ga4 needs at least one property id (sources.ga4.property_ids)")
     unknown = set(grains) - set(GRAINS)

@@ -20,6 +20,7 @@ from omw.sources.google_ads.rows import (
     shape_entity,
     shape_performance,
 )
+from omw.sources.ids import id_list
 from omw.sources.search_console.grains import column
 from omw.sources.windows import Window, trailing_window
 
@@ -108,6 +109,7 @@ def google_ads(
     ``customer_ids`` and ``login_customer_id`` (the manager account) without dashes. ``client`` is
     injectable for tests; otherwise an OAuth refresh-token client is built from the secrets.
     """
+    customer_ids = id_list(customer_ids)
     if not customer_ids:
         raise ValueError("google_ads needs at least one customer id (sources.google_ads.customer_ids)")
     unknown = set(reports) - set(REPORTS)

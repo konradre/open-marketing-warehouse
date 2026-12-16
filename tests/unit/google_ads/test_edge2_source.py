@@ -195,3 +195,17 @@ def test_report_order_in_config_does_not_change_the_rows(fake_client: FakeGoogle
     )
     for name in PERFORMANCE:
         assert list(forward.resources[name]) == list(backward.resources[name]), name
+
+
+def test_a_single_customer_id_given_as_a_string_is_one_customer_or_refused(
+    fake_client: FakeGoogleAdsClient,
+) -> None:
+    """``str`` is a ``Sequence[str]``. ``customer_ids="123-456-7890"`` must query that one account, or be
+    refused; never the eleven "accounts" ``'1'``, ``'2'``, ..., ``''`` its characters make. (Round-2 #13,
+    removed by T23 and restored by T24: every source now reads its id list through ``id_list``.)"""
+    try:
+        source = google_ads(customer_ids="123-456-7890", client=fake_client, window=WINDOW, entities=False)
+        list(source.resources["performance_campaigns"])
+    except (ValueError, TypeError):
+        return
+    assert {customer for customer, _ in fake_client.queries} == {CUSTOMER}
