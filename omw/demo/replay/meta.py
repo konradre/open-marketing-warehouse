@@ -100,10 +100,15 @@ def graph(fixtures: Fixtures, account_ids: list[str]) -> Handler:
         found: list[dict[str, Any]] = fixtures.load(SOURCE, name)["data"]
         return [row for row in found if row.get("account_id", account_id) == account_id]
 
-    def start_run(account_id: str, params: dict[str, Any]) -> dict[str, Any]:
+    def start_run(account_id: str, params: dict[str, Any]) -> dict[str, Any] | None:
+        """The run for the request, or ``None`` for breakdowns the fixtures hold no report for."""
         breakdowns = params.get("breakdowns")
         if breakdowns:
-            report = next(name for name, fields in BREAKDOWNS.items() if list(fields) == list(breakdowns))
+            report = next(
+                (name for name, fields in BREAKDOWNS.items() if list(fields) == list(breakdowns)), None
+            )
+            if report is None:
+                return None
             name = f"insights_{report}"
         else:
             name = LEVEL_FILES[str(params.get("level", "campaign"))]
@@ -142,7 +147,11 @@ def graph(fixtures: Fixtures, account_ids: list[str]) -> Handler:
         account_id = node.removeprefix("act_")
         if node.startswith("act_") and account_id in account_ids:
             if call.method == "POST" and edge == "insights":
-                return 200, start_run(account_id, params)
+                run = start_run(account_id, params)
+                if run is None:
+                    message = f"(#100) fixture mode has no report for breakdowns {params.get('breakdowns')}"
+                    return 400, {"error": {"message": message, "type": "OAuthException", "code": 100}}
+                return 200, run
             if call.method == "GET" and edge is None:
                 return 200, _project(fixtures.load(SOURCE, "account"), params.get("fields"))
             if call.method == "GET" and edge in EDGES:
