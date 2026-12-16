@@ -331,14 +331,6 @@ def test_a_second_create_under_the_same_name_is_refused_and_the_file_still_drill
     assert drill.ok, drill.problems  # the file carries the manifest of the attempt that made it
 
 
-_REUSE = (
-    "BUG: create writes the manifest rows before BACKUP and never removes them when BACKUP fails, so a name "
-    "used by an earlier attempt carries two manifests; listing (count, sum, min) and the restore drill read "
-    "both"
-)
-
-
-@pytest.mark.xfail(strict=True, reason=_REUSE)
 def test_a_refused_second_create_leaves_the_listing_of_the_first_unchanged(stack: SqlStack) -> None:
     first = backup.create(stack, "before-upgrade.zip", now=datetime(2026, 11, 18, 6, 0, tzinfo=UTC))
     stack.live[("raw", "ga4___core")] = (TABLE, 75)
@@ -349,7 +341,6 @@ def test_a_refused_second_create_leaves_the_listing_of_the_first_unchanged(stack
     assert listed.created_at == datetime(2026, 11, 18, 6, 0, tzinfo=UTC)
 
 
-@pytest.mark.xfail(strict=True, reason=_REUSE)
 def test_a_named_retry_after_a_failed_backup_drills_against_its_own_counts(stack: SqlStack) -> None:
     """The first attempt fails for lack of space; a sync lands; the retry under the same name succeeds. The
     file holds both attempts' manifest rows, and the drill must judge it by the attempt that made it."""

@@ -152,6 +152,20 @@ def _size(client: Warehouse, backup_id: str) -> int:
     return int(rows[0][0]) if rows else 0
 
 
+def _forget_manifest(client: Warehouse, name: str, taken_at: datetime) -> None:
+    """Remove the manifest rows of one attempt whose BACKUP failed. The name may be reused: a retry would
+    otherwise find two manifests under it (and a refused attempt under the name of an existing file would
+    double that backup's listing and fail its drill). Only this attempt's rows go, told apart by
+    ``taken_at``."""
+    try:
+        client.command(
+            f"DELETE FROM {MANIFEST} WHERE backup = '{checked(name)}' "
+            f"AND toUnixTimestamp(taken_at) = {int(taken_at.timestamp())}"
+        )
+    except Exception as exc:  # noqa: BLE001 - the original failure is the one to report
+        log.warning("cannot remove the manifest rows of the failed backup %s: %s", name, exc)
+
+
 def create(client: Warehouse, name: str | None = None, now: datetime | None = None) -> Backup:
     """Back up ``raw``, ``marts`` and ``ops`` to one file on the backups disk."""
     name = checked(name or new_name(now))
@@ -166,6 +180,7 @@ def create(client: Warehouse, name: str | None = None, now: datetime | None = No
     try:
         result = client.query(f"BACKUP {statement} TO {_target(name)}").result_rows
     except Exception as exc:
+        _forget_manifest(client, name, taken_at)
         _log(client, name, "failed", detail=brief(exc))
         raise BackupError(f"the backup {name} failed: {brief(exc)}") from exc
     total = sum(int(row[5]) for row in manifest)
