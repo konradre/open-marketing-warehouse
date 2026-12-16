@@ -72,9 +72,6 @@ def test_slug_of_digits_whitespace_and_punctuation(name: str, expected: str) -> 
     assert slug(name) == expected
 
 
-@pytest.mark.xfail(
-    strict=True, reason="BUG: campaign_keys.py slug keeps ASCII only; non-ASCII letters are dropped"
-)
 @pytest.mark.parametrize(
     "name",
     ["Распродажа", "セール", "Café Promo", "Promo Été"],

@@ -42,7 +42,7 @@ each one:
 [2/5] What did each Meta campaign spend over the last 7 days, in dollars?
   query_metrics({"metrics": ["meta_spend", "meta_clicks"], "dimensions": ["campaign_key"], "filters": {"currency": "USD"}, "time_range": "last_7_days"})
   mood: disclose
-  caveat: meta_ads.campaigns: days after 2026-10-21 are inside the source's 28-day restatement window and may still change
+  caveat: meta_ads.campaigns: days from 2026-10-21 on are inside the source's 28-day restatement window and may still change
     campaign_key         meta_spend  meta_clicks
     gadgets_launch       1,772.10    2,493
     lead_gen_ebook       1,322.65    1,462

@@ -3,8 +3,10 @@ runs as the agent user. The server-side profile remains the real limit.
 
 The statement is read the way ClickHouse's lexer reads it, one character at a time: a string literal, a
 quoted identifier, a heredoc and a comment each end only where ClickHouse ends them, so a quote inside a
-comment or a comment marker inside a string cannot hide what follows. Whatever the lexer here cannot place
-(an unterminated quote or comment, a stray ``$`` or ``#``) is refused, never guessed at.
+comment or a comment marker inside a string cannot hide what follows. That covers every form the lexer
+knows: ``'...'``, ``"..."`` and backquotes, the Unicode-quoted string ``‘...’`` and identifier ``“...”``,
+``--``, ``//`` and ``#`` line comments, and ``/* */`` comments, which nest. Whatever the lexer here cannot
+place (an unterminated quote or comment, a stray ``$`` or ``#``) is refused, never guessed at.
 """
 
 from __future__ import annotations
@@ -32,6 +34,9 @@ FORBIDDEN = (
 _HEREDOC_TAG = re.compile(r"\$[A-Za-z0-9_]*\$")
 _QUOTES = {"'": "''", '"': '""', "`": "``"}
 """Opening quote -> what the quoted text is replaced with: an empty literal or identifier of the same kind."""
+_UNICODE_QUOTES = {"\u2018": ("\u2019", "''"), "\u201c": ("\u201d", '""')}
+"""ClickHouse's Unicode quotes: opening quote -> (closing quote, blank). ``‘...’`` is a string literal and
+``“...”`` a quoted identifier; neither has escapes, the text ends at the first closing quote."""
 
 
 class SqlGuardError(ValueError):
@@ -57,6 +62,25 @@ def _quoted_end(sql: str, start: int) -> int:
     raise SqlGuardError(f"unterminated {quote} quote")
 
 
+def _block_comment_end(sql: str, start: int) -> int:
+    """The index after the ``*/`` that closes the comment opening at ``start``. Comments nest, as in
+    ClickHouse: each inner ``/*`` needs its own ``*/``."""
+    depth = 1
+    i = start + 2
+    while i < len(sql) - 1:
+        if sql.startswith("/*", i):
+            depth += 1
+            i += 2
+        elif sql.startswith("*/", i):
+            depth -= 1
+            i += 2
+            if depth == 0:
+                return i
+        else:
+            i += 1
+    raise SqlGuardError("unterminated /* comment")
+
+
 def _bare(sql: str) -> str:
     """The statement with string literals, quoted identifiers, heredocs and comments blanked, for the
     keyword checks."""
@@ -67,15 +91,23 @@ def _bare(sql: str) -> str:
         if char in _QUOTES:
             i = _quoted_end(sql, i)
             out.append(_QUOTES[char])
-        elif sql.startswith("--", i) or (char == "#" and sql[i + 1 : i + 2] in (" ", "!")):
+        elif char in _UNICODE_QUOTES:
+            closing, blank = _UNICODE_QUOTES[char]
+            end = sql.find(closing, i + 1)
+            if end == -1:
+                raise SqlGuardError(f"unterminated {char} quote")
+            i = end + 1
+            out.append(blank)
+        elif (
+            sql.startswith("--", i)
+            or sql.startswith("//", i)
+            or (char == "#" and sql[i + 1 : i + 2] in (" ", "!"))
+        ):
             end = sql.find("\n", i)
             i = len(sql) if end == -1 else end
             out.append(" ")
         elif sql.startswith("/*", i):
-            end = sql.find("*/", i + 2)
-            if end == -1:
-                raise SqlGuardError("unterminated /* comment")
-            i = end + 2
+            i = _block_comment_end(sql, i)
             out.append(" ")
         elif char == "$":
             tag = _HEREDOC_TAG.match(sql, i)

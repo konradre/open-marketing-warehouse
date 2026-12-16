@@ -12,40 +12,33 @@ import pytest
 
 from omw.metrics import SqlGuardError, assert_single_select
 
-_LEXER = "guard.py _bare reads it differently from ClickHouse's lexer"
-
 
 @pytest.mark.parametrize(
     "sql",
     [
         pytest.param(
             # ClickHouse: the comment nests and ends at the second */; `; DROP ...` is a second statement.
-            # The guard: the comment ends at the first */, and the quote opens a string that hides the rest.
+            # A guard that ends it at the first */ lets the quote open a string that hides the rest.
             "SELECT 1 /* /* */ ' */; DROP TABLE marts.x -- '",
-            marks=pytest.mark.xfail(strict=True, reason=f"BUG: nested /* */ comments: {_LEXER}"),
             id="nested-comment-hides-second-statement",
         ),
         pytest.param(
             "SELECT 1 /* /* */ ' */ SETTINGS max_result_rows = 100000 -- '",
-            marks=pytest.mark.xfail(strict=True, reason=f"BUG: nested /* */ comments: {_LEXER}"),
             id="nested-comment-hides-settings",
         ),
         pytest.param(
             # ClickHouse: `//` starts a line comment, so the quote is inside it.
             "SELECT 1 // '\n; DROP TABLE marts.x // '",
-            marks=pytest.mark.xfail(strict=True, reason=f"BUG: // line comments: {_LEXER}"),
             id="slash-slash-comment",
         ),
         pytest.param(
             # ClickHouse: ‘'’ is a whole string literal; the ASCII quote inside it opens nothing.
             "SELECT ‘'’; DROP TABLE marts.x; SELECT ‘'’",
-            marks=pytest.mark.xfail(strict=True, reason=f"BUG: Unicode quoted strings: {_LEXER}"),
             id="unicode-single-quotes",
         ),
         pytest.param(
             # ClickHouse: “'” is a whole quoted identifier.
             "SELECT “'”; DROP TABLE marts.x; SELECT “'”",
-            marks=pytest.mark.xfail(strict=True, reason=f"BUG: Unicode quoted identifiers: {_LEXER}"),
             id="unicode-double-quotes",
         ),
     ],
