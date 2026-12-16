@@ -109,7 +109,9 @@ class LiveMode:
 
 class FixtureMode:
     """A directory written by ``omw demo generate``: every job (a ``today`` one too) is an ordinary daily sync
-    against its ``restated`` snapshot. Refuses a warehouse that holds anything the demo did not load."""
+    against its ``restated`` snapshot. Refuses a warehouse that holds anything the demo did not load; a daily
+    sync that failed part-way (here or in ``omw demo load --snapshot restated``) is the demo's own, recorded
+    as partial, and the next job resumes it."""
 
     name = "fixtures"
 
@@ -123,7 +125,8 @@ class FixtureMode:
 
     def sync(self, job: Job) -> dict[str, int]:
         client = self.client()
-        if warehouse.source_tables(client) and not warehouse.owned(client):
+        own = warehouse.owned(client) or warehouse.interrupted(client, ("restated",))
+        if warehouse.source_tables(client) and not own:
             raise warehouse.DemoRefusedError(
                 "fixture mode would load synthetic data over source data the demo did not load; "
                 "point OMW_CLICKHOUSE_* at another stack, or run `omw demo drop --force` if it may go"
@@ -139,7 +142,14 @@ class FixtureMode:
                 first=False,
                 meta_mode="weekly" if job.name == "meta_ads_weekly" else None,
             )
-            counts = LOADERS[job.source](run)
+            try:
+                counts = LOADERS[job.source](run)
+            except BaseException:
+                try:
+                    warehouse.mark(client, self.manifest, partial="restated")
+                except Exception:  # noqa: BLE001 - the pipeline's error is the one to raise
+                    log.warning("could not record the partial load: the next fixture job will refuse it")
+                raise
         warehouse.mark(client, self.manifest)
         return counts
 
