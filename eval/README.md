@@ -212,6 +212,18 @@ truth shows up as a failing test, not as a ground truth that agrees with itself.
 `eval/questions.json` publishes every question with its computed answer. A unit test fails when that file
 no longer matches the seed.
 
+#### Corrections to the ground truth
+
+| Question | Was | Now | Why |
+|---|---|---|---|
+| `active_subscriptions` | 130 | 135 | The generator loaded five subscriptions as `canceled` although their churn day (19 October to 26 December 2026) comes after the world's today. A cancellation that is only scheduled is not one yet: Stripe keeps the subscription `active`, with `canceled_at` (when it was asked for) and `cancel_at` (when it takes effect) set, and `ended_at` empty. The five are now generated that way (thread T22). |
+| `active_subscription_prices_usd` | 9005 | 9451 | The same five: four of them are dollar subscriptions, at 49, 249, 49 and 99 USD a month. |
+
+No other question's answer changed: the churn day still stops the renewals, so every invoice, refund and
+balance transaction is as before. `marts.stripe_subscriptions` now also exposes `cancel_at`,
+`cancel_at_period_end` and `ended_at`, and its comments say that `canceled_at` is set on an active
+subscription whose cancellation is scheduled.
+
 ### Questions
 
 | Category | Count | What it covers |
