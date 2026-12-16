@@ -27,6 +27,8 @@ def ratio(numerator: float, denominator: float) -> float | None:
 
 def label_of(value: Any) -> str:
     """A row label as text: ISO dates, lower-case booleans, ``(none)`` for an empty one."""
+    if value is None:
+        return BLANK
     if isinstance(value, bool):
         return str(value).lower()
     if isinstance(value, date):
