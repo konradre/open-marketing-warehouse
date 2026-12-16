@@ -19,13 +19,6 @@ from omw.metrics.runner import answer_request
 from tests.unit.metrics.conftest import OLD, TODAY
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: guard.py _bare reads a `$tag$` inside a bare word as a heredoc; ClickHouse's lexer keeps `$` "
-        "in a bare word, so `a$x$` ... `$x$` hides a second statement or a SETTINGS clause from the guard"
-    ),
-)
 @pytest.mark.parametrize(
     "sql",
     [

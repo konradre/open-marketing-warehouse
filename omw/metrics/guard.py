@@ -32,6 +32,10 @@ FORBIDDEN = (
     "settings",
 )
 _HEREDOC_TAG = re.compile(r"\$[A-Za-z0-9_]*\$")
+_BARE_CONTINUES = frozenset("$_")
+"""Besides a letter or digit, a character that keeps a ``$`` inside the bare word it follows (``a$x$`` is
+one identifier, not an identifier and a heredoc): ClickHouse's lexer reads a bare word as
+``[A-Za-z_][A-Za-z0-9_$]*``, so a heredoc can open only where a new token starts."""
 _QUOTES = {"'": "''", '"': '""', "`": "``"}
 """Opening quote -> what the quoted text is replaced with: an empty literal or identifier of the same kind."""
 _UNICODE_QUOTES = {"\u2018": ("\u2019", "''"), "\u201c": ("\u201d", '""')}
@@ -110,6 +114,12 @@ def _bare(sql: str) -> str:
             i = _block_comment_end(sql, i)
             out.append(" ")
         elif char == "$":
+            previous = sql[i - 1] if i > 0 else ""
+            if previous.isalnum() or previous in _BARE_CONTINUES:
+                # a bare word already started: ClickHouse keeps the `$` in it, it opens no heredoc
+                out.append(char)
+                i += 1
+                continue
             tag = _HEREDOC_TAG.match(sql, i)
             end = sql.find(tag.group(), tag.end()) if tag else -1
             if tag is None or end == -1:
