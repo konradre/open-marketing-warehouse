@@ -326,12 +326,6 @@ class FakeSMTP:
         FakeSMTP.messages.append(message)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: the scheduler_error summary carries the driver's raw, multi-line error; send_email puts the "
-    "summary into the Subject header, which refuses a line break (ValueError), so the e-mail of a warehouse "
-    "outage is never sent",
-)
 def test_a_run_log_outage_with_a_multi_line_driver_error_still_reaches_the_mailbox(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:

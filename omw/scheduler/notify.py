@@ -55,7 +55,8 @@ class Alert:
 
     @property
     def subject(self) -> str:
-        return f"[omw] {self.severity.upper()} {self.job}: {self.summary}"[:200]
+        one_line = " ".join(self.summary.split())  # a header refuses line breaks; driver errors have them
+        return f"[omw] {self.severity.upper()} {self.job}: {one_line}"[:200]
 
     @property
     def text(self) -> str:
