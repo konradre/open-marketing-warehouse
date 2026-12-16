@@ -116,3 +116,52 @@ window instead, next to the daily and weekly ones, which keep correcting restate
   failing, or a post-sync check that newly fails. No hourly expiry warnings.
 - Metric layer: an answer whose window reaches today carries a caveat that the day is not over.
 - Re-run `omw eval report`; the scheduler smoke test runs the new jobs in fixture mode.
+
+## T21 — Integrate the reviewed edge tests and fixes (`t21-integrate`)
+
+One branch with every reviewed round-1 edge test (T18) and every approved fix (T19), gate green with the
+integration tests. Local only: merged with `git merge --no-ff`, one merge per branch, in this order.
+
+**Merged (35):**
+- the 18 `t18-tests-*` branches: backup, checks, cli_sql, demo, eval_generate, eval_scoring, eval_tools,
+  eval_truth, ga4, google_ads, linkedin_ads, meta_ads, metrics, pacing, scheduler, search_console, stripe,
+  twenty;
+- `t18-fix-crm-deleted-move`;
+- 14 `t19-fix-*`: backup, checks, cli_sql, demo, eval_generate, eval_scoring, eval_tools, eval_truth, ga4,
+  google_ads, linkedin_ads, meta_ads, metrics, stripe;
+- `t19r-fix-pacing` and `t19r-fix-scheduler`. Each contains its `t19-fix-*` predecessor
+  (`git merge-base --is-ancestor` true), so the predecessors came in with them and were not merged on their
+  own. Every `t19-fix-*` contains its `t18-tests-*` branch.
+
+**Excluded:** `t19-fix-slices`, `t19r-fix-slices`, `t19r2-fix-slices`, `t19r3-fix-slices`: rejected in review,
+the design awaits an operator ruling. None of their commits is in this branch. `t19-fix-pacing` and
+`t19-fix-scheduler` were not merged directly (superseded by the `t19r` reworks, which contain them).
+
+**Conflicts (2), resolved by reading both sides:**
+- `omw/eval/generate/crm.py` (`t19-fix-eval_generate` onto `t18-fix-crm-deleted-move`): the T19 branch
+  carries the same fix (its own copy of the commit) and refines `_stamps` (a record is touched at its last
+  change, nothing is stamped after the sync). Took the T19 side, which contains the T18 fix.
+- `omw/eval/truth.py` (`t19-fix-eval_truth` onto `t19-fix-eval_tools`): both fixed `label_of` for a missing
+  value the same way and differed only in the docstring. Took the eval_truth side.
+
+**Strict xfails.** The stage-move-after-delete xfail was already removed by `t19-fix-eval_generate`; the test
+runs and passes. Two more passed once other branches' fixes were in, and lost their marker: `Period`
+containing a UTC instant (fixed in `t19-fix-eval_generate`) and `list_campaign_keys --source` quoting (fixed
+in `t19-fix-cli_sql`). 21 strict xfails stay: their fixes are in no merged branch (several are the window
+slice bugs of the rejected slices branches).
+
+**Campaign-key slug (`t19-fix-metrics`).** `Café Promo` now slugs to `café_promo` (was `caf_promo`). A
+re-sync would have rewritten every stored derived key with such a name, and Stripe or Twenty metadata tagged
+`caf_promo` would have stopped joining its spend. `omw/metrics/campaign_keys.py` now keeps a derived key
+while the campaign keeps its name, and gives a new campaign of that name (on any platform) the stored key;
+only a rename derives today's form. Unit tests (`tests/unit/metrics/test_campaign_keys_stored.py`) and an
+integration test (`tests/integration/test_campaign_keys.py`); documented in the README's campaign keys
+section. The query side is unchanged: Stripe and Twenty still read their key as a column.
+
+**Eval.** `omw eval report` (offline) is green with the same scores. `eval/questions.json` and the results
+table regenerate identical; no ground truth changed. `eval/results/scripted.json` changed only in caveat
+text (the restatement caveat names its first day; Search Console pages carry their undercount caveat).
+
+**Tests.** `main` (aefff3e): 905 passed. This branch: 3067 passed, 6 skipped (reference SQL that reads a
+view-only column, by design), 21 xfailed; ruff, ruff format, mypy green; integration tests ran against a
+private ClickHouse stack.
