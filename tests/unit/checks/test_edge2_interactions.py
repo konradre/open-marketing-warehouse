@@ -41,12 +41,6 @@ class BrokenViewWarehouse(FakeWarehouse):
 # --- the source filter ------------------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: run_checks treats an empty `sources` set as 'no filter' (`if sources:`), so a deployment "
-    "whose jobs are all off gets every loaded view checked and, without configured budgets, seven "
-    "'never synced' freshness failures",
-)
 @pytest.mark.parametrize("budgets", [None, {}])
 def test_an_empty_source_set_checks_nothing(budgets: dict[str, float] | None) -> None:
     """``checked_sources`` returns an empty set when every job is ``off``; README: "A source whose jobs are
@@ -67,11 +61,6 @@ def test_checked_sources_yields_an_empty_set_when_every_job_is_off() -> None:
     assert (budgets, sources) == (None, set())
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: run_checks queries every source's views and filters by `sources` only afterwards, so one "
-    "broken view of another source makes the post-sync checks of every synced source raise",
-)
 def test_a_broken_view_of_another_source_does_not_stop_this_sources_checks() -> None:
     """DESIGN.md §7: "the checks of a source after every sync of it". After a GA4 sync only GA4 is checked,
     so a Meta view that errors must not take GA4's verdicts down with it (``run_job`` would then record the
