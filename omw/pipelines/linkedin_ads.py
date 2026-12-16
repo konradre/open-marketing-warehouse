@@ -28,7 +28,7 @@ import dlt
 
 from omw.metrics.campaign_keys import sync_after_load
 from omw.pipelines.marts import SQL_DIR, apply_marts, raw_table_exists
-from omw.pipelines.sync_log import run_then_log
+from omw.pipelines.sync_log import LiveGate, run_then_log
 from omw.sources.linkedin_ads import LINKEDIN_VERSION, RE_PULL_DAYS, SOURCE_NAME, check_version, linkedin_ads
 from omw.sources.linkedin_ads.version import VersionExpiredError
 from omw.sources.windows import Window, trailing_window
@@ -94,6 +94,26 @@ def live_tests(
     return tests
 
 
+def live_gate(window: Window | None = None) -> LiveGate:
+    """The accounts with a campaign that can serve: live (``live_tests``), in a live campaign group and with
+    a live creative of its own, each when the run pulled it. The parts are joined: an ACTIVE campaign in a
+    paused group, beside an ACTIVE group holding only paused campaigns, cannot serve."""
+    resources = ("campaigns", "campaign_groups", "creatives")
+
+    def live(rows: Mapping[str, list[Mapping[str, Any]]]) -> set[Any]:
+        tests = live_tests(set(rows), window)
+        campaigns = [row for row in rows["campaigns"] if tests["campaigns"](row)]
+        if "campaign_groups" in tests:
+            groups = {str(row.get("id")) for row in rows["campaign_groups"] if tests["campaign_groups"](row)}
+            campaigns = [row for row in campaigns if str(row.get("campaign_group_id")) in groups]
+        if "creatives" in tests:
+            serving = {str(row.get("campaign_id")) for row in rows["creatives"] if tests["creatives"](row)}
+            campaigns = [row for row in campaigns if str(row.get("id")) in serving]
+        return {row.get("account_id") for row in campaigns}
+
+    return LiveGate("campaigns", resources, live)
+
+
 def build_pipeline(pipelines_dir: str | None = None, destination: Any = "clickhouse") -> dlt.Pipeline:
     extra: dict[str, Any] = {"pipelines_dir": pipelines_dir} if pipelines_dir else {}
     pipeline: dlt.Pipeline = dlt.pipeline(
@@ -136,7 +156,7 @@ def run_daily(
         source,
         require_rows="ad_analytics" if fail_on_empty else None,
         per="account_id",
-        live=live_tests(set(source.resources.selected), window),
+        live=live_gate(window),
     )
     counts = sync.counts
     if sync.empty:

@@ -22,7 +22,7 @@ data nor counted as loaded.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -43,6 +43,20 @@ class SyncResult:
     """The slices (``per`` values, or the required grain itself) that loaded no row: the run is no sync."""
     logged: bool = False
     """Whether the run wrote its sync log row."""
+
+
+@dataclass(frozen=True)
+class LiveGate:
+    """Which slices are live, decided from the rows of several resources together: a campaign is live only
+    under a live parent and with a live child of its own, which per-resource tests (``live``) cannot see.
+
+    ``needs`` must be selected for the gate to apply (without it every slice is required); each selected
+    resource of ``resources`` hands its rows to ``live`` (resource name -> rows), which returns the ``per``
+    values that are expected to load rows."""
+
+    needs: str
+    resources: Collection[str]
+    live: Callable[[Mapping[str, list[Mapping[str, Any]]]], set[Any]]
 
 
 _CLEARED: dict[str, tuple[str, Counter[str]]] = {}
@@ -86,7 +100,7 @@ def run_then_log(
     require_rows: str | None = None,
     synced: Callable[[], bool] | None = None,
     per: str | None = None,
-    live: Mapping[str, Callable[[Mapping[str, Any]], bool]] | None = None,
+    live: Mapping[str, Callable[[Mapping[str, Any]], bool]] | LiveGate | None = None,
 ) -> SyncResult:
     """Load ``source``; write its sync log rows only when the run was a sync.
 
@@ -95,9 +109,9 @@ def run_then_log(
     the log would record must have a row of its own. ``live`` (resources with a ``per`` column, each with a
     test of its rows, such as the campaigns and "is it running") narrows that to the values with a live row
     in every one of them this run pulled; a resource that is not selected tells nothing, and when the run
-    pulls none of them every value is required. ``synced`` is asked once
-    the data is extracted (the Meta pacer: did it stop). Without either the row is always written, after
-    the data.
+    pulls none of them every value is required. A ``LiveGate`` decides from the rows of its resources
+    together instead. ``synced`` is asked once the data is extracted (the Meta pacer: did it stop). Without
+    either the row is always written, after the data.
     """
     if live is not None and per is None:
         raise ValueError("live needs per: the column that ties a live row to a slice of the log")
@@ -111,8 +125,14 @@ def run_then_log(
     cleared: Counter[str] = Counter()
     found: Counter[Any] = Counter()
     # An unselected resource stays in ``data.resources`` (dlt flips only its flag) and yields nothing.
-    gates = {name: test for name, test in (live or {}).items() if name in data.resources.selected}
+    selected = data.resources.selected
+    joined = live if isinstance(live, LiveGate) and live.needs in selected else None
+    tests = {} if isinstance(live, LiveGate) else (live or {})
+    gates = {name: test for name, test in tests.items() if name in selected}
     live_values: dict[str, set[Any]] = {name: set() for name in gates}
+    gate_rows: dict[str, list[Mapping[str, Any]]] = (
+        {name: [] for name in joined.resources if name in selected} if joined is not None else {}
+    )
     result = SyncResult()
 
     def tally(table: str) -> Callable[[Any], Any]:
@@ -136,7 +156,17 @@ def run_then_log(
 
         return step
 
+    def collect(name: str) -> Callable[[Any], Any]:
+        def step(item: Any) -> Any:
+            if isinstance(item, Mapping):
+                gate_rows[name].append(item)
+            return item
+
+        return step
+
     def is_live(value: Any) -> bool:
+        if joined is not None and value not in joined.live(gate_rows):
+            return False
         return all(value in values for values in live_values.values())
 
     def empty() -> list[str]:
@@ -156,6 +186,8 @@ def run_then_log(
         data.resources[require_rows].add_map(count)
     for name, test in gates.items():
         data.resources[name].add_map(mark_live(name, test))
+    for name in gate_rows:
+        data.resources[name].add_map(collect(name))
     log.resources[SYNC_LOG].add_filter(is_sync)
     pipeline.run([data, log])
 

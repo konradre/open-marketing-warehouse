@@ -162,3 +162,50 @@ def test_halves_that_answer_every_row_of_the_cut_off_window_load() -> None:
     window = Window(WINDOW.start, WINDOW.start + timedelta(days=1))
     pages = list(fetch_analytics(account, ACCOUNT, window, "CREATIVE", cap=4))
     assert sum(len(page) for page in pages) == 6
+
+
+# --- the live gate joins a campaign to its own group and creatives ---
+
+
+def _swap_group_statuses(text: str) -> str:
+    """700001 (holding the two ACTIVE campaigns) PAUSED, 700002 (holding only the PAUSED 800003) ACTIVE."""
+    text = text.replace('"status": "ACTIVE"', '"status": "_"', 1)
+    return text.replace('"status": "PAUSED"', '"status": "ACTIVE"', 1).replace(
+        '"status": "_"', '"status": "PAUSED"'
+    )
+
+
+def _move_the_live_creative(text: str) -> str:
+    """900001 (of 800001) PAUSED; 900002, still ACTIVE, moved to the PAUSED 800003."""
+    text = text.replace('"intendedStatus": "ACTIVE"', '"intendedStatus": "PAUSED"', 1)
+    return text.replace("urn:li:sponsoredCampaign:800002", "urn:li:sponsoredCampaign:800003")
+
+
+@pytest.mark.parametrize(
+    ("fixture", "edit"),
+    [
+        pytest.param("campaign_groups", _swap_group_statuses, id="live-campaigns-in-a-paused-group"),
+        pytest.param("creatives", _move_the_live_creative, id="the-live-creative-in-a-paused-campaign"),
+    ],
+)
+def test_an_account_whose_live_parts_never_meet_is_a_sync(
+    tmp_path: Path, auth: LinkedInAuth, monkeypatch: pytest.MonkeyPatch, fixture: str, edit: Any
+) -> None:
+    """Campaigns, groups and creatives were tested apart: an ACTIVE campaign, an ACTIVE group and an ACTIVE
+    creative anywhere in the account made it live, though no ACTIVE campaign sat in an ACTIVE group with an
+    ACTIVE creative of its own. Nothing could serve, yet the account failed every run."""
+    from tests.unit.linkedin_ads import conftest
+
+    recorded = conftest.body
+    monkeypatch.setattr(
+        conftest, "body", lambda name: edit(recorded(name)) if name == fixture else recorded(name)
+    )
+    counts = _run(tmp_path, auth, LATE_NOVEMBER, [ACCOUNT])
+    assert counts.get("ad_analytics", 0) == 0 and counts["sync_windows"] == 1
+
+
+def test_an_account_whose_live_campaign_has_a_live_group_and_creative_still_fails_when_empty(
+    tmp_path: Path, auth: LinkedInAuth
+) -> None:
+    with pytest.raises(EmptyWindowError, match=ACCOUNT):
+        _run(tmp_path, auth, date(2026, 11, 20), [ACCOUNT])  # nothing recorded in 2026-11-13..19
