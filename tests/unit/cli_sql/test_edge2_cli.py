@@ -404,6 +404,22 @@ def test_check_without_configured_budgets_also_leaves_out_a_source_switched_off(
     assert _checked(caplog) <= {"meta_ads", "ga4"}
 
 
+def test_check_source_switched_off_says_which_rules_it_skips(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A source asked for by name is still checked (round 1 pins it), only its freshness budget and expiry
+    are skipped: the warning must not say the source is left out of the checks."""
+    _check_env(monkeypatch, {"meta_ads", "ga4"}, None)
+    asked: list[Any] = []
+    real = cli.run_checks
+    monkeypatch.setattr(cli, "run_checks", lambda *a, **k: asked.append(k) or real(*a, **k))
+    with caplog.at_level(logging.INFO, logger="omw"):
+        cli.main(["check", "--source", "linkedin_ads", "--source", "ga4"])
+    [warning] = [r.getMessage() for r in caplog.records if r.getMessage().startswith("linkedin_ads")]
+    assert "left out of the checks" not in warning and "other rules run" in warning
+    assert asked[0]["sources"] == {"linkedin_ads", "ga4"} and "linkedin_ads" not in asked[0]["budgets"]
+
+
 def test_check_writes_exactly_the_results_it_logs(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

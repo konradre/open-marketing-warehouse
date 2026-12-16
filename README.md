@@ -374,7 +374,8 @@ make backup && make backup-verify   # BACKUP ... TO Disk, then the restore drill
   `.dlt/secrets.toml`) warns 14 days ahead and fails after the day; LinkedIn's pinned API version warns
   three months before it leaves support.
 
-A source whose jobs are all `"off"` in `[schedule]` is left out of the checks.
+A source whose jobs are all `"off"` in `[schedule]` is left out of the freshness and expiry checks; its
+over-count and row-count rules still run, as they do for a source named with `omw check --source`.
 
 Results go to `ops.check_results`; `ops.freshness` is the view the agent can read (one row per source
 with the latest verdict).

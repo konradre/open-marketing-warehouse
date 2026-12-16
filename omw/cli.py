@@ -49,7 +49,11 @@ def check(args: argparse.Namespace) -> int:
     if budgets is None:  # no [checks.freshness_hours]: the default budgets of the sources still switched on
         budgets = {source: hours for source, hours in DEFAULT_BUDGET_HOURS.items() if source in enabled}
     for left_out in sorted((wanted or set()) - enabled):
-        log.warning("%s is left out of the checks: its jobs are all off in [schedule]", left_out)
+        log.warning(
+            "%s: its jobs are all off in [schedule], so its freshness budget and expiry are not checked; "
+            "its other rules run as asked",
+            left_out,
+        )
     run = run_checks(
         client,
         budgets=budgets,
