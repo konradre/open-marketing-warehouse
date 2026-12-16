@@ -5,6 +5,7 @@ defaults."""
 from __future__ import annotations
 
 import os
+import re
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -31,10 +32,17 @@ def dotenv(path: Path = DOTENV) -> dict[str, str]:
 
 
 def _unquote(value: str) -> str:
-    """The value without one matching pair of outer quotes; a quote inside it is part of the value."""
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-        return value[1:-1]
-    return value
+    """The value as docker compose reads it: without one matching pair of outer quotes (a quote inside it is
+    part of the value), and for a quoted value without a comment after the closing quote; an unquoted
+    value ends at a ``#`` that follows whitespace."""
+    if value[:1] in ("'", '"'):
+        end = value.find(value[0], 1)
+        if end != -1 and (not value[end + 1 :].strip() or value[end + 1 :].lstrip().startswith("#")):
+            return value[1:end]
+        if len(value) >= 2 and value[0] == value[-1]:
+            return value[1:-1]
+        return value
+    return re.split(r"\s#", value, maxsplit=1)[0].rstrip()
 
 
 def setting(name: str, default: str) -> str:
