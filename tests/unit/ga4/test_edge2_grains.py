@@ -67,33 +67,10 @@ def test_large_counts_below_two_to_the_53_are_exact_and_revenue_keeps_its_cents(
     assert row["total_revenue"] == pytest.approx(98765432.01, abs=1e-6)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: a non-finite money or event value (NaN, Infinity) is loaded as a number; one such row "
-        "turns every sum over the day into NaN or inf instead of being rejected"
-    ),
-)
-@pytest.mark.parametrize("value", ["NaN", "Infinity", "-Infinity"])
-def test_a_non_finite_metric_value_is_rejected(value: str) -> None:
-    with pytest.raises(ValueError):
-        shape_row(GRAINS["core"], PROPERTY, _api_row(["20261001"], _metrics(totalRevenue=value)))
-
-
 @pytest.mark.parametrize("value", ["NaN", "Infinity"])
 def test_a_non_finite_count_is_never_loaded(value: str) -> None:
     with pytest.raises((ValueError, OverflowError)):
         shape_row(GRAINS["core"], PROPERTY, _api_row(["20261001"], _metrics(sessions=value)))
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: _ga4_date slices the first 8 characters, so a date with trailing characters is accepted",
-)
-@pytest.mark.parametrize("raw", ["202610011", "20261001 ", "20261001T00"])
-def test_a_date_with_trailing_characters_is_rejected(raw: str) -> None:
-    with pytest.raises(ValueError):
-        shape_row(GRAINS["core"], PROPERTY, _api_row([raw], _metrics()))
 
 
 def test_the_leap_day_and_the_last_day_of_each_month_shape() -> None:

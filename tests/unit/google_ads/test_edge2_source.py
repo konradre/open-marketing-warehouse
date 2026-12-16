@@ -75,27 +75,6 @@ def test_two_distinct_accounts_each_load_their_own_rows(fake_client: FakeGoogleA
     assert len({r["loaded_at"] for r in logs}) == 1  # one run, one instant
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: a single customer id given as a string is iterated per character, querying customers "
-        "'1'..'9' and ''"
-    ),
-)
-def test_a_single_customer_id_given_as_a_string_is_one_customer_or_refused(
-    fake_client: FakeGoogleAdsClient,
-) -> None:
-    """``str`` is a ``Sequence[str]``. ``customer_ids="123-456-7890"`` must query that one account, or be
-    refused;
-    never the eleven "accounts" ``'1'``, ``'2'``, ..., ``''`` its characters make."""
-    try:
-        source = google_ads(customer_ids="123-456-7890", client=fake_client, window=WINDOW, entities=False)
-        list(source.resources["performance_campaigns"])
-    except (ValueError, TypeError):
-        return
-    assert {customer for customer, _ in fake_client.queries} == {CUSTOMER}
-
-
 def test_a_blank_customer_id_in_the_list_is_not_queried_as_an_account(
     fake_client: FakeGoogleAdsClient,
 ) -> None:

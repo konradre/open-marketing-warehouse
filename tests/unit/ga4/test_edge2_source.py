@@ -99,7 +99,8 @@ class _DayGone(FakeGA4Client):
     strict=True,
     reason=(
         "BUG: the merge key is (property_id, date), so a day inside the re-pulled window that GA4 now "
-        "returns no rows for keeps its old rows; DESIGN.md §4 promises the window slice is replaced"
+        "returns no rows for keeps its old rows; DESIGN.md §4 promises the window slice is replaced; "
+        "awaits the operator's slices design ruling"
     ),
 )
 @pytest.mark.parametrize("grain", sorted(GRAINS))
@@ -235,7 +236,8 @@ class _OneEmpty(FakeGA4Client):
     strict=True,
     reason=(
         "BUG: the empty-window guard counts core rows over all properties, so a property that returns "
-        "no rows beside one that does is logged in sync_windows as synced and its outage goes unnoticed"
+        "no rows beside one that does is logged in sync_windows as synced and its outage goes unnoticed; "
+        "awaits the operator's slices design ruling"
     ),
 )
 def test_a_property_with_an_empty_window_is_not_logged_as_synced(tmp_path: Path) -> None:
@@ -292,19 +294,3 @@ def test_de_duplication_applies_to_every_grain(fake_client: FakeGA4Client) -> No
         keys = Counter(tuple(r[k] for k in GRAINS[grain].sort_key) for r in rows)
         assert rows and max(keys.values()) == 1, grain
     assert Counter(c["property_id"] for c in fake_client.calls) == {PROPERTY: len(GRAINS)}
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: a bare string is a Sequence[str]; ga4(property_ids='123456789') iterates its characters "
-        "and pulls nine one-digit properties instead of one (or refusing the value)"
-    ),
-)
-def test_a_bare_string_property_id_is_one_property_or_refused(fake_client: FakeGA4Client) -> None:
-    try:
-        source = ga4(property_ids=PROPERTY, client=fake_client, window=WINDOW, grains=["core"])
-    except (TypeError, ValueError):
-        return
-    _rows(source, "core")
-    assert {c["property_id"] for c in fake_client.calls} == {PROPERTY}

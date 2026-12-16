@@ -58,7 +58,8 @@ def _frozen_clock(monkeypatch: pytest.MonkeyPatch, now: datetime) -> None:
     reason=(
         "BUG: RE_PULL_DAYS=30 ending yesterday drops the click day of a conversion made on the 30th day "
         "after "
-        "the click; the first run that sees that day whole starts one day later"
+        "the click; the first run that sees that day whole starts one day later; awaits the operator's "
+        "slices design ruling"
     ),
 )
 @pytest.mark.parametrize("click_day", [date(2026, 10, 1), date(2028, 2, 29), date(2026, 12, 31)])
@@ -124,7 +125,7 @@ def test_the_sync_log_records_the_window_that_was_queried() -> None:
         "BUG: the daily default window ends on the host's yesterday (date.today()), not the last complete "
         "day "
         "in the configured account timezone; at the 04:00 UTC default a US account's live day is loaded as "
-        "complete"
+        "complete; awaits the operator's slices design ruling"
     ),
 )
 def test_the_default_daily_window_ends_on_the_last_complete_day_of_the_account(
