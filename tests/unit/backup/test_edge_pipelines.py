@@ -138,11 +138,6 @@ def test_a_rerun_logs_one_more_row_and_loads_the_same_data_again(tmp_path: Path)
 # --- an empty report window is a failed sync ----------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: linkedin_ads.run_daily uses plain pipeline.run, so a window with no analytics rows still "
-    "writes its sync_windows row and raises nothing",
-)
 @responses.activate
 def test_a_linkedin_window_with_no_analytics_rows_fails_and_logs_no_sync(tmp_path: Path) -> None:
     """DESIGN.md §7 and the dlt-custom-source skill: a run that loads zero rows for a window that should

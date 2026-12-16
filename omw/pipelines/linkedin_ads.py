@@ -3,6 +3,12 @@
     uv run python -m omw.pipelines.linkedin_ads daily [--days N]
 
 Checks the pinned ``LinkedIn-Version`` first: warns within three months of its sunset, refuses after it.
+A window in which a live account loaded no campaign analytics fails the run and logs no sync. An account is
+live when one of the campaigns the same run pulled has status ``ACTIVE`` (LinkedIn sets ``COMPLETED`` once a
+campaign's schedule ends) and, when the run pulled the campaign groups too, one of its groups has status
+``ACTIVE`` (a campaign keeps reading ``ACTIVE`` inside a paused group). Any other account (every campaign or
+group paused, completed or otherwise stopped) may come back empty and is still a sync; a run that does not
+pull the campaigns requires analytics from every account.
 """
 
 from __future__ import annotations
@@ -10,7 +16,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -19,14 +25,38 @@ import dlt
 
 from omw.metrics.campaign_keys import sync_after_load
 from omw.pipelines.marts import SQL_DIR, apply_marts, raw_table_exists
+from omw.pipelines.sync_log import run_then_log
 from omw.sources.linkedin_ads import LINKEDIN_VERSION, RE_PULL_DAYS, SOURCE_NAME, check_version, linkedin_ads
 from omw.sources.linkedin_ads.version import VersionExpiredError
 
 log = logging.getLogger(__name__)
 
 PIPELINE_NAME = "linkedin_ads"
+LIVE_CAMPAIGN_STATUSES = ("ACTIVE",)
+"""Campaign and campaign group ``status`` values of an account that is expected to have analytics in its
+window."""
 MARTS_SQL = SQL_DIR / "80_linkedin_ads_marts.sql"
 LEADS_SQL = SQL_DIR / "80_linkedin_ads_marts_leads.sql"
+
+
+class EmptyWindowError(RuntimeError):
+    """An account with a live campaign loaded no campaign analytics in its window: a wrong account, a lost
+    permission or an empty answer. A failed sync: it writes no row to the sync log the freshness check reads,
+    and the account's earlier rows stay as they were."""
+
+
+def is_live_campaign(campaign: Mapping[str, Any]) -> bool:
+    """A campaign or a campaign group that may deliver."""
+    return str(campaign.get("status") or "") in LIVE_CAMPAIGN_STATUSES
+
+
+def live_tests(pulled: Collection[str]) -> dict[str, Callable[[Mapping[str, Any]], bool]]:
+    """The ``live`` resources of ``run_then_log``: the campaigns, and the campaign groups when the run pulls
+    both. Without the campaigns nothing is gated, and every account must load analytics."""
+    tests: dict[str, Callable[[Mapping[str, Any]], bool]] = {"campaigns": is_live_campaign}
+    if "campaigns" in pulled and "campaign_groups" in pulled:
+        tests["campaign_groups"] = is_live_campaign
+    return tests
 
 
 def build_pipeline(pipelines_dir: str | None = None, destination: Any = "clickhouse") -> dlt.Pipeline:
@@ -52,8 +82,10 @@ def run_daily(
     marts_sql: Path | None = MARTS_SQL,
     campaign_keys: bool = True,
     leads: bool = False,
+    fail_on_empty: bool = True,
     **source_kwargs: Any,
 ) -> dict[str, int]:
+    """Re-fetch the rolling window and replace it. Returns rows loaded per table."""
     status = check_version(version, today)
     if status.expired:
         raise VersionExpiredError(status)
@@ -62,8 +94,21 @@ def run_daily(
     if pipeline.has_pending_data:
         log.warning("loading a pending package from an earlier run first")
         pipeline.load()
-    pipeline.run(linkedin_ads(today=today, days=days, version=version, leads=leads, **source_kwargs))
-    counts = row_counts(pipeline)
+    source = linkedin_ads(today=today, days=days, version=version, leads=leads, **source_kwargs)
+    sync = run_then_log(
+        pipeline,
+        source,
+        require_rows="ad_analytics" if fail_on_empty else None,
+        per="account_id",
+        live=live_tests(set(source.resources.selected)),
+    )
+    counts = sync.counts
+    if sync.empty:
+        raise EmptyWindowError(
+            f"no analytics rows in the window for account(s) {', '.join(sync.empty)}, which run a live "
+            "campaign; "
+            "check the account ids and the token's ad account access"
+        )
     if marts_sql is not None:
         apply_marts(pipeline, marts_sql)
         if leads and (

@@ -11,13 +11,21 @@ So the paging here is on the request side. A response that reaches the cap is ne
 2. a single day is asked per batch of campaigns (the campaigns with activity that day, from the campaign
    pivot of the same day), and a batch that still reaches the cap is halved down to one campaign;
 3. one campaign on one day at the cap cannot be split further and fails the run, rather than loading a
-   slice that is silently short; so does a capped day whose campaign pivot names no campaign to split by.
+   slice that is silently short; so does a day at the cap whose campaign pivot finds no campaign to split by,
+   or whose campaign batches together answer fewer rows than the cut-off request held (LinkedIn settles the
+   pivots apart). The batches of a day are all read before any of their rows is handed on, so such a day
+   loads nothing.
+
+Every list of elements comes with the window its request asked for (``Answer``). The slice it feeds
+(``omw.sources.slices``) claims only the days of a request that asked for the whole account: a campaign batch
+asks for part of a day and claims none, so a day that no whole-account request answered is never cleared.
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
@@ -34,6 +42,7 @@ from omw.sources.linkedin_ads.shapes import (
     shape_analytics,
     urn_id,
 )
+from omw.sources.slices import Fetched, replace_slices, sliced_columns
 from omw.sources.windows import Window
 
 log = logging.getLogger(__name__)
@@ -52,6 +61,17 @@ Fetch = Callable[[str], Elements]
 
 class AnalyticsCapError(RuntimeError):
     """A request that cannot be made any smaller still reached the response cap."""
+
+
+@dataclass(frozen=True)
+class Answer:
+    """The elements of one request that came back under the cap, and the days that request asked for."""
+
+    window: Window
+    elements: Elements
+    complete: bool = True
+    """Whether the request asked for every row of the account in ``window``. A campaign batch asks for some
+    campaigns of one day: an empty batch says nothing about the rest of the day, so it never clears it."""
 
 
 def restli_date_range(window: Window) -> str:
@@ -81,24 +101,25 @@ def _halves(window: Window) -> tuple[Window, Window]:
     return Window(window.start, middle), Window(middle + timedelta(days=1), window.end)
 
 
-def fetch_analytics(
+def fetch_answers(
     fetch: Fetch,
     account_id: str,
     window: Window,
     pivot: str = "CAMPAIGN",
     cap: int = RESPONSE_CAP,
     campaign_ids: Sequence[str] | None = None,
-) -> Iterator[Elements]:
-    """Every element of ``window`` at ``pivot``, one list per request that came back under ``cap``."""
+) -> Iterator[Answer]:
+    """Every element of ``window`` at ``pivot``: one ``Answer`` per request that came back under ``cap``,
+    with the window that request asked for."""
     elements = fetch(analytics_path(account_id, window, pivot, campaign_ids or ()))
     if len(elements) < cap:
-        yield elements
+        yield Answer(window, elements, complete=campaign_ids is None)
         return
     scope = f"account {account_id}, {window}, pivot {pivot}"
     if window.days > 1:
         log.warning("adAnalytics reached the %d element cap (%s): splitting the window", cap, scope)
         for half in _halves(window):
-            yield from fetch_analytics(fetch, account_id, half, pivot, cap, campaign_ids)
+            yield from fetch_answers(fetch, account_id, half, pivot, cap, campaign_ids)
         return
     if campaign_ids is None:
         if pivot == "CAMPAIGN":
@@ -112,23 +133,51 @@ def fetch_analytics(
             active.update(urn_id((item.get("pivotValues") or [""])[0]) for item in page)
         campaigns = sorted(active - {""})
         if not campaigns:
+            # The pivots are settled apart: loading nothing for the day would leave its slice silently short.
             raise AnalyticsCapError(
                 f"adAnalytics returned {len(elements)} rows for one day ({scope}), at the response cap "
                 f"{cap}, but the campaign pivot of that day named no campaign to split by"
             )
-        for start in range(0, len(campaigns), CAMPAIGN_BATCH):
-            batch = campaigns[start : start + CAMPAIGN_BATCH]
-            yield from fetch_analytics(fetch, account_id, window, pivot, cap, batch)
+        # Held back until every batch is in: a row of the day replaces its whole (account, day) slice.
+        answers = [
+            answer
+            for start in range(0, len(campaigns), CAMPAIGN_BATCH)
+            for answer in fetch_answers(
+                fetch, account_id, window, pivot, cap, campaigns[start : start + CAMPAIGN_BATCH]
+            )
+        ]
+        found = sum(len(answer.elements) for answer in answers)
+        if found < len(elements):
+            # The cut-off response proves the day holds at least that many rows: batches that answer fewer
+            # (one empty, one short, a campaign the campaign pivot left out) leave its slice silently short.
+            raise AnalyticsCapError(
+                f"adAnalytics returned {len(elements)} rows for one day ({scope}), the response cap, and the "
+                f"requests for its {len(campaigns)} campaign(s) from the campaign pivot returned only {found}"
+            )
+        yield from answers
         return
     if len(campaign_ids) > 1:
         middle = len(campaign_ids) // 2
         for part in (campaign_ids[:middle], campaign_ids[middle:]):
-            yield from fetch_analytics(fetch, account_id, window, pivot, cap, part)
+            yield from fetch_answers(fetch, account_id, window, pivot, cap, part)
         return
     raise AnalyticsCapError(
         f"adAnalytics returned {len(elements)} rows for campaign {campaign_ids[0]} on one day ({scope}); "
         f"the response cap is {cap} and the request cannot be made smaller"
     )
+
+
+def fetch_analytics(
+    fetch: Fetch,
+    account_id: str,
+    window: Window,
+    pivot: str = "CAMPAIGN",
+    cap: int = RESPONSE_CAP,
+    campaign_ids: Sequence[str] | None = None,
+) -> Iterator[Elements]:
+    """Every element of ``window`` at ``pivot``, one list per request that came back under ``cap``."""
+    for answer in fetch_answers(fetch, account_id, window, pivot, cap, campaign_ids):
+        yield answer.elements
 
 
 def analytics_resource(
@@ -147,19 +196,25 @@ def analytics_resource(
         # page token if LinkedIn ever sent one.
         return [item for page in client.paginate(path, data_selector="elements") for item in page]
 
-    def rows() -> Iterator[list[dict[str, Any]]]:
+    columns = sliced_columns(analytics_columns(pivot))
+
+    def fetches() -> Iterator[Fetched]:
         for account_id in account_ids:
             response = client.get(f"adAccounts/{account_id}")
             response.raise_for_status()  # RESTClient.get does not raise; paginate does
             currency = str(response.json().get("currency") or "")
-            for elements in fetch_analytics(fetch, account_id, window, pivot, cap):
-                yield [shape_analytics(account_id, currency, item, pivot) for item in elements]
+            # Each request claims only the days it asked for the whole account: a day no such request
+            # answered, or one answered only by campaign batches, is never cleared.
+            for answer in fetch_answers(fetch, account_id, window, pivot, cap):
+                rows = [shape_analytics(account_id, currency, item, pivot) for item in answer.elements]
+                yield Fetched({"account_id": account_id}, answer.window if answer.complete else (), rows)
 
     resource = dlt.resource(
-        rows,
+        # A day of the window with no row left is cleared from its (account, day) slice (omw.sources.slices).
+        lambda: replace_slices(fetches(), ANALYTICS_MERGE_KEY, columns),
         name="ad_analytics" if pivot == "CAMPAIGN" else f"ad_analytics_{PIVOT_REPORT[pivot]}",
         write_disposition=MERGE_DISPOSITION,
         merge_key=list(ANALYTICS_MERGE_KEY),
-        columns=analytics_columns(pivot),
+        columns=columns,
     )
     return clickhouse_adapter(resource, sort=[*ANALYTICS_MERGE_KEY, pivot_id])

@@ -34,9 +34,9 @@ MARTS_SQL = SQL_DIR / "10_search_console_marts.sql"
 
 
 class EmptyWindowError(RuntimeError):
-    """The daily window loaded no ``core`` rows: a dead token, a wrong property or an empty API answer.
-    Treated as a failed sync, never as a quiet success: it writes no row to the sync log, so the freshness
-    check keeps counting from the last run that did load."""
+    """A property's daily window loaded no ``core`` rows: a dead token, a wrong property or an empty API
+    answer. Treated as a failed sync, never as a quiet success, even when the other properties loaded: it
+    writes no row to the sync log, so the freshness check keeps counting from the last run that did load."""
 
 
 def build_pipeline(pipelines_dir: str | None = None, destination: Any = "clickhouse") -> dlt.Pipeline:
@@ -66,14 +66,18 @@ def run_daily(
     if pipeline.has_pending_data:
         log.warning("loading a pending package from an earlier run first")
         pipeline.load()
-    run_then_log(
+    sync = run_then_log(
         pipeline,
         search_console(mode="daily", today=today, **source_kwargs),
         require_rows="core" if fail_on_empty else None,
+        per="site_url",
     )
-    counts = row_counts(pipeline)
-    if fail_on_empty and counts.get("core", 0) == 0:
-        raise EmptyWindowError("daily window returned no core rows; check the token and the property access")
+    counts = sync.counts
+    if sync.empty:
+        raise EmptyWindowError(
+            f"daily window returned no core rows for {', '.join(sync.empty)}; "
+            "check the token and the property access"
+        )
     if marts_sql is not None:
         apply_marts(pipeline, marts_sql)
     return counts

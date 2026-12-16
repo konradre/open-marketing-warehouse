@@ -14,6 +14,7 @@ from dlt.extract import DltResource
 from omw.sources.columns import column
 from omw.sources.ga4.client import GA4Client, service_account_token_provider
 from omw.sources.ga4.grains import GRAINS, MERGE_KEY, METRICS, Grain, column_hints, shape_row
+from omw.sources.slices import Fetched, replace_slices, sliced_columns
 from omw.sources.windows import Window, trailing_window
 
 SOURCE_NAME = "ga4"
@@ -26,19 +27,21 @@ MERGE_DISPOSITION: TMergeDispositionDict = {"disposition": "merge", "strategy": 
 def _grain_resource(
     grain: Grain, client: GA4Client, property_ids: Sequence[str], window: Window
 ) -> DltResource:
-    def rows() -> Iterator[dict[str, Any]]:
+    columns = sliced_columns(column_hints(grain))
+
+    def fetches() -> Iterator[Fetched]:
         for property_id in property_ids:
-            for api_row in client.run_report(
-                property_id, window.start, window.end, grain.api_dimensions, METRICS
-            ):
-                yield shape_row(grain, property_id, api_row)
+            api_rows = client.run_report(property_id, window.start, window.end, grain.api_dimensions, METRICS)
+            rows = (shape_row(grain, property_id, api_row) for api_row in api_rows)
+            yield Fetched({"property_id": property_id}, window, rows)
 
     resource = dlt.resource(
-        rows,
+        # A day the re-pull no longer returns is cleared from its slice (omw.sources.slices).
+        lambda: replace_slices(fetches(), MERGE_KEY, columns),
         name=grain.name,
         write_disposition=MERGE_DISPOSITION,
         merge_key=list(MERGE_KEY),
-        columns=column_hints(grain),
+        columns=columns,
     )
     return clickhouse_adapter(resource, sort=list(grain.sort_key))
 

@@ -110,10 +110,6 @@ def test_an_outage_on_the_second_customer_fails_the_run_and_loads_nothing(tmp_pa
     assert not pipeline.has_pending_data
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: one configured customer with zero campaign rows is a silent success when another has rows",
-)
 def test_a_customer_with_no_rows_beside_one_with_rows_is_a_failed_sync(tmp_path: Path) -> None:
     """A window that should have data and loads none is a failure recorded in ops (dlt-custom-source skill).
     The daily run already fails when its only customer answers empty (``EmptyWindowError``: a wrong

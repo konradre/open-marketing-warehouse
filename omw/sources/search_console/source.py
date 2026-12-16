@@ -14,6 +14,7 @@ from dlt.extract import DltResource
 from omw.sources.search_console.client import SearchConsoleClient, service_account_token_provider
 from omw.sources.search_console.grains import GRAINS, MERGE_KEY, Grain, column, column_hints, shape_row
 from omw.sources.search_console.windows import Window, daily_window
+from omw.sources.slices import Fetched, replace_slices, sliced_columns
 
 SOURCE_NAME = "search_console"
 SyncMode = Literal["daily", "backfill"]
@@ -39,21 +40,24 @@ def _grain_resource(
     data_state: str,
     window: Window,
 ) -> DltResource:
-    def rows() -> Iterator[dict[str, Any]]:
+    columns = sliced_columns(column_hints(grain))
+
+    def fetches() -> Iterator[Fetched]:
         for site_url in site_urls:
             for search_type in search_types:
                 api_rows = client.query(
                     site_url, window.start, window.end, grain.api_dimensions, search_type, data_state
                 )
-                for api_row in api_rows:
-                    yield shape_row(grain, site_url, search_type, api_row)
+                rows = (shape_row(grain, site_url, search_type, api_row) for api_row in api_rows)
+                yield Fetched({"site_url": site_url, "search_type": search_type}, window, rows)
 
     resource = dlt.resource(
-        rows,
+        # A day the re-pull no longer returns is cleared from its slice (omw.sources.slices).
+        lambda: replace_slices(fetches(), MERGE_KEY, columns),
         name=grain.name,
         write_disposition=MERGE_DISPOSITION,
         merge_key=list(MERGE_KEY),
-        columns=column_hints(grain),
+        columns=columns,
     )
     return clickhouse_adapter(resource, sort=list(grain.sort_key))
 

@@ -30,8 +30,9 @@ MARTS_SQL = SQL_DIR / "30_google_ads_marts.sql"
 
 
 class EmptyWindowError(RuntimeError):
-    """The window loaded no campaign performance rows: a wrong customer, a dead token or an empty answer.
-    A failed sync: it writes no row to the sync log the freshness check reads."""
+    """A customer's window loaded no campaign performance rows: a wrong customer, a dead token or an empty
+    answer. A failed sync, even when the other customers loaded: it writes no row to the sync log the
+    freshness check reads."""
 
 
 def build_pipeline(pipelines_dir: str | None = None, destination: Any = "clickhouse") -> dlt.Pipeline:
@@ -60,14 +61,18 @@ def run_daily(
     if pipeline.has_pending_data:
         log.warning("loading a pending package from an earlier run first")
         pipeline.load()
-    run_then_log(
+    sync = run_then_log(
         pipeline,
         google_ads(today=today, **source_kwargs),
         require_rows="performance_campaigns" if fail_on_empty else None,
+        per="customer_id",
     )
-    counts = row_counts(pipeline)
-    if fail_on_empty and counts.get("performance_campaigns", 0) == 0:
-        raise EmptyWindowError("the window returned no campaign rows; check the customer ids and the token")
+    counts = sync.counts
+    if sync.empty:
+        raise EmptyWindowError(
+            f"the window returned no campaign rows for {', '.join(sync.empty)}; "
+            "check the customer ids and the token"
+        )
     if marts_sql is not None:
         apply_marts(pipeline, marts_sql)
     if campaign_keys:

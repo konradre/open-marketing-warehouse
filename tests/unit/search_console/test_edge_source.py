@@ -20,6 +20,7 @@ from omw.pipelines.search_console import (
 )
 from omw.sources.search_console import GRAINS, Window, backfill_progress, search_console
 from omw.sources.search_console.windows import backfill_chunks
+from omw.sources.slices import CLEARED, is_cleared
 from tests.unit.search_console.conftest import SITE, FakeSearchConsoleClient, fixture_rows
 
 TODAY = date(2026, 10, 14)
@@ -39,6 +40,7 @@ def _pipeline(tmp_path: Path) -> dlt.Pipeline:
 def _merge_key(grain: str, client: FakeSearchConsoleClient) -> list[str]:
     source = search_console(site_urls=[SITE], client=client, window=FIXTURE_DAYS, grains=[grain])
     schema: dict[str, Any] = dict(source.resources[grain].compute_table_schema())
+    assert schema["columns"][CLEARED].get("hard_delete") is True
     return [name for name, hint in schema["columns"].items() if hint.get("merge_key")]
 
 
@@ -46,9 +48,11 @@ def _delete_insert(
     table: list[dict[str, Any]], new: list[dict[str, Any]], key: list[str]
 ) -> list[dict[str, Any]]:
     """dlt's ``merge`` / ``delete-insert`` with a ``merge_key`` and no ``primary_key``: delete every
-    destination row whose merge key appears in the new load, then insert every new row."""
+    destination row whose merge key appears in the new load, then insert every new row the ``hard_delete``
+    column does not flag (``tests/unit/test_slices.py`` checks it against the SQL dlt runs on ClickHouse)."""
     incoming = {tuple(row[k] for k in key) for row in new}
-    return [row for row in table if tuple(row[k] for k in key) not in incoming] + new
+    kept = [row for row in table if tuple(row[k] for k in key) not in incoming]
+    return kept + [row for row in new if not is_cleared(row)]
 
 
 def _rows(
@@ -139,11 +143,6 @@ def test_restatement_that_drops_a_breakdown_row_removes_it(fake_client: FakeSear
     assert len([r for r in table if r["date"] == date(2026, 10, 1)]) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: merge_key is (site_url, search_type, date), so a day the re-pull no longer returns keeps "
-    "its stale rows; the (source, report, window) slice is not replaced",
-)
 def test_day_missing_from_the_repull_is_cleared_from_the_window_slice() -> None:
     client = _DroppingClient()
     key = _merge_key("countries", client)
@@ -250,11 +249,6 @@ def test_daily_rerun_is_idempotent_and_logs_one_sync_per_run(
     assert second["sync_windows"] == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: run_daily checks the core row total across all properties, so a property whose window came "
-    "back empty (wrong property, lost access) passes as a successful sync",
-)
 def test_daily_fails_when_one_property_returns_no_core_rows(tmp_path: Path) -> None:
     client = _DroppingClient()
     client.empty_sites = {OTHER}
