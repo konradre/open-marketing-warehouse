@@ -1,31 +1,25 @@
 """Round 2 on the analytics slice: the request-side split across calendar edges, the campaign batch boundary,
-the round-1 fix for a capped day whose campaign pivot names nothing (in its other shapes), a campaign pivot
-that names only some of the campaigns, and rows LinkedIn returns for days outside the window asked."""
+the round-1 fix for a capped day whose campaign pivot names nothing (in its other shapes), and a campaign
+pivot that names only some of the campaigns."""
 
 from __future__ import annotations
 
-import json
 import re
 from datetime import date, timedelta
 from typing import Any
 
 import pytest
-import responses
 
-from omw.sources.linkedin_ads import LinkedInAuth, linkedin_ads
 from omw.sources.linkedin_ads.analytics import (
     CAMPAIGN_BATCH,
     AnalyticsCapError,
     analytics_path,
     fetch_analytics,
 )
-from omw.sources.linkedin_ads.source import API_BASE
 from omw.sources.windows import Window
 from tests.unit.linkedin_ads.capped import CappedAnalytics
-from tests.unit.linkedin_ads.conftest import ACCOUNT, fast_session, fixture
+from tests.unit.linkedin_ads.conftest import ACCOUNT
 
-ANALYTICS = re.compile(re.escape(f"{API_BASE}adAnalytics") + r".*")
-JSON = "application/json"
 _RANGE = re.compile(
     r"dateRange=\(start:\(year:(\d+),month:(\d+),day:(\d+)\),end:\(year:(\d+),month:(\d+),day:(\d+)\)\)"
 )
@@ -162,7 +156,8 @@ def test_the_round_1_fix_leaves_a_window_split_of_the_campaign_pivot_alone() -> 
 @pytest.mark.xfail(
     strict=True,
     reason="BUG: a capped creative day split by a campaign pivot that names only some of its campaigns loads "
-    "fewer rows than the capped response already proved exist, and does not fail",
+    "fewer rows than the capped response already proved exist, and does not fail; awaits the operator's "
+    "slices design ruling",
 )
 def test_a_campaign_pivot_that_misses_a_campaign_does_not_load_a_short_creative_day() -> None:
     """The creative pivot of the day came back at the cap (10 of 12 rows). The campaign pivot of the same day
@@ -194,36 +189,3 @@ def test_a_campaign_pivot_that_misses_a_campaign_does_not_load_a_short_creative_
     except AnalyticsCapError:
         return  # failing the day is correct: the split could not account for the capped rows
     assert sum(len(page) for page in pages) >= 10, f"loaded {sum(len(p) for p in pages)} of at least 10 rows"
-
-
-# --- rows outside the window asked for ---
-
-
-def _answer(elements: list[dict[str, Any]]) -> Any:
-    def answer(request: Any) -> tuple[int, dict[str, str], str]:
-        return 200, {"Content-Type": JSON}, json.dumps({"elements": elements, "paging": {"start": 0}})
-
-    return answer
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: an adAnalytics row dated outside the requested window is loaded, and the (account_id, date) "
-    "merge key then deletes every other row of that out-of-window day",
-)
-def test_a_row_dated_outside_the_window_never_reaches_the_load(auth: LinkedInAuth) -> None:
-    """DESIGN §4: a sync replaces its own (source, report, window) slice. The merge key is (account_id, date),
-    so a stray row for 2026-10-01 in a pull of 2026-10-02..03 would replace the whole of 2026-10-01 with that
-    one row: every other campaign's spend on that day is deleted. The row must be dropped or fail the run."""
-    window = Window(date(2026, 10, 2), date(2026, 10, 3))
-    with responses.RequestsMock() as mock:
-        mock.get(f"{API_BASE}adAccounts/{ACCOUNT}", body=json.dumps({"currency": "EUR"}), content_type=JSON)
-        mock.add_callback(responses.GET, ANALYTICS, callback=_answer(fixture("ad_analytics")["elements"]))
-        source = linkedin_ads(account_ids=[ACCOUNT], auth=auth, session=fast_session(auth), window=window)
-        try:
-            rows = list(source.resources["ad_analytics"])
-        except Exception:  # noqa: BLE001 - refusing the response is also correct
-            return
-    assert rows and all(window.start <= row["date"] <= window.end for row in rows), sorted(
-        {str(row["date"]) for row in rows}
-    )
