@@ -51,7 +51,7 @@ def split(total: int, weights: Sequence[float]) -> list[int]:
     if total < 0:
         raise ValueError("cannot split a negative total")
     scale = sum(weights)
-    if not weights or scale <= 0:
+    if not weights or scale <= 0 or min(weights) < 0:
         raise ValueError("weights must be positive")
     exact = [total * weight / scale for weight in weights]
     parts = [int(value) for value in exact]

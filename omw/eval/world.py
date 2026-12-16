@@ -33,6 +33,10 @@ class Period:
     end: date
 
     def __contains__(self, day: object) -> bool:
+        """A day, or a timestamp on one of its days (a ``datetime`` is a ``date`` that compares only with
+        another ``datetime``)."""
+        if isinstance(day, datetime):
+            day = day.date()
         return isinstance(day, date) and self.start <= day <= self.end
 
     @property

@@ -246,11 +246,6 @@ def test_every_opportunity_has_one_creation_event_and_a_new_one_never_moved(worl
             assert found[1]["stage_after"] == stage and found[1]["happens_at"] > found[0]["happens_at"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: the stage move is drawn 1-30 days after creation without regard to the opportunity's "
-    "deletion 3 days after creation, so some events happen after the record was deleted",
-)
 def test_no_event_happens_after_its_opportunity_was_deleted(world: World) -> None:
     """The feed keeps the events of an opportunity "that was deleted afterwards" (``_timeline``): deleted
     after its events, not before them."""
@@ -264,11 +259,6 @@ def test_no_event_happens_after_its_opportunity_was_deleted(world: World) -> Non
     assert late == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: an opportunity's updated_at is always created_at + 1 day, earlier than the stage move the "
-    "change feed records up to 30 days later",
-)
 def test_an_opportunity_was_last_updated_no_earlier_than_its_last_change(world: World) -> None:
     opportunities = {row["id"]: row for row in world.raw["twenty___opportunities"]}
     stale = [
@@ -296,11 +286,6 @@ def test_no_note_or_task_is_attached_to_an_opportunity_after_it_was_deleted(worl
     assert late == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: Twenty records get updated_at = created_at + 1 day even when that is after the sync, so "
-    "rows created on 30 September are stamped as updated on 1 October after NOW",
-)
 def test_no_record_is_stamped_after_the_moment_it_was_synced(world: World) -> None:
     """Every created, updated, deleted, paid or event time is in the past when the pipelines last ran."""
     columns = ("created", "created_at", "updated_at", "modified_at", "deleted_at", "paid_at", "voided_at")
