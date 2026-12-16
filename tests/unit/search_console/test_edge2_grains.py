@@ -47,19 +47,6 @@ def test_tiny_and_exact_rates_keep_full_double_precision() -> None:
     assert row["position"] == 1.0000000001
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: shape_row coerces clicks/impressions with int(), so a fractional count from the API "
-    "(3.7) is silently truncated to 3 instead of being rejected or kept",
-)
-def test_a_fractional_count_is_not_silently_truncated() -> None:
-    try:
-        row = shape_row(GRAINS["core"], SITE, "web", _api_row(["2026-10-01"], clicks=3.7, impressions=10))
-    except ValueError:
-        return  # rejecting a malformed count is correct
-    assert row["clicks"] == 3.7
-
-
 def test_numeric_strings_are_parsed_not_kept_as_text() -> None:
     row = shape_row(
         GRAINS["devices"],

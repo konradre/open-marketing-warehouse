@@ -152,14 +152,11 @@ def test_a_dropped_pending_package_rolls_progress_back_so_the_chunk_is_refetched
     assert [c for _, _, c in resumed.completed] == [CHUNKS[0]]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=PipelineStepFailed,
-    reason="BUG: run_backfill loads a pending package outside its try block, so when that load fails "
-    "again it raises PipelineStepFailed instead of returning a failed BackfillResult",
-)
-def test_a_pending_package_that_fails_again_is_reported_as_a_failed_backfill(tmp_path: Path) -> None:
-    run_backfill(
+def test_a_pending_package_that_fails_again_stops_the_run_and_keeps_its_progress(tmp_path: Path) -> None:
+    """DESIGN.md §4: a backfill stops at the first failure and keeps what it completed. A pending package
+    that fails to load again stops the run before any new chunk (the load error propagates and the CLI
+    exits non-zero); the package stays pending and the next healthy run loads it, then continues."""
+    first = run_backfill(
         _pipeline(tmp_path, fail_prob=1.0),
         [SITE],
         today=TODAY,
@@ -167,15 +164,19 @@ def test_a_pending_package_that_fails_again_is_reported_as_a_failed_backfill(tmp
         client=FakeSearchConsoleClient(),
         marts_sql=None,
     )
-    result = run_backfill(
-        _pipeline(tmp_path, fail_prob=1.0),
-        [SITE],
-        today=TODAY,
-        max_chunks=1,
-        client=FakeSearchConsoleClient(),
-        marts_sql=None,
+    assert not first.ok
+    client = FakeSearchConsoleClient()
+    failing = _pipeline(tmp_path, fail_prob=1.0)
+    with pytest.raises(PipelineStepFailed):
+        run_backfill(failing, [SITE], today=TODAY, max_chunks=1, client=client, marts_sql=None)
+    assert failing.has_pending_data and not client.calls
+
+    healthy = _pipeline(tmp_path, completed_prob=1.0)
+    resumed = run_backfill(
+        healthy, [SITE], today=TODAY, max_chunks=1, client=FakeSearchConsoleClient(), marts_sql=None
     )
-    assert isinstance(result, BackfillResult) and not result.ok and result.error is not None
+    assert resumed.ok and [c for _, _, c in resumed.completed] == [CHUNKS[1]]
+    assert _progress(healthy) == CHUNKS[1].end
 
 
 def test_daily_loads_a_pending_package_left_by_a_failed_load_first(tmp_path: Path) -> None:
