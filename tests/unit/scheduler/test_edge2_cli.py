@@ -112,12 +112,6 @@ class Quiet:
         return []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: `omw schedule run --once` takes no lock and a slot's row is written only when its job ends, "
-    "so a second --once (the next cron line) started while a long job runs starts the same slot again, "
-    "overlapping it; the systemd units serialise through flock, the loop does not",
-)
 def test_a_second_once_run_does_not_start_the_slot_a_running_one_holds(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
