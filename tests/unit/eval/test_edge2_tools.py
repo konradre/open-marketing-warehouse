@@ -125,7 +125,7 @@ def test_a_short_connection_failure_in_the_metric_arm_is_the_plumbings() -> None
 # --- the round-1 limit fix against hostile text ----------
 
 
-@pytest.mark.parametrize("limit", ["+-5", "--3", "-+1", "²"])
+@pytest.mark.parametrize("limit", ["+-5", "--3", "-+1", "²", "9" * 5000])
 def test_a_limit_of_signs_or_odd_digits_is_the_agents_error(limit: str) -> None:
     box = MetricsToolbox(_quiet)
     with pytest.raises(ToolError, match="limit must be an integer"):

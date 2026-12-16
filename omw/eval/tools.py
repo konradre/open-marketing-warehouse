@@ -376,7 +376,10 @@ def _limit(value: Any) -> int:
     if isinstance(value, float) and value.is_integer():
         return int(value)
     if isinstance(value, str) and re.fullmatch(r"[+-]?[0-9]+", value.strip()):
-        return int(value)
+        try:
+            return int(value)
+        except ValueError:  # more digits than int() reads (4300): far beyond the server's bound anyway
+            pass
     raise ToolError(f"invalid request: limit must be an integer, got {value!r}")
 
 
