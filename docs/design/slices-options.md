@@ -206,3 +206,87 @@ Still strict xfail, not covered by this fix (they ask which days a window holds,
    metrics close the zero-spend row gap and add more ways for unsettled pivots to fail a run.
 5. Keep or drop the ads/creatives gate (§4).
 6. #10 and #12: the window length and the account-time-zone day end.
+
+## Review T25 (branch `t25-slices-review`)
+
+An independent, adversarial review of this candidate (`git log t23-round2-fixes..58eff24`). Every finding
+has a test: `tests/unit/{google_ads,ga4,linkedin_ads,meta_ads}/test_review_t25.py` and
+`tests/integration/test_slices_review_t25.py`. Fixed findings are fixed at the source on this branch; open
+ones are strict xfails or are written down below with what is missing to test them.
+
+### What holds
+
+- **dlt `hard_delete`.** The installed dlt (1.32.0) generates, for a `delete-insert` table with a merge key and
+  no primary key, `DELETE ... WHERE key IN (staging)` and then an `INSERT ... SELECT` from staging
+  `WHERE (_omw_cleared IS NULL OR _omw_cleared = false)` (`dlt/destinations/sql_jobs.py`, `gen_merge_sql`,
+  `_get_hard_delete_col_and_cond`). dlt's merge-loading page (1.33) says the same: a `bool` hard-delete
+  column deletes only on `True`, by `primary_key` or `merge_key`, and a flagged record is not inserted. The
+  same page calls the delete-insert "a single atomic transaction"; on ClickHouse it is not (open finding O1).
+- **A failed extract leaves nothing behind.** dlt 1.32 extracts into a new package folder per extract
+  (`ExtractStorage.__init__`, "so extracts are isolated ie. if they fail") and commits it only after every
+  resource is done. A run that raises between batches (`SplitDayError`, an HTTP error, a pacer stop raised
+  outside `_paced`) loads and deletes nothing, now or later; the candidate's integration test pins it.
+- **A warehouse loaded before the candidate.** dlt adds `_omw_cleared` to an existing report table on the
+  first run (ClickHouse fills `false`), no row changes, and a later re-pull clears only the day it should
+  (`test_a_table_loaded_before_the_candidate_takes_the_clearing_column_and_keeps_its_rows`).
+- **`replace_slices`.** Nothing is cleared that a whole-slice request did not answer empty; a slice that
+  loaded no row keeps its rows; Meta's pacer stop claims only fetched days; Search Console, Google Ads and
+  GA4 de-duplicate their ids. The four rejected findings stay fixed (the candidate's tests pass unchanged).
+
+### Findings fixed
+
+| # | Finding | Introduced by | Fix | Test |
+|---|---|---|---|---|
+| F1 | A Google Ads customer whose campaigns cannot deliver (all paused, removed, ended or not yet started) fails every run and holds back the sync log of every customer: Google Ads returns no row for a day without metrics, and the candidate required rows per customer with no live gate (72cdd11 (b) again, on Google Ads) | candidate (`per="customer_id"`) | live gate from the campaign entities: `ENABLED` with `start_date`/`end_date` reaching into the window | `google_ads/test_review_t25.py` |
+| F2 | A LinkedIn account whose `ACTIVE` campaigns start after the window (a launch next month) or ended before it fails every run: the gate read `status` alone | candidate | the gate reads `runSchedule` (`run_start`, `run_end`) of campaigns and groups | `test_an_account_whose_active_campaigns_are_scheduled_outside_the_window_is_a_sync` |
+| F3 | LinkedIn tested campaigns, groups and creatives apart: an `ACTIVE` campaign in a paused group beside an `ACTIVE` group of paused campaigns, or an `ACTIVE` creative of a paused campaign, made an account that cannot serve live, and it failed every run | candidate (and 58eff24) | `run_then_log` takes a `LiveGate` deciding from several resources together; a campaign must sit in a live group and hold a live creative of its own | `linkedin_ads/test_review_t25.py::test_an_account_whose_live_parts_never_meet_is_a_sync` |
+| F4 | Meta likewise: `effective_status` follows the parents but a schedule does not, so an ad set in schedule under an ended campaign, beside a campaign in schedule holding only ended ad sets (or a live ad only in an ended ad set), made the account live; it failed every run | candidate (and 58eff24) | the Meta gate joins campaign → ad set → ad | `meta_ads/test_review_t25.py` |
+| F5 | A LinkedIn account id listed twice (or with a stray space) is fetched twice into one load; `delete-insert` keeps both copies: spend counted twice | before the candidate (it fixed the same for Search Console) | ids stripped and de-duplicated; a bare string refused | `test_an_account_listed_twice_is_read_once` |
+| F6 | A LinkedIn day read in one request that names a creative (or campaign) twice loads both copies: counted twice. Option A fails this only on a split day | candidate's option A left the unsplit path open | every answer of an account is checked for a repeated `(date, pivot value)`: `AnalyticsDuplicateError` | `test_a_creative_answered_twice_on_an_unsplit_day_fails_instead_of_loading_twice` |
+| F7 | A capped LinkedIn window is asked again in halves, and a half that comes back short (under the cap) is trusted: it replaces its days with part of them and clears a day it answered with nothing, although the cut-off response named the rows it left out. Same for a halved campaign batch | candidate (option A held only a split day to its cut-off response) | the halves must answer every `(day, pivot value)` the cut-off response named, else `SplitDayError` | `test_a_short_half_of_a_capped_window_fails_instead_of_replacing_the_day_with_part_of_it` |
+| F8 | GA4 paging stops at an empty page even when that page still counts more rows (`rowCount`): before the candidate the days it never reached kept stale rows, with clearing rows they are deleted | candidate (clearing turns a silent short answer into deletions) | such a page raises `GA4PagingError`; paging orders the report on every dimension so one offset is one row. `test_edge_client.py` pinned the old behaviour; that test now expects the error | `ga4/test_review_t25.py` |
+
+### Findings open
+
+- **O1 (strict xfail, integration): the merge is not atomic on ClickHouse.** dlt runs the `DELETE` and then
+  the `INSERT ... SELECT` as separate statements (ClickHouse has no transactions). When the insert fails, the
+  re-pulled window reads empty until the package loads: dlt keeps it pending and `run_daily` loads it first
+  on the next run, while a terminal error abandons it. Reproduced with a `CHECK` constraint that fails the
+  insert: all 9 rows of the window are gone. Not specific to the candidate (plain `delete-insert` did the
+  same). A fix replaces dlt's merge job: insert first, then delete the older `_dlt_load_id`s of the same keys.
+- **O2 (strict xfail): option A on a day LinkedIn is still settling.** The batches and the account total of a
+  split day are read moments apart. While LinkedIn still revises the day (yesterday, at the default run
+  hour), they differ and the whole LinkedIn run fails, for every account. So an account big enough to split
+  a day can fail run after run until the day settles. This is the availability cost §2 names; how to soften
+  it is a ruling (§6 Q3: fail only that account; or leave the unsettled last day out of split-day checks).
+- **O3 (unverified, no test): deleted Meta objects.** Campaign-level insights request no
+  `filtering` on `effective_status`. If Meta leaves deleted or archived campaigns (or ads, at ad level) out
+  by default, as its Insights documentation is commonly read to say (not confirmed for this API version:
+  the current pages do not state it), then deleting a campaign removes its spend from the re-pulled window.
+  The candidate adds one case: a day on which it was the only spender is now cleared rather than kept stale.
+  The fix is one request parameter; it needs a check against a real account first.
+- **O4 (unverified, no test): option A's cost tolerance.** The batches must match the account total within
+  0.01 per day. This holds if LinkedIn sends each element's `costInLocalCurrency` unrounded (the recorded
+  fixtures do). If it rounds each element to cents, the rounding error of 15 000+ rows would fail every
+  split day. Check one real capped day before merging.
+- **O5 (availability, by design): GA4 and Search Console.** One property that comes back empty (no sessions
+  or impressions in the window) now fails the whole source, which the earlier reviews asked for (#82,
+  round 1). These sources have no live signal, and a wrong id or a lost permission already raises (403).
+- #10 and #12 as §5 says.
+
+### The ads/creatives gate (§4) after this review
+
+F3 and F4 build on 58eff24: the creatives and ads levels are now joined to their own campaign (or ad set),
+not tested on their own. To drop the gate, remove the `creatives` and `ads` entries from `live_tests` in
+`omw/pipelines/linkedin_ads.py` and `omw/pipelines/meta_ads.py`; the joins skip a level that `live_tests`
+leaves out. A plain `git revert 58eff24` now conflicts.
+
+### Verdict
+
+**Approve for merge, with the fixes on this branch**, subject to the ruling questions of §6 and two checks
+against real responses (O3, O4). With F1–F8 fixed, I found no input sequence under which the candidate
+deletes rows it did not re-read whole, keeps rows a whole-slice answer replaced, or counts a row twice.
+The remaining loss path (O1) predates it and belongs to dlt's merge job. Option A's cost is availability
+(O2, O4), and it is loud: a failing run deletes nothing and writes no sync log row. Without this branch's
+fixes I would not approve: F1 reintroduces a rejected finding on a source the candidate did not gate, and
+F7 is r2's short-batch finding on the window split.
