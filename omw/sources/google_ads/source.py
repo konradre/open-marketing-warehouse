@@ -125,7 +125,9 @@ def google_ads(
             login_customer_id,
             api_version=api_version,
         )
-    customers = [c.replace("-", "") for c in customer_ids]
+    customers = list(dict.fromkeys(c.replace("-", "").strip() for c in customer_ids))
+    if not all(customers):
+        raise ValueError("google_ads customer_ids has a blank id (a trailing comma?)")
     window = window or trailing_window(today or date.today(), RE_PULL_DAYS)
 
     if entities:

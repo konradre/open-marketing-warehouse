@@ -55,14 +55,6 @@ def _keys(rows: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
 # --- the same account named twice ------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: customer ids are de-dashed but not de-duplicated; '1234567890' and '123-456-7890' stream "
-        "the same "
-        "account twice into one delete-insert load (merge key only, no dedup), doubling its spend"
-    ),
-)
 def test_one_account_named_twice_loads_its_rows_once(fake_client: FakeGoogleAdsClient) -> None:
     """``customer_ids`` are normalised by dropping the dashes, so two spellings of one account become the same
     id. Both streams land in one load package; the merge key ``(customer_id, date)`` deletes the old slice
@@ -104,13 +96,6 @@ def test_a_single_customer_id_given_as_a_string_is_one_customer_or_refused(
     assert {customer for customer, _ in fake_client.queries} == {CUSTOMER}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: a blank customer id ('' or '-') passes validation and is queried as "
-        "customers//googleAds:searchStream"
-    ),
-)
 def test_a_blank_customer_id_in_the_list_is_not_queried_as_an_account(
     fake_client: FakeGoogleAdsClient,
 ) -> None:
