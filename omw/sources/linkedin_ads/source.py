@@ -19,6 +19,7 @@ from dlt.sources.rest_api import rest_api_resources
 from dlt.sources.rest_api.typing import RESTAPIConfig
 
 from omw.sources.columns import column
+from omw.sources.ids import id_list
 from omw.sources.linkedin_ads.analytics import (
     ANALYTICS_MERGE_KEY,
     MERGE_DISPOSITION,
@@ -182,15 +183,11 @@ def linkedin_ads(
     OAuth refresh-token flow from the secrets. ``analytics_cap`` is LinkedIn's limit on the elements of one
     ``adAnalytics`` response; a response that long is split and asked again (tests lower it).
     """
-    if not account_ids:
+    # One account written bare is one account; an account listed twice (or with a stray space) would be
+    # fetched twice into one load, and delete-insert keeps both copies of every row: each one is read once.
+    accounts = id_list(account_ids)
+    if not accounts:
         raise ValueError("linkedin_ads needs at least one account id (sources.linkedin_ads.account_ids)")
-    if isinstance(account_ids, str):
-        raise ValueError("linkedin_ads takes account_ids as a list, not a single string")
-    # An account listed twice would be fetched twice into one load, and delete-insert keeps both copies of
-    # every row: each one is read once.
-    accounts = list(dict.fromkeys(str(a).strip() for a in account_ids))
-    if not all(accounts):
-        raise ValueError("linkedin_ads account_ids has a blank id (a trailing comma?)")
     if auth is None:
         if not (client_id and client_secret and refresh_token):
             raise ValueError(
