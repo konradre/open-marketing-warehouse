@@ -49,13 +49,6 @@ def test_into_outfile_split_by_a_unicode_space_python_knows_is_refused(space: st
         assert_single_select(f"SELECT 1 FROM marts.x INTO{space}OUTFILE '/tmp/x'")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: guard.py's keyword boundary treats a digit as a word break, but ClickHouse reads `x1set` and "
-        "`drop1` as one bare word each, so a harmless column name is refused as a forbidden keyword"
-    ),
-)
 @pytest.mark.parametrize("sql", ["SELECT x1set FROM marts.x", "SELECT drop1 FROM marts.x"])
 def test_a_column_that_only_contains_a_keyword_after_a_digit_passes(sql: str) -> None:
     assert assert_single_select(sql) == sql

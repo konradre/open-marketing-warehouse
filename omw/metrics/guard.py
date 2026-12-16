@@ -151,6 +151,6 @@ def assert_single_select(sql: str) -> str:
         raise SqlGuardError(f"not a SELECT: starts with {first!r}")
     lowered = f" {re.sub(rf'[\s{_INVISIBLE_SPACE}]+', ' ', bare.lower())} "
     for word in FORBIDDEN:
-        if re.search(rf"(?<![a-z_]){re.escape(word)}(?![a-z_])", lowered):
+        if re.search(rf"(?<![a-z0-9_]){re.escape(word)}(?![a-z0-9_])", lowered):
             raise SqlGuardError(f"forbidden keyword {word!r}")
     return stripped
