@@ -73,12 +73,6 @@ def _quiet(sql: str) -> tuple[list[str], list[list[Any]]]:
 # --- the failure split: the agent's own words are never the plumbing ----------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: INFRA_MARKERS are matched anywhere in the warehouse error, so an identifier the agent typed "
-    "and ClickHouse echoes back ('unreachable') turns the agent's mistake into an InfraError: an error row "
-    "left out of scoring instead of an error the agent reads (tools.py raise_for)",
-)
 def test_an_identifier_the_agent_typed_is_never_read_as_the_plumbing_failing() -> None:
     echoed = RuntimeError(
         "Code: 47. DB::Exception: Unknown expression identifier `unreachable` in scope "
@@ -90,12 +84,6 @@ def test_an_identifier_the_agent_typed_is_never_read_as_the_plumbing_failing() -
     assert type(info.value) is ToolError
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: MetricsToolbox raises InfraError when a refusal's reason holds an infra marker, and the "
-    "reason echoes the agent's own metric or dimension name: a metric the agent called 'unreachable' is "
-    "the plumbing's failure (tools.py MetricsToolbox._dispatch)",
-)
 @pytest.mark.parametrize(
     "arguments",
     [
@@ -112,12 +100,6 @@ def test_a_metric_or_dimension_the_agent_named_is_never_read_as_the_plumbing_fai
     assert answer["mood"] == "refuse" and not box.calls[-1].error
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: the metric arm looks for an infra marker in the refusal reason, which refusal_reason has "
-    "already cut to 300 characters: the round-1 fix (whole message decides) reached direct_runner and "
-    "mcp_runner but not MetricsToolbox, so a long quota error reads as a refusal",
-)
 def test_a_long_quota_error_in_the_metric_arm_is_still_the_plumbings() -> None:
     long = "HTTPDriver for http://warehouse.example:8123 received ClickHouse error code 201\n " + "x" * 400
 
@@ -143,12 +125,6 @@ def test_a_short_connection_failure_in_the_metric_arm_is_the_plumbings() -> None
 # --- the round-1 limit fix against hostile text ----------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: _limit accepts any text whose digits survive lstrip('+-') and isdigit(), then int() raises "
-    "ValueError on '+-5', '--3' or a superscript digit: it escapes MetricsToolbox.call unrecorded instead "
-    "of the ToolError the round-1 fix promises (tools.py _limit)",
-)
 @pytest.mark.parametrize("limit", ["+-5", "--3", "-+1", "²"])
 def test_a_limit_of_signs_or_odd_digits_is_the_agents_error(limit: str) -> None:
     box = MetricsToolbox(_quiet)
@@ -180,12 +156,6 @@ def test_the_limit_bounds_are_the_servers_and_a_full_page_says_it_was_cut() -> N
 # --- cells: what the run file can hold ----------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: _plain converts only top-level cells, so a date or Decimal inside an Array or Tuple cell "
-    "stays a Python object in the recorded call and json.dumps fails when the run is written: the whole "
-    "(possibly paid) run is lost at the end (tools.py _plain, report.write_json)",
-)
 def test_a_date_inside_an_array_cell_is_text_and_the_run_file_can_be_written(tmp_path: Path) -> None:
     row = ([date(2026, 9, 1), date(2026, 9, 2)], (Decimal("1.50"), date(2026, 9, 3)))
     box = SqlToolbox(direct_runner(FakeClient(FakeResult(["days", "pair"], [row]))))
@@ -194,11 +164,6 @@ def test_a_date_inside_an_array_cell_is_text_and_the_run_file_can_be_written(tmp
     write_json(tmp_path / "run.json", {"calls": [call.to_dict() for call in box.calls]})
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a UUID or IPv4 cell (clickhouse-connect returns uuid.UUID and IPv4Address) is left as an "
-    "object by _plain, unlike mcp-clickhouse which sends text; the recorded run cannot be written as JSON",
-)
 def test_uuid_and_ip_cells_are_text_like_mcp_clickhouse_sends_them() -> None:
     ident = uuid.UUID("12345678-1234-5678-1234-567812345678")
     client = FakeClient(FakeResult(["id", "ip"], [(ident, IPv4Address("192.0.2.1"))]))
@@ -346,12 +311,6 @@ def test_the_restatement_caveat_starts_exactly_at_the_window_edge() -> None:
 # --- the .env reader against compose's syntax ----------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: an inline ' # comment' after an unquoted value stays in the value; docker compose reads the "
-    "same .env and drops it, so the evaluation would connect with another password than the stack has "
-    "(connect.py dotenv)",
-)
 def test_an_inline_comment_after_an_unquoted_value_is_not_part_of_it(tmp_path: Path) -> None:
     env = tmp_path / ".env"
     env.write_text("OMW_AGENT_PASSWORD=s3cret # rotated in October\nOMW_MCP_AUTH_TOKEN='tok # kept'\n")

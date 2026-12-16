@@ -109,12 +109,6 @@ def test_the_asked_name_is_matched_literally_not_as_a_pattern() -> None:
 # --- the agent's own words reach the model as a result, never as a dead warehouse ----------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a metric the model named 'unreachable' makes MetricsToolbox raise InfraError, which solve "
-    "lets through: the model's own mistake ends the question as an error row (left out of scoring) "
-    "instead of a refusal it can read and recover from",
-)
 def test_a_metric_named_like_an_outage_is_shown_to_the_model_and_the_question_goes_on() -> None:
     def execute(sql: str) -> tuple[list[str], list[list[Any]]]:
         return (VERDICT_COLUMNS, []) if "ops.check_verdicts" in sql else (["sessions"], [[1]])
