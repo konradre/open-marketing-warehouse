@@ -224,7 +224,9 @@ def compile_request(catalog: Catalog, request: MetricRequest, today: date | None
         sql = f"WITH {ctes} SELECT {', '.join(select)} FROM {joins} ORDER BY {order} LIMIT {request.limit}"
 
     caveats = _caveats(base, reports, request, current, comparison, today)
-    reaches_today = current is not None and current.end >= today and not all(r.snapshot for r in reports)
+    reaches_today = current is not None and any(
+        not report.snapshot and current.start <= today <= current.end for report in reports
+    )
     return Plan(request, sql, plans, derived, output, caveats, comparison, reaches_today)
 
 
@@ -254,7 +256,7 @@ def _caveats(
                 f"{report.key} is the state at the last sync, not a history: it has no dates{ignored}"
             )
         found.extend(f"{report.key}: {trap}" for trap in report.traps)
-        if not report.snapshot and current is not None and current.end >= today:
+        if not report.snapshot and current is not None and current.start <= today <= current.end:
             found.append(
                 f"{report.key}: {today} is not over: its numbers are what the last sync saw, or missing "
                 "for a source without an hourly job"

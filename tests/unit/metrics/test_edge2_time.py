@@ -98,14 +98,6 @@ def test_named_ranges_on_month_year_and_leap_edges(today: date, name: str, start
     assert window.days == (end - start).days + 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: compiler.py sets reaches_today and the 'today is not over' caveat on current.end >= today, so "
-        "a window wholly after today is said to include today (Plan.reaches_today promises 'the window "
-        "includes today')"
-    ),
-)
 def test_a_window_wholly_after_today_does_not_include_today(catalog: Catalog) -> None:
     plan = compile_request(
         catalog, MetricRequest(metrics=["sessions"], time_range=_range("2026-12-01", "2026-12-31")), TODAY
