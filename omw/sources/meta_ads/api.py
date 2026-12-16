@@ -23,7 +23,7 @@ def transient_error(response: requests.Response | None, exception: BaseException
         code = response.json()["error"]["code"]
     except (ValueError, KeyError, TypeError):
         return False
-    return isinstance(code, int) and code in TRANSIENT_ERROR_CODES
+    return isinstance(code, int) and not isinstance(code, bool) and code in TRANSIENT_ERROR_CODES
 
 
 def paced_session(

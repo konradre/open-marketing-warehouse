@@ -108,10 +108,6 @@ def test_an_injected_session_is_paced_without_retries(backoff: list[float]) -> N
     assert "access_token=tok" in str(responses.calls[0].request.url)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: transient_error takes a JSON boolean code true for code 1 (bool is an int) and retries",
-)
 def test_a_boolean_error_code_is_not_a_transient_code() -> None:
     """Round 1 made booleans not count as usage percentages; an error code ``true`` is not code 1 either."""
     response = requests.Response()
