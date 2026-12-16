@@ -210,11 +210,6 @@ def test_comments_ending_in_semicolons_between_statements_add_no_statement() -> 
     assert statements(text) == ["SELECT 1", "SELECT '--x;' AS s -- d\nFROM t"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: the round-1 fix drops only comment-only lines; a trailing comment that ends in ';' after "
-    "code still ends the statement there (omw/pipelines/marts.py statements)",
-)
 def test_a_trailing_comment_ending_in_a_semicolon_does_not_end_the_statement() -> None:
     text = "CREATE OR REPLACE VIEW marts.a AS\nSELECT spend -- minor units; see below;\nFROM raw.a;\n"
     assert statements(text) == [
