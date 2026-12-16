@@ -61,20 +61,9 @@ MALFORMED: dict[str, Callable[[requests.Session], requests.Response]] = {
     ),
     "twenty limit that is not a number": lambda s: s.get(f"{TWENTY}/companies", params={"limit": "many"}),
 }
-RAISING = (
-    "BUG: the replay handler raises inside the transport on this malformed request instead of answering 400"
-)
 
 
-@pytest.mark.parametrize(
-    "case",
-    [
-        pytest.param(
-            name, marks=pytest.mark.xfail(strict=True, raises=(KeyError, ValueError), reason=RAISING)
-        )
-        for name in MALFORMED
-    ],
-)
+@pytest.mark.parametrize("case", list(MALFORMED))
 def test_a_malformed_request_gets_a_client_error_answer(replay: Replay, case: str) -> None:
     response = MALFORMED[case](replay.session)
     assert 400 <= response.status_code < 500

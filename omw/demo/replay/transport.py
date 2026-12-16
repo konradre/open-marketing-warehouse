@@ -53,6 +53,10 @@ def not_found(call: Call) -> Answer:
     return 404, {"error": {"code": 404, "message": message}}
 
 
+def _unservable(call: Call, exc: Exception) -> str:
+    return f"fixture mode cannot serve {call.method} {call.host}{call.path}: {exc.__class__.__name__} {exc}"
+
+
 class Fixtures:
     """The fixture files of one snapshot directory (``<out>/initial`` or ``<out>/restated``), read once."""
 
@@ -102,7 +106,12 @@ class FixtureAdapter(BaseAdapter):
             body=body,
         )
         self.calls.append(call)
-        status, payload, *extra = self.routes.get(call.host, not_found)(call)
+        try:
+            status, payload, *extra = self.routes.get(call.host, not_found)(call)
+        except (KeyError, ValueError, TypeError) as exc:
+            # a request the fixtures cannot serve (a missing or malformed field) is the platform's 400, not an
+            # exception inside the transport, where the real client would never expect one
+            status, payload, extra = 400, {"error": {"code": 400, "message": _unservable(call, exc)}}, []
         response = requests.Response()
         response.status_code = status
         response.reason = "OK" if status < 400 else "Fixture error"
