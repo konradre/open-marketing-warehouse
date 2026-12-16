@@ -82,13 +82,6 @@ def test_a_derived_measure_over_another_derived_one_and_its_own_base(catalog: Ca
     assert_single_select(planned.sql)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: ddl.py View.aggregates blanks strings but not comments: an apostrophe or a bracket in a `--` "
-        "comment hides the view's own GROUP BY, so a row_level report over an aggregating view passes CI"
-    ),
-)
 @pytest.mark.parametrize(
     "body",
     [
@@ -101,10 +94,6 @@ def test_a_comment_cannot_hide_the_views_own_group_by(body: str) -> None:
     assert View("marts.v", {}, body).aggregates
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: ddl.py View.aggregates reads GROUP BY inside a comment as the view's own, a false CI alarm",
-)
 @pytest.mark.parametrize(
     "body",
     ["AS SELECT a -- no GROUP BY here: one row per invoice\nFROM t", "AS SELECT a /* GROUP BY */ FROM t"],
@@ -113,13 +102,6 @@ def test_group_by_inside_a_comment_does_not_make_the_view_aggregate(body: str) -
     assert not View("marts.v", {}, body).aggregates
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: ddl.py _VIEW ends a view body at the first ';' that ends a line, a ';' closing a comment line "
-        "included, so the GROUP BY after it is never read"
-    ),
-)
 def test_a_semicolon_at_the_end_of_a_comment_line_does_not_end_the_view(tmp_path: Path) -> None:
     (tmp_path / "10_x.sql").write_text(
         "CREATE OR REPLACE VIEW marts.v (\n"
