@@ -114,7 +114,9 @@ def test_a_transient_code_is_retried_and_the_recovered_page_is_paced_once(
     response = session.get(URL)
     assert response.status_code == 200 and response.json()["data"] == [{"spend": "1.00"}]
     assert len(mocked.calls) == 2 and len(backoff.sleeps) == 1
-    assert pacer.summary.requests == 1 and sleeps.sleeps == [50.0]  # 85% on the page that came back
+    # DESIGN.md §5 reads the usage headers on every response, so both attempts are paced (20%, then 85%);
+    # only the recovered page is above the threshold, so it is slept on exactly once.
+    assert pacer.summary.requests == 2 and sleeps.sleeps == [50.0]  # 85% on the page that came back
 
 
 def test_an_exhausted_5xx_retry_hands_the_last_response_to_the_caller(
