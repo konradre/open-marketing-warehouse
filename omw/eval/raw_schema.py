@@ -211,7 +211,8 @@ RAW_TABLES: dict[str, str] = {
     "stripe___subscriptions": (
         "source String, id String, customer_id String, status String, created DateTime64(6, 'UTC'), "
         "current_period_start DateTime64(6, 'UTC'), current_period_end DateTime64(6, 'UTC'), "
-        "canceled_at DateTime64(6, 'UTC'), currency String, price_id String, product_id String, "
+        "canceled_at DateTime64(6, 'UTC'), cancel_at DateTime64(6, 'UTC'), cancel_at_period_end Bool, "
+        "ended_at DateTime64(6, 'UTC'), currency String, price_id String, product_id String, "
         "interval String, unit_amount Int64, quantity Int64, campaign_key String, utm_source String, "
         "utm_medium String, utm_campaign String"
     ),

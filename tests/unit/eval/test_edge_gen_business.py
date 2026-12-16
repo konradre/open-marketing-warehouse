@@ -143,31 +143,34 @@ def test_renewals_stop_before_the_cancellation_day_and_never_start_before_the_wi
 
 
 def test_no_cycle_invoice_is_issued_on_or_after_a_cancellation(world: World) -> None:
-    canceled = {
-        row["id"]: row["canceled_at"].date()
+    """A subscription stops billing when it ends (``ended_at``) or when its scheduled cancellation takes
+    effect (``cancel_at``); ``canceled_at`` is only when the cancellation was asked for."""
+    stops = {
+        row["id"]: (row["ended_at"] if row["ended_at"] != EPOCH else row["cancel_at"]).date()
         for row in world.raw["stripe___subscriptions"]
-        if row["canceled_at"] != EPOCH
+        if row["ended_at"] != EPOCH or row["cancel_at"] != EPOCH
     }
-    assert canceled
+    assert stops
     for invoice in world.raw["stripe___invoices"]:
-        if invoice["billing_reason"] == "subscription_cycle" and invoice["subscription_id"] in canceled:
-            assert invoice["created"].date() < canceled[invoice["subscription_id"]]
+        if invoice["billing_reason"] == "subscription_cycle" and invoice["subscription_id"] in stops:
+            assert invoice["created"].date() < stops[invoice["subscription_id"]]
 
 
-def test_a_subscriptions_status_and_cancellation_stamp_agree(world: World) -> None:
+def test_a_subscription_is_canceled_exactly_when_it_has_ended(world: World) -> None:
+    """Stripe's semantics: ``status`` is ``canceled`` once the subscription has ended (``ended_at``); a
+    cancellation that is only scheduled leaves it ``active`` with ``canceled_at`` (the request) set."""
     for sub in world.raw["stripe___subscriptions"]:
-        assert (sub["status"] == "canceled") == (sub["canceled_at"] != EPOCH)
+        assert (sub["status"] == "canceled") == (sub["ended_at"] != EPOCH), sub["id"]
+        if sub["status"] == "canceled":
+            assert sub["canceled_at"] != EPOCH, sub["id"]
     view = {row["subscription_id"]: row for row in world.tables["stripe_subscriptions"]}
     for sub in world.raw["stripe___subscriptions"]:
         assert view[sub["id"]]["status"] == sub["status"]
         assert view[sub["id"]]["unit_amount"] == Decimal(sub["unit_amount"]) / 100
+        for field in ("canceled_at", "cancel_at", "cancel_at_period_end", "ended_at"):
+            assert view[sub["id"]][field] == sub[field], (sub["id"], field)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a churn date drawn 35-100 days after sign-up can fall after the sync, yet the subscription "
-    "is loaded as status=canceled with canceled_at in the future",
-)
 def test_no_subscription_is_canceled_after_the_moment_it_was_synced(world: World) -> None:
     """At ``NOW`` a subscription whose churn day has not come yet is still active; Stripe has no
     ``canceled_at`` in the future (that would be ``cancel_at``)."""
