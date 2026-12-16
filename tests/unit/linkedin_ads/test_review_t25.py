@@ -9,11 +9,13 @@ row was counted twice.
   inserts both copies of every row.
 - A day read in one request that names a creative twice loaded both copies; option A fails only a split day
   that does.
+- A capped window is asked again in halves; a half that came back short was trusted, although the cut-off
+  response named the rows it left out.
 """
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +25,12 @@ import responses
 
 from omw.pipelines.linkedin_ads import EmptyWindowError, run_daily
 from omw.sources.linkedin_ads import LinkedInAuth
-from omw.sources.linkedin_ads.analytics import AnalyticsDuplicateError, analytics_resource
+from omw.sources.linkedin_ads.analytics import (
+    AnalyticsDuplicateError,
+    SplitDayError,
+    analytics_resource,
+    fetch_analytics,
+)
 from omw.sources.windows import Window
 from tests.unit.linkedin_ads.capped import CappedAnalytics
 from tests.unit.linkedin_ads.conftest import ACCOUNT, fast_session, register_api
@@ -129,3 +136,29 @@ def test_the_same_creative_on_two_days_or_in_two_accounts_is_no_duplicate() -> N
     account = CappedAnalytics({"810001": 2}, WINDOW.start, days=3, cap=10**6)
     resource = analytics_resource(FakeClient(account), [ACCOUNT, "512345679"], WINDOW, "CREATIVE", 10**6)  # type: ignore[arg-type]
     assert len(list(resource)) == 2 * 2 * 3  # dlt hands the rows on one by one
+
+
+# --- a short half of a capped window ---
+
+
+def test_a_short_half_of_a_capped_window_fails_instead_of_replacing_the_day_with_part_of_it() -> None:
+    """The cut-off response of a window proves the rows it holds exist; option A holds the batches of a
+    split day against that proof but trusted the halves of a split window. A half that comes back short
+    (under the cap) replaced its days with part of them, and cleared a day it answered with nothing."""
+    account = CappedAnalytics({"810001": 3}, WINDOW.start, days=2, cap=4)
+    window = Window(WINDOW.start, WINDOW.start + timedelta(days=1))
+
+    def short(path: str) -> list[dict[str, Any]]:
+        rows = account(path)
+        one_day = "day:1),end:(year:2026,month:10,day:1)" in path
+        return rows[:1] if one_day and "pivot=CREATIVE" in path else rows
+
+    with pytest.raises(SplitDayError, match="8100010001"):
+        list(fetch_analytics(short, ACCOUNT, window, "CREATIVE", cap=4))
+
+
+def test_halves_that_answer_every_row_of_the_cut_off_window_load() -> None:
+    account = CappedAnalytics({"810001": 3}, WINDOW.start, days=2, cap=4)
+    window = Window(WINDOW.start, WINDOW.start + timedelta(days=1))
+    pages = list(fetch_analytics(account, ACCOUNT, window, "CREATIVE", cap=4))
+    assert sum(len(page) for page in pages) == 6

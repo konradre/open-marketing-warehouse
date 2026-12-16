@@ -26,6 +26,10 @@ are held against references that did not choose them:
 A day that fails any of these fails the run (``SplitDayError``). The batches of a day are all read and checked
 before any of their rows is handed on, so such a day loads nothing and deletes nothing.
 
+A window (or a campaign batch) split in two is held to the cut-off response it replaces: its halves must
+answer every (day, pivot value) that response named, or the run fails the same way. That check runs after
+the halves are handed on: raising fails the extract, and dlt drops the package of a failed extract.
+
 Every list of elements comes with the window its request asked for (``Answer``). The slice it feeds
 (``omw.sources.slices``) claims only the days of a request that asked for the whole account: a campaign batch
 asks for part of a day and claims none, so a day that no whole-account request answered is never cleared.
@@ -51,6 +55,7 @@ from omw.sources.linkedin_ads.shapes import (
     ANALYTICS_FIELDS,
     PIVOT_REPORT,
     analytics_columns,
+    range_date,
     shape_analytics,
     urn_id,
 )
@@ -145,8 +150,13 @@ def fetch_answers(
     scope = f"account {account_id}, {window}, pivot {pivot}"
     if window.days > 1:
         log.warning("adAnalytics reached the %d element cap (%s): splitting the window", cap, scope)
+        answered: set[tuple[Any, str]] = set()
         for half in _halves(window):
-            yield from fetch_answers(fetch, account_id, half, pivot, cap, campaign_ids)
+            for answer in fetch_answers(fetch, account_id, half, pivot, cap, campaign_ids):
+                answered.update(_row_key(item) for item in answer.elements)
+                yield answer
+        # Checked after the halves are handed on: raising fails the extract, and dlt drops its package.
+        _check_named(elements, answered, scope)
         return
     if campaign_ids is None:
         if pivot == "CAMPAIGN":
@@ -178,8 +188,12 @@ def fetch_answers(
         return
     if len(campaign_ids) > 1:
         middle = len(campaign_ids) // 2
+        named: set[tuple[Any, str]] = set()
         for part in (campaign_ids[:middle], campaign_ids[middle:]):
-            yield from fetch_answers(fetch, account_id, window, pivot, cap, part)
+            for answer in fetch_answers(fetch, account_id, window, pivot, cap, part):
+                named.update(_row_key(item) for item in answer.elements)
+                yield answer
+        _check_named(elements, named, scope)
         return
     raise AnalyticsCapError(
         f"adAnalytics returned {len(elements)} rows for campaign {campaign_ids[0]} on one day ({scope}); "
@@ -201,6 +215,22 @@ def split_totals(elements: Sequence[dict[str, Any]]) -> dict[str, Decimal]:
 
 def _pivot_id(item: dict[str, Any]) -> str:
     return urn_id((item.get("pivotValues") or [""])[0] or "")
+
+
+def _row_key(item: dict[str, Any]) -> tuple[Any, str]:
+    return range_date((item.get("dateRange") or {}).get("start")), _pivot_id(item)
+
+
+def _check_named(capped: Elements, answered: set[tuple[Any, str]], scope: str) -> None:
+    """Raise ``SplitDayError`` unless the parts of a split request answered every row its cut-off response
+    named: that response proves those rows exist, and a part that left one out came back short."""
+    missing = sorted({_row_key(item) for item in capped} - answered)
+    if missing:
+        shown = ", ".join(f"{pivot_id} on {day}" for day, pivot_id in missing[:5])
+        raise SplitDayError(
+            f"the parts of a split request ({scope}) left out {len(missing)} row(s) its cut-off response "
+            f"named, such as {shown}: a part came back short"
+        )
 
 
 def check_split_day(
