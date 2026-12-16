@@ -75,12 +75,6 @@ def test_a_planner_that_fails_on_every_question_is_recorded_as_error_rows_and_ex
     assert {row["arm"] for row in run["rows"]} == set(ARMS)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: omw eval run --reps takes 0 or a negative number; the run has no rows, overwrites the "
-    "recorded results file with an empty run and exits 0 (a model run's empty file then reaches the README "
-    "through recorded_model_runs)",
-)
 @pytest.mark.parametrize("reps", ["0", "-1"])
 def test_reps_below_one_is_a_usage_error_and_writes_nothing(
     stub_arms: dict[str, Any], monkeypatch: pytest.MonkeyPatch, reps: str

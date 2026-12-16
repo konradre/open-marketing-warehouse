@@ -29,6 +29,17 @@ log = logging.getLogger("omw.eval")
 SCRIPTED = ("reference", "literal", "refuser")
 
 
+def positive_int(text: str) -> int:
+    """An argparse type: a whole number of at least one (``--reps 0`` would record a run with no rows)."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is below 1")
+    return value
+
+
 def toolboxes(arms: list[str], transport: str) -> list[Toolbox]:
     """The arms' tools as the ``agent`` user. One set per process, so repeated queries are run once."""
     agent = client("agent")
@@ -169,7 +180,7 @@ def add_parser(commands: Any) -> None:
         "--transport", choices=["mcp", "direct"], default="mcp", help="how the SQL arm runs queries"
     )
     run.add_argument("--only", default="", help="a category, or part of a question id")
-    run.add_argument("--reps", type=int, default=1, help="repeats per question, for model planners")
+    run.add_argument("--reps", type=positive_int, default=1, help="repeats per question, for model planners")
     run.add_argument("--model", default="claude-opus-5-5")
     run.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"])
     run.add_argument("--max-steps", type=int, default=12)
