@@ -50,6 +50,14 @@ def test_an_empty_label_from_a_model_names_the_blank_label_as_a_space_does() -> 
     assert score(NAME, want, parse_submission({"kind": "answer", "label": ""})).outcome == "correct"
 
 
+@pytest.mark.parametrize("blank", ["", " ", "\t"])
+def test_a_blank_label_beside_a_number_is_an_unused_field_whatever_its_spaces(blank: str) -> None:
+    """An empty label beside a value is dropped (round 2); a label of spaces is the same blank label."""
+    submitted = parse_submission({"kind": "answer", "value": 5, "label": blank})
+    assert submitted.label is None
+    assert score(SCALAR, Expected(value=5.0), submitted).outcome == "correct"
+
+
 def test_caveats_sent_as_one_string_are_one_caveat_or_an_error() -> None:
     """``parse_submission``: "anything malformed is an error, not a guess"."""
     submitted = parse_submission({"kind": "answer", "value": 1.0, "caveats": "restated"})

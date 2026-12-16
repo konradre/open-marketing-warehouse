@@ -135,8 +135,8 @@ def parse_submission(payload: dict[str, Any]) -> AgentAnswer:
         label = _label(payload.get("label"))
     except _MalformedError as exc:
         return AgentAnswer("error", reason=f"submit_answer: {exc}")
-    if label == "" and (kind != "answer" or value is not None or rows):
-        label = None  # an empty name beside a number or rows is an unused field; alone it is the blank name
+    if label is not None and not label.strip() and (kind != "answer" or value is not None or rows):
+        label = None  # a blank name beside a number or rows is unused; alone it is the blank name
     return AgentAnswer(
         kind,
         value=value,
