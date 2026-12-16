@@ -20,21 +20,44 @@ fi
 
 # The placeholders sit inside '...' string literals. Each password is escaped for a ClickHouse string
 # (backslash first, then the quote) and substituted by bash, not sed: sed reads & | and \ in a replacement
-# as syntax, and an unescaped ' would end the literal and run the rest of the password as SQL.
-sql_string() {
+# as syntax, and an unescaped ' would end the literal and run the rest of the password as SQL. Results come
+# back in a variable, never through $(...): command substitution strips trailing newlines from a password.
+sql_escape() {  # sql_escape <value>; sets ESCAPED
   local bs='\' sq="'" value=$1
   value=${value//"$bs"/"$bs$bs"}
   value=${value//"$sq"/"$bs$sq"}
-  printf '%s' "$value"
+  ESCAPED=$value
 }
+
+# One left-to-right pass over the template: text a password brings in is never scanned for a placeholder,
+# so a password that holds the other placeholder's text is kept as given.
+substitute() {  # substitute <template>; sets SUBSTITUTED
+  local rest=$1 before_pipeline before_agent
+  SUBSTITUTED=""
+  while [[ $rest == *__OMW_PIPELINE_PASSWORD__* || $rest == *__OMW_AGENT_PASSWORD__* ]]; do
+    before_pipeline=${rest%%__OMW_PIPELINE_PASSWORD__*}
+    before_agent=${rest%%__OMW_AGENT_PASSWORD__*}
+    if [ "${#before_pipeline}" -le "${#before_agent}" ]; then
+      SUBSTITUTED+=$before_pipeline$PIPELINE_SQL
+      rest=${rest#*__OMW_PIPELINE_PASSWORD__}
+    else
+      SUBSTITUTED+=$before_agent$AGENT_SQL
+      rest=${rest#*__OMW_AGENT_PASSWORD__}
+    fi
+  done
+  SUBSTITUTED+=$rest
+}
+
+sql_escape "$OMW_PIPELINE_PASSWORD"
+PIPELINE_SQL=$ESCAPED
+sql_escape "$OMW_AGENT_PASSWORD"
+AGENT_SQL=$ESCAPED
 
 for f in "${files[@]}"; do
   echo "omw bootstrap: applying $f"
   sql=""
   IFS= read -r -d '' sql < "$f" || true
-  # A quoted replacement is literal: bash 5.2 patsub_replacement does not expand & inside quotes.
-  sql=${sql//__OMW_PIPELINE_PASSWORD__/"$(sql_string "${OMW_PIPELINE_PASSWORD}")"}
-  sql=${sql//__OMW_AGENT_PASSWORD__/"$(sql_string "${OMW_AGENT_PASSWORD}")"}
-  printf '%s' "$sql" | "${client[@]}"
+  substitute "$sql"
+  printf '%s' "$SUBSTITUTED" | "${client[@]}"
 done
 echo "omw bootstrap: done"

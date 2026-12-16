@@ -99,12 +99,6 @@ def test_bootstrap_sets_both_passwords_exactly_and_runs_nothing_in_them(
     assert not list(tmp_path.glob("PWNED*")) and not list(Path.cwd().glob("PWNED*"))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: the bootstrap substitutes the pipeline password first and then replaces "
-    "__OMW_AGENT_PASSWORD__ everywhere, so a pipeline password that holds that text gets the agent "
-    "password spliced into it",
-)
 def test_a_password_that_holds_the_other_placeholder_is_kept_as_given(tmp_path: Path) -> None:
     password = "p__OMW_AGENT_PASSWORD__q"
     done, calls, _ = _bootstrap(tmp_path, OMW_PIPELINE_PASSWORD=password, OMW_AGENT_PASSWORD="AG")
@@ -112,12 +106,6 @@ def test_a_password_that_holds_the_other_placeholder_is_kept_as_given(tmp_path: 
     assert _passwords("".join(calls), "pipeline") == [password, password]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: sql_string runs in a command substitution, which strips trailing newlines: a password "
-    "ending in a newline reaches the server shortened, and one made only of newlines passes the non-empty "
-    "check and becomes an empty password",
-)
 @pytest.mark.parametrize("password", ["secret\n", "\n\n"], ids=["trailing-newline", "only-newlines"])
 def test_a_password_ending_in_a_newline_is_set_exactly_or_refused(tmp_path: Path, password: str) -> None:
     done, calls, _ = _bootstrap(tmp_path, OMW_AGENT_PASSWORD=password)
@@ -267,12 +255,6 @@ def test_profiles_env_keeps_every_other_key_at_its_example_value(tmp_path: Path)
 
 
 @needs_openssl
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: profiles-env.sh starts by copying .env.example over the target, so running it on an "
-    "existing .env (README: 'first boot: fills the LIBRECHAT_* and LANGFUSE_* secrets') resets every "
-    "other key, the OMW passwords and API keys included, to the example values",
-)
 def test_profiles_env_on_an_existing_env_keeps_the_values_already_set(tmp_path: Path) -> None:
     target = tmp_path / ".env"
     target.write_text(
