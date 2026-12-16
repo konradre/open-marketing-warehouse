@@ -18,6 +18,7 @@ use this source".
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -165,6 +166,7 @@ JOBS: tuple[Job, ...] = (
     ),
 )
 JOB_NAMES = tuple(job.name for job in JOBS)
+ENV_PREFIX = "SCHEDULE__"
 SOURCES = tuple(dict.fromkeys(job.source for job in JOBS if job.source))
 INTRADAY_SOURCES = tuple(dict.fromkeys(job.source for job in JOBS if job.argv == ("today",)))
 """Sources with a ``today`` job: their sync log carries ``mode = 'today'`` rows, which the per-source
@@ -214,6 +216,7 @@ def configured_schedule() -> dict[str, Any]:
 
     The table is read whole only to find the names it carries (a misspelt job is refused by ``build_plan``);
     each job's value is then looked up on its own key, which dlt resolves from the environment before TOML.
+    Every ``SCHEDULE__<NAME>`` in the environment is also passed on, so a misspelt one is refused as well.
     """
     table = dlt.config.get("schedule", dict) or {}
     found = {str(name): value for name, value in dict(table).items()}
@@ -221,6 +224,11 @@ def configured_schedule() -> dict[str, Any]:
         value = dlt.config.get(f"schedule.{name}", str)
         if value is not None:
             found[name] = value
+    for key, value in os.environ.items():
+        if key.upper().startswith(ENV_PREFIX):
+            name = key[len(ENV_PREFIX) :].lower()
+            if name not in JOB_NAMES:
+                found.setdefault(name, value)
     return found
 
 

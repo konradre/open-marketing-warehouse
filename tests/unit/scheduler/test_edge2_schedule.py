@@ -174,11 +174,6 @@ def test_a_malformed_environment_value_is_refused_not_ignored(monkeypatch: pytes
         read_plan()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a misspelt SCHEDULE__<JOB> in the environment is silently ignored (configured_schedule only "
-    "looks up the known job names), while the same typo in [schedule] is refused; LinkedIn stays on",
-)
 def test_a_misspelt_job_in_the_environment_is_an_error_like_in_the_table(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
