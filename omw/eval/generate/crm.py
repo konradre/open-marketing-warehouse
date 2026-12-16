@@ -55,12 +55,24 @@ def _attribution(rng: Rng, probability: float, *keys: object) -> tuple[str, str,
     return ("", "webinar", "event", "q3_webinar") if key == "webinar" else attribution(key)
 
 
-def _stamps(created: datetime, deleted: bool = False) -> Row:
+def _stamps(created: datetime, deleted: bool = False, last: datetime | None = None) -> Row:
+    """A deleted record goes three days after it was created, or an hour after ``last`` (its last change)
+    when that comes later: Twenty records no change on a trashed record."""
+    gone = created + timedelta(days=3)
+    if last:
+        gone = max(gone, last + timedelta(hours=1))
     return {
         "created_at": created,
         "updated_at": created + timedelta(days=1),
-        "deleted_at": created + timedelta(days=3) if deleted else EPOCH,
+        "deleted_at": gone if deleted else EPOCH,
     }
+
+
+def _moved(rng: Rng, created: datetime, key: tuple[object, ...]) -> datetime:
+    """When an opportunity moves out of NEW: one to thirty days after it was created, never after the last
+    day of the calendar."""
+    last = datetime(END.year, END.month, END.day, 18, 0)
+    return min(created + timedelta(days=rng.integer(1, 30, *key, "moved_after")), last)
 
 
 def build_twenty(rng: Rng, world: World) -> None:
@@ -113,17 +125,22 @@ def build_twenty(rng: Rng, world: World) -> None:
             amount = rng.integer(4, 120, *key, "amount") * 500 if currency else 0
             created = datetime(day.year, day.month, day.day, rng.integer(8, 18, *key, "hour"), slot)
             own = _attribution(rng, 0.35, *key)
+            stage = rng.weighted(STAGES, *key, "stage")
             row = {
                 "source": "twenty",
                 "id": _uuid(3, number),
                 "name": f"{company['name']} - deal {number}",
-                "stage": rng.weighted(STAGES, *key, "stage"),
+                "stage": stage,
                 "amount": Decimal(amount),
                 "currency": currency,
                 "close_date": created + timedelta(days=45),
                 "company_id": company["id"],
                 "person_id": person["id"] if person else "",
-                **_stamps(created, deleted=rng.chance(0.05, *key, "deleted")),
+                **_stamps(
+                    created,
+                    deleted=rng.chance(0.05, *key, "deleted"),
+                    last=None if stage == "NEW" else _moved(rng, created, key),
+                ),
                 **dict(zip(FIELDS, own, strict=True)),
             }
             opportunities[row["id"]] = row
@@ -165,12 +182,11 @@ def _timeline(
     """Twenty's change feed for one opportunity: the creation, and the move out of NEW into the stage it
     holds today, one to thirty days later (never after the last day of the calendar).
 
-    The feed keeps the events of an opportunity that was deleted afterwards, as Twenty does; a few events
-    are themselves soft-deleted and must not show.
+    The feed keeps the events of an opportunity that was deleted afterwards, as Twenty does (``_stamps``
+    deletes it after its last event); a few events are themselves soft-deleted and must not show.
     """
     created: datetime = deal["created_at"]
-    last = datetime(END.year, END.month, END.day, 18, 0)
-    moved = min(created + timedelta(days=rng.integer(1, 30, *key, "moved_after")), last)
+    moved = _moved(rng, created, key)
     events = [("opportunity.created", "created", created, "", "")]
     if deal["stage"] != "NEW":
         events.append(("opportunity.updated", "updated", moved, "NEW", deal["stage"]))

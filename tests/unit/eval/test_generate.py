@@ -12,7 +12,7 @@ from omw.eval.generate import build_world
 from omw.eval.generate.rng import Rng, split
 from omw.eval.raw_schema import RAW_TABLES, columns, source_of
 from omw.eval.seed import SOURCES
-from omw.eval.world import END, SEP, START, Period, World
+from omw.eval.world import END, NOW, SEP, START, Period, World
 
 
 def _sums(world: World, table: str, keys: tuple[str, ...], column: str) -> dict[tuple[Any, ...], float]:
@@ -151,6 +151,19 @@ def test_unpaid_and_deleted_records_stay_out_of_the_agents_view(world: World) ->
     assert deleted and len(world.tables["twenty_pipeline"]) == len(world.raw["twenty___opportunities"]) - len(
         deleted
     )
+
+
+def test_a_deleted_opportunity_changes_nothing_after_it_is_deleted(world: World) -> None:
+    # Twenty records no stage update on a trashed record: every timeline event of an opportunity, the
+    # soft-deleted events included, happens before the opportunity was deleted.
+    events: dict[str, list[Any]] = defaultdict(list)
+    for event in world.raw["twenty___timeline_activities"]:
+        events[event["opportunity_id"]].append(event["happens_at"])
+    deleted = [row for row in world.raw["twenty___opportunities"] if row["deleted_at"].year > 1970]
+    assert deleted and all(events[row["id"]] for row in world.raw["twenty___opportunities"])
+    late = {row["id"]: row["deleted_at"] for row in deleted if max(events[row["id"]]) >= row["deleted_at"]}
+    assert late == {}
+    assert all(row["created_at"] < row["deleted_at"] < NOW for row in deleted)
 
 
 def test_a_note_on_two_records_is_two_activity_rows(world: World) -> None:
