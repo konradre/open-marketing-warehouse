@@ -65,6 +65,10 @@ report. A breakdown grain may undercount `core` (anonymised queries, GA4's `(oth
 
 **Restatement.** Platforms revise numbers after the fact (Meta for up to 28 days). Each sync re-fetches a
 rolling window and **replaces that `(source, report, window)` slice atomically** — never appends a duplicate.
+A day of the window that now comes back empty is cleared with it (`omw/sources/slices.py`); an account or
+property whose whole window comes back empty is a failed pull instead (§7), and keeps its rows. A LinkedIn
+creative day past the response cap is read in campaign batches and loads only when they add up to the
+account's own total for the day; otherwise the run fails (`docs/design/slices-options.md`, option A).
 
 **Backfill.** Oldest first, in 90-day chunks. Stop at the first failed chunk and keep the completed ones.
 
@@ -177,7 +181,12 @@ accident guard, not the boundary.
 
 **Post-sync checks** (written to `ops`):
 - Over-count: a breakdown grain may not exceed `core` by more than 1%.
-- Freshness per source: last successful sync within its budget. A dead token or a silent empty pull fails here.
+- Freshness per source: last successful sync within its budget. A dead token or a silent empty pull fails here:
+  a daily or weekly run in which a property, a customer, or an ad account running a live campaign loaded no
+  core rows writes no sync log row. Meta and LinkedIn read "live" from the entities the same run pulled:
+  LinkedIn from the campaigns' `status` (and the campaign groups' when pulled), Meta from the campaigns'
+  `effective_status` and schedule (and the ad sets' when pulled; Meta has no ended status). A run that pulls
+  no campaigns requires rows from every account.
 - Row-count sanity against the previous window.
 - Expiry: a credential with a recorded end date warns ahead of it and fails after it.
 
