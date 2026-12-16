@@ -149,11 +149,6 @@ def test_far_future_and_far_past_expiries_are_plain_day_counts() -> None:
 # --- LinkedIn's version window --------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: the LinkedIn api_version row warns from 2027-06-02 (121 days, 'months_left' rounds down) "
-    "while its own `expected` says 93 days and DEPLOY.md says three months before support ends",
-)
 def test_the_version_row_warns_inside_the_window_it_states() -> None:
     """DEPLOY.md: "the same check warns three months before the version leaves support". The row's
     ``expected`` is "the days ahead an expiry warns" (ops comment), so a warning may not start before it."""
