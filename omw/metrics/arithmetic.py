@@ -9,7 +9,8 @@ from omw.metrics.schema import Catalog
 
 
 def guard_divisions(expression: str) -> str:
-    """Wrap every divisor (a name or a parenthesised group) in ``nullIf(..., 0)``."""
+    """Wrap every divisor (a name or a parenthesised group, with any leading whitespace and unary sign) in
+    ``nullIf(..., 0)``."""
     out = []
     i = 0
     while i < len(expression):
@@ -19,8 +20,13 @@ def guard_divisions(expression: str) -> str:
             i += 1
             continue
         j = i + 1
-        while j < len(expression) and expression[j] == " ":
+        while j < len(expression) and expression[j].isspace():
             j += 1
+        start = j  # the divisor's own start: a leading unary sign belongs inside the guard
+        while j < len(expression) and expression[j] in "+-":
+            j += 1
+            while j < len(expression) and expression[j].isspace():
+                j += 1
         if j < len(expression) and expression[j] == "(":
             depth, k = 0, j
             while k < len(expression):
@@ -41,7 +47,7 @@ def guard_divisions(expression: str) -> str:
                     k += 1
                     if depth == 0:
                         break
-        out.append(f"/ nullIf({expression[j:k]}, 0)")
+        out.append(f"/ nullIf({expression[start:k]}, 0)")
         i = k
     return "".join(out)
 
