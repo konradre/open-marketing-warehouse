@@ -220,3 +220,31 @@ summed exactly). `omw eval report` (offline) is green with the same scores; `eva
 green; integration tests ran against a private ClickHouse stack. Work was split across parallel agents by
 area, each ordered most severe first; the integration gate found two follow-ups (the expected balance mart
 status, the bootstrap layout test), fixed in their own commits.
+
+## T24s — Slices design candidate (`t24-slices-design`)
+
+Based on `t23-round2-fixes`. Local only; a **candidate for an operator ruling**, not merged without one. The
+options, what each can still lose or keep stale, their API cost, the rejected findings and the questions for
+the ruling are in `docs/design/slices-options.md`.
+
+**Ported from `t19r3-fix-slices` (285d1e9):** clearing rows (`omw/sources/slices.py`): a re-pulled day found
+empty is deleted with its slice through dlt's `hard_delete`, in the same load; a whole slice (property,
+customer, account) found empty is a failed pull instead, checked per slice (`run_then_log(per=...)`), with the
+campaign-level live gate for Meta and LinkedIn. r3's ads/creatives gate is the branch's last commit, alone.
+
+**Chosen for the LinkedIn capped day: option A.** A day split by campaign loads only when its batches add up
+against references that did not choose them: no creative twice, at least the cut-off response's rows and
+every creative it named, and the account's own impressions, clicks and cost for the day (`pivot=ACCOUNT`,
+one request per split day). Otherwise `SplitDayError` fails the run and nothing of it loads. Option B
+(creative-grain replacement) is written up, not built.
+
+**Also fixed:** Search Console reads a property listed twice once and refuses a bare string; the demo
+restatement report counts a cleared day as restated to zero.
+
+**Strict xfails.** Passing: #31, #81 (four), #82, #117 and ten round-1 slice tests. Left: #10 (three) and #12,
+which ask which days a Google Ads window holds, not how it is replaced; and the eight round-1 xfails outside
+slices. The LinkedIn integration test's restated runs now answer the whole window with the revised day
+replaced (a one-day answer for a 7-day window clears the other days, as it should).
+
+**Tests.** 4519 passed, 6 skipped, 12 xfailed; ruff, ruff format, mypy green; integration tests ran against a
+private ClickHouse stack. `omw eval report` (offline) is green and leaves `eval/` unchanged.

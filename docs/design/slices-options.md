@@ -166,15 +166,16 @@ behaviour that r2 and r3 already fixed (a batch claims no day) and pass under ei
 The commit `feat(slices): paused ads or creatives make an idle account (r3's gate, droppable)` adds, when the
 run pulls them beside the campaigns, an ads level (Meta: one ad `effective_status` `ACTIVE`) and a creatives
 level (LinkedIn: one creative `intendedStatus` `ACTIVE`) to the live gate. It touches only
-`omw/pipelines/meta_ads.py`, `omw/pipelines/linkedin_ads.py` and their tests. To drop it, `git revert` that
-commit; nothing else depends on it.
+`omw/pipelines/meta_ads.py`, `omw/pipelines/linkedin_ads.py`, their tests and one sentence of DESIGN.md §7.
+It is the last commit on the branch and nothing else depends on it: drop it before merging, or `git revert`
+it after. With it, the full gate is green; without it, ruff, mypy, the unit suite and the LinkedIn, Meta
+and slices integration modules are green (the other integration modules do not touch it).
 
 What it buys: an account whose campaigns are live but whose every ad or creative is paused or disapproved
 may come back empty without failing the run. What it costs: ads and creatives are paused far more often than
 campaigns, so more accounts are judged idle; an account whose ads were all paused today but delivered
 earlier in the window no longer raises an alarm when an outage empties its window (its rows are kept, not
-lost). DESIGN.md §7 on this branch describes the campaign-level gate only; the commit adds the ads and
-creatives levels to it.
+lost).
 
 ## 5. Strict xfails
 
