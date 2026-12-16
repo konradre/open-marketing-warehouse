@@ -4,9 +4,11 @@
 
 Checks the pinned ``LinkedIn-Version`` first: warns within three months of its sunset, refuses after it.
 A window in which a live account loaded no campaign analytics fails the run and logs no sync. An account is
-live when one of the campaigns the same run pulled has status ``ACTIVE`` (LinkedIn sets ``COMPLETED`` once a
-campaign's schedule ends) and, when the run pulled the campaign groups too, one of its groups has status
-``ACTIVE`` (a campaign keeps reading ``ACTIVE`` inside a paused group); when it pulled the creatives, one of
+live when one of the campaigns the same run pulled has status ``ACTIVE`` and a run schedule that reaches
+into the window (a campaign scheduled to start after it reads ``ACTIVE`` and cannot deliver; one whose
+schedule ended before it should read ``COMPLETED``, and its end is read as well) and, when the run pulled the
+campaign groups too, one of its groups is held to the same test (a campaign keeps reading ``ACTIVE`` inside a
+paused group); when it pulled the creatives, one of
 its creatives has ``intendedStatus`` ``ACTIVE``. Any other account (every campaign, group or creative paused,
 completed or otherwise stopped) may come back empty and is still a sync; a run that does not pull the
 campaigns requires analytics from every account.
@@ -18,7 +20,7 @@ import argparse
 import logging
 import sys
 from collections.abc import Callable, Collection, Mapping, Sequence
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +31,7 @@ from omw.pipelines.marts import SQL_DIR, apply_marts, raw_table_exists
 from omw.pipelines.sync_log import run_then_log
 from omw.sources.linkedin_ads import LINKEDIN_VERSION, RE_PULL_DAYS, SOURCE_NAME, check_version, linkedin_ads
 from omw.sources.linkedin_ads.version import VersionExpiredError
+from omw.sources.windows import Window, trailing_window
 
 log = logging.getLogger(__name__)
 
@@ -46,9 +49,26 @@ class EmptyWindowError(RuntimeError):
     and the account's earlier rows stay as they were."""
 
 
-def is_live_campaign(campaign: Mapping[str, Any]) -> bool:
-    """A campaign or a campaign group that may deliver."""
-    return str(campaign.get("status") or "") in LIVE_CAMPAIGN_STATUSES
+_NO_STAMP = datetime(1970, 1, 1, tzinfo=UTC)
+"""What ``shape_campaign`` writes for a schedule bound LinkedIn left out."""
+
+
+def _day(value: Any) -> date | None:
+    """The UTC day of a run-schedule bound; ``None`` when the schedule has none."""
+    if isinstance(value, datetime):
+        return None if value <= _NO_STAMP else value.astimezone(UTC).date()
+    return value if isinstance(value, date) else None
+
+
+def is_live_campaign(campaign: Mapping[str, Any], window: Window | None = None) -> bool:
+    """A campaign or a campaign group that may deliver: ``ACTIVE``, and (with ``window``) its run schedule
+    neither ends before the window nor starts after it."""
+    if str(campaign.get("status") or "") not in LIVE_CAMPAIGN_STATUSES:
+        return False
+    if window is None:
+        return True
+    start, end = _day(campaign.get("run_start")), _day(campaign.get("run_end"))
+    return not (end is not None and end < window.start) and not (start is not None and start > window.end)
 
 
 def is_live_creative(creative: Mapping[str, Any]) -> bool:
@@ -56,13 +76,19 @@ def is_live_creative(creative: Mapping[str, Any]) -> bool:
     return str(creative.get("intended_status") or "") in LIVE_CAMPAIGN_STATUSES
 
 
-def live_tests(pulled: Collection[str]) -> dict[str, Callable[[Mapping[str, Any]], bool]]:
+def live_tests(
+    pulled: Collection[str], window: Window | None = None
+) -> dict[str, Callable[[Mapping[str, Any]], bool]]:
     """The ``live`` resources of ``run_then_log``: the campaigns, and the campaign groups and the creatives
     each when the run pulls it beside the campaigns. Without the campaigns nothing is gated, and every account
-    must load analytics."""
-    tests: dict[str, Callable[[Mapping[str, Any]], bool]] = {"campaigns": is_live_campaign}
+    must load analytics. With ``window``, a campaign or group scheduled outside it is not live."""
+
+    def schedule(row: Mapping[str, Any]) -> bool:
+        return is_live_campaign(row, window)
+
+    tests: dict[str, Callable[[Mapping[str, Any]], bool]] = {"campaigns": schedule}
     if "campaigns" in pulled and "campaign_groups" in pulled:
-        tests["campaign_groups"] = is_live_campaign
+        tests["campaign_groups"] = schedule
     if "campaigns" in pulled and "creatives" in pulled:
         tests["creatives"] = is_live_creative
     return tests
@@ -104,12 +130,13 @@ def run_daily(
         log.warning("loading a pending package from an earlier run first")
         pipeline.load()
     source = linkedin_ads(today=today, days=days, version=version, leads=leads, **source_kwargs)
+    window = source_kwargs.get("window") or trailing_window(today or date.today(), days)
     sync = run_then_log(
         pipeline,
         source,
         require_rows="ad_analytics" if fail_on_empty else None,
         per="account_id",
-        live=live_tests(set(source.resources.selected)),
+        live=live_tests(set(source.resources.selected), window),
     )
     counts = sync.counts
     if sync.empty:

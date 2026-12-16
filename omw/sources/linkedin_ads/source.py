@@ -184,7 +184,13 @@ def linkedin_ads(
     """
     if not account_ids:
         raise ValueError("linkedin_ads needs at least one account id (sources.linkedin_ads.account_ids)")
-    accounts = [str(a) for a in account_ids]
+    if isinstance(account_ids, str):
+        raise ValueError("linkedin_ads takes account_ids as a list, not a single string")
+    # An account listed twice would be fetched twice into one load, and delete-insert keeps both copies of
+    # every row: each one is read once.
+    accounts = list(dict.fromkeys(str(a).strip() for a in account_ids))
+    if not all(accounts):
+        raise ValueError("linkedin_ads account_ids has a blank id (a trailing comma?)")
     if auth is None:
         if not (client_id and client_secret and refresh_token):
             raise ValueError(
