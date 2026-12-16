@@ -220,3 +220,103 @@ summed exactly). `omw eval report` (offline) is green with the same scores; `eva
 green; integration tests ran against a private ClickHouse stack. Work was split across parallel agents by
 area, each ordered most severe first; the integration gate found two follow-ups (the expected balance mart
 status, the bootstrap layout test), fixed in their own commits.
+
+## T24 — Independent review of T21-T23 (`t24-review`)
+
+Based on `t23-round2-fixes`. Local only. A sceptical review of everything on the branch that is not on
+`main`: T21's merges, T22's Stripe lifecycle and T23's round-2 fixes. Parallel agents reviewed it by area:
+eval truth, Stripe, campaign keys with metrics and eval tools, removed tests with xfails, and the T23 fix
+commits. Two more reviewed the round-1 (`t19-fix-*`) commits T21 merged. Each finding was reproduced before
+it was fixed. Every fix has a test that failed before it and passes after.
+
+**Re-checked and confirmed.**
+- **Eval ground truths.** `opportunities_by_campaign_q3`, `unattributed_pipeline_usd_q3` and
+  `pipeline_cac_by_campaign_usd_q3` were recomputed from the raw Twenty and ad rows, outside `truth.py`. They
+  match.
+- **The rest of `eval/questions.json`.** Every other change since `4dd19be` is float noise. T22's 135
+  active subscriptions and 9451 USD follow from the generator's customers.
+- **Bug #7 (exact Decimal money).** Correct.
+- **T22's Stripe lifecycle.** Status, `canceled_at`, `cancel_at`, `cancel_at_period_end` and `ended_at` at
+  the world's today match Stripe's documented semantics. The shaper reads the item-level period first.
+- **Tests T23 removed or rewrote.** All seven removals and the #90 correction are justified against the
+  upstream APIs and DESIGN.md §4. So are the three tests T23 changed outside the verdict list. No other
+  assertion was loosened.
+- **Strict xfails.** All 29 were strict, and each failed for the bug its reason names.
+- **SQL guard and the agent user.** The guard fixes open no bypass. The `agent` user's grants and profile
+  are as on `main`.
+
+**Fixed (one commit each).**
+- **Generator: notes and tasks.** A note or task attached to a company could still name one created after it
+  (#100 was only half fixed: the default seed drew none, 29 of seeds 1-30 do). Published answers are
+  unchanged.
+- **Eval README.** The "corrections to the ground truth" table did not list T23's three changed answers.
+- **Eval `by()`.** It summed floats row by row while `total()` used the compensated sum.
+- **Compiler time zones (regression from #54).** It read the wall clock for Stripe and Twenty even when the
+  caller pinned `today`, so eval answers depended on the date they ran. `compile_request` gains `utc_today`.
+- **T21 campaign keys.** An old ASCII slug that two names shared (`Promo ü`, `Promo` → `promo`) was handed
+  to new campaigns, joining another campaign's spend. "Keeps its name" now compares slugs.
+- **Demo partial record (safety regression from 6196c73).** A failed first load with nothing landed recorded
+  an empty partial fingerprint. A later eval seed then read as the demo's own, and `demo load` or `demo drop`
+  removed it without `--force`. A daily sync could also mark a failed first load complete. The record now
+  names its snapshot. It never covers an empty fingerprint or a seeded warehouse.
+- **Scheduler fixture mode (T23 left this open).** It resumes a failed daily sync and records its own
+  partial loads.
+- **Backup restore (#104 came back on failure).** A restore that failed after the drops lost the newer
+  backups' records. They are now written back first.
+- **`omw check` wording.** It said a switched-off source named with `--source` was "left out of the
+  checks", then ran its rules (round 1 pins that it is checked). The warning and the README now say only
+  freshness and expiry are skipped.
+- **Eval scoring.** Three fixes contradicted each other or were incomplete:
+  - a label of spaces beside a value scored `wrong_number` (#24 against #17);
+  - a 5000-digit `limit` escaped as `ValueError` (#38);
+  - the truth's top-N tie used `==` while the scorer used its tolerance (#19 against #20);
+  - two truth labels that differ only by case made every label case-exact (#22).
+- **Id lists.**
+  - T23 removed #13 and #83 as test_wrong while the round-1 Search Console xfail called the same
+    behaviour a bug.
+  - Meta's pipeline split `account_ids = "act_123"` into characters.
+  - Search Console loaded a property listed twice twice.
+  - `omw.sources.ids.id_list` now reads all four sources. Both Search Console xfails pass and lose their
+    markers, and #13 and #83 are restored.
+- **Meta replay (#32).** It answered a multi-day run with its first day. It now answers 400, and the test
+  is restored.
+- **Expiry warning window.** A negative `checks.expiry_warn_days` silenced every warning; it now reads as 0.
+- **Docs.**
+  - The Stripe key needs read access to events.
+  - `cancel_at_period_end` also covers a canceled subscription.
+  - The Meta leads `date` is in the account's time zone, not UTC.
+  - `run_backfill` raises when a pending package fails again.
+
+**Refuted or by design.**
+- The scheduler flock is released when the scheduler crashes. Two `--once` runs exit 0 and a second loop
+  exits 1.
+- The checks source filter still covers every enabled source in the hourly sweep.
+- Freshness ignoring backfill rows does not clash with the intraday `mode = 'today'` rows.
+- Google Ads ids are stored without dashes as before.
+- Bootstrap passwords: `&`, `\`, `/`, `'`, `$()`, backticks and a trailing newline all stay literal.
+- The Twenty dedup keys on `updatedAt`.
+- Stripe: past churn as `canceled_at == ended_at` is an immediate cancellation. Terminal events winning a
+  tie is safe, because Stripe never reactivates a canceled subscription.
+- The over-count threshold is 1%.
+- Leads already loaded under the UTC date are moot: no real account is connected yet.
+- Extra zero or empty rows in a metrics answer are not a difference by design.
+
+**Left open.**
+- **Stripe deleted customers.** A deleted customer loaded earlier stays in `raw.stripe___customers` with
+  `deleted = false`: the hourly merge leaves deletions out and removes no row. No mart reads the column.
+- **Twenty soft deletes.** If Twenty does not bump `updatedAt` on a soft delete, the two copies tie in the
+  dedup. This cannot be checked offline.
+- **Scheduler same-second attempts.** `runs.py` picks a slot's latest attempt by a whole-second
+  `started_at`. With `retry_minutes = 0`, two attempts can tie (not reproduced).
+- **Search Console pages trap.** The operator should confirm whether Google drops anonymised queries when
+  results are grouped by page alone.
+- **Generator: deleted deals.** It attaches notes and tasks to deals already deleted. This is the existing
+  round-1 strict xfail, and fixing it moves seed data.
+- **Disabled sources in `omw check`.** Without `--source`, it still runs the over-count and row-count rules
+  for disabled sources (round 1 pins `sources=None`).
+- **Slices.** Not touched; awaits the operator's ruling.
+
+**Tests.** 4429 passed, 6 skipped, 27 xfailed (T23: 4395 passed, 29 xfailed). The 27 strict xfails are
+11 deferred slices and 16 round-1. ruff, ruff format and mypy are green. The integration tests ran against
+a private ClickHouse stack. `omw eval report` (offline) is green with the same scores, and
+`eval/questions.json` and `eval/results/scripted.json` are unchanged.
