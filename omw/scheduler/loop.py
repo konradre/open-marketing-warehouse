@@ -53,10 +53,23 @@ def heartbeat_path() -> Path:
     return Path(os.environ.get("OMW_HEARTBEAT") or Path(tempfile.gettempdir()) / "omw-scheduler.heartbeat")
 
 
+_unwritable: set[Path] = set()
+
+
 def beat(path: Path | None) -> None:
-    if path is not None:
+    """Touch the heartbeat file. Never raises: a heartbeat that cannot be written must not stop the tick or
+    kill a running job; ``omw schedule health`` reports the stale file, which is what the beat is for."""
+    if path is None:
+        return
+    try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
+    except OSError as exc:
+        if path not in _unwritable:  # said once per path, not every 15 seconds
+            _unwritable.add(path)
+            log.error("cannot write the heartbeat %s (the health check will fail): %s", path, exc)
+    else:
+        _unwritable.discard(path)
 
 
 def subprocess_launcher(

@@ -271,12 +271,6 @@ def test_a_daily_job_that_crashes_on_two_days_running_alerts_on_both(
 # --- what must never break the loop ------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: subprocess_launcher touches the heartbeat between waits without guarding it; a heartbeat "
-    "path that cannot be written raises out of launch(), whose finally then terminates a healthy job, "
-    "and the loop records it as crashed",
-)
 def test_a_heartbeat_that_cannot_be_written_does_not_kill_a_running_job(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -288,11 +282,6 @@ def test_a_heartbeat_that_cannot_be_written_does_not_kill_a_running_job(
     assert not FakeProcess.instances[0].terminated and not FakeProcess.instances[0].killed
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: Scheduler.tick beats the heartbeat outside any guard; a heartbeat path that cannot be "
-    "written raises out of tick() before any due job starts, and run() dies with it",
-)
 def test_a_heartbeat_that_cannot_be_written_does_not_stop_the_tick(
     store: MemoryStore, notifier: Notifier, tmp_path: Path
 ) -> None:
