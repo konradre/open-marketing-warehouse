@@ -35,7 +35,7 @@ def _int(value: Any) -> int:
 
 def _attribution(obj: Mapping[str, Any]) -> dict[str, str]:
     metadata = obj.get("metadata") or {}
-    return {key: str(metadata.get(key, "")) for key in ATTRIBUTION_KEYS}
+    return {key: "" if metadata.get(key) is None else str(metadata[key]) for key in ATTRIBUTION_KEYS}
 
 
 def _attribution_columns() -> dict[str, TColumnSchema]:

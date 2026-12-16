@@ -31,14 +31,6 @@ def _client(page_limit: int = 100) -> StripeClient:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: _attribution turns a null metadata value into the text 'None', so the row carries the "
-        "attribution key 'None' (attributed = true in marts.stripe_revenue) instead of an empty, "
-        "unattributed value"
-    ),
-)
 @pytest.mark.parametrize("shape", [shape_customer, shape_subscription, shape_invoice])
 def test_a_null_metadata_value_is_empty_not_the_text_none(shape: Any) -> None:
     row = shape({"id": "x_T_NULLMETA", "metadata": {key: None for key in ATTRIBUTION_KEYS}})
