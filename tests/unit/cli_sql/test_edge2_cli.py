@@ -285,11 +285,6 @@ def test_set_help_names_every_campaign_source(capsys: pytest.CaptureFixture[str]
     assert "meta_ads, google_ads or linkedin_ads" in out
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: campaign-keys set accepts an empty native id and writes a manual row no campaign can match "
-    "(loaded_campaigns skips empty ids), the same silent no-op the round-1 source fix closed",
-)
 def test_set_refuses_an_empty_native_id(world: StatefulWarehouse) -> None:
     world.keys_table = True
     try:
@@ -300,12 +295,6 @@ def test_set_refuses_an_empty_native_id(world: StatefulWarehouse) -> None:
     assert world.rows == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: campaign-keys set and list on a warehouse without marts.campaign_keys (before "
-    "`python -m omw.metrics.setup` or the first ad sync) raise the driver's UNKNOWN_TABLE error out of "
-    "main; sync creates the table itself",
-)
 @pytest.mark.parametrize(
     "argv", [["campaign-keys", "set", "meta_ads", "1", "widgets_q4"], ["campaign-keys", "list"]]
 )
@@ -326,11 +315,6 @@ def test_set_and_list_before_the_mapping_table_exists_end_with_an_exit_code(
 # --- the tab-separated output -------------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a campaign name holding a tab or a newline is printed raw, so list and sync --dry-run emit "
-    "rows with extra columns or split one mapping over two lines",
-)
 @pytest.mark.parametrize("name", ["Widgets\tQ4", "Widgets\nQ4"])
 def test_each_printed_mapping_is_one_line_with_a_fixed_number_of_fields(
     world: StatefulWarehouse, capsys: pytest.CaptureFixture[str], name: str
@@ -347,11 +331,6 @@ def test_each_printed_mapping_is_one_line_with_a_fixed_number_of_fields(
 # --- --source that names nothing ----------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: campaign-keys sync [--dry-run] --source takes any string; a typo (meta-ads) or a source "
-    "with no campaigns (stripe) does nothing and warns 'no campaign entities loaded yet', exit 0",
-)
 @pytest.mark.parametrize("dry", [[], ["--dry-run"]])
 @pytest.mark.parametrize("source", ["meta-ads", "stripe"])
 def test_sync_source_must_be_a_campaign_source(world: StatefulWarehouse, dry: list[str], source: str) -> None:
@@ -416,12 +395,6 @@ def test_check_with_configured_budgets_leaves_out_a_source_switched_off(
     assert _checked(caplog) == {"meta_ads", "ga4"}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: without [checks.freshness_hours], omw check passes budgets=None to run_checks, which falls "
-    "back to every default source: a source whose jobs are all off fails 'never synced' and omw check "
-    "exits 1 (README: 'A source whose jobs are all \"off\" in [schedule] is left out of the checks')",
-)
 def test_check_without_configured_budgets_also_leaves_out_a_source_switched_off(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -444,11 +417,6 @@ def test_check_writes_exactly_the_results_it_logs(
     assert any("0 pass, 0 warn, 1 fail" in r.getMessage() for r in caplog.records)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: omw check --source takes any string; a typo (meta-ads) filters every result away, runs no "
-    "check and exits 0, so a cron or systemd unit calling it reports success forever",
-)
 def test_check_source_that_names_no_source_is_not_a_silent_pass(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

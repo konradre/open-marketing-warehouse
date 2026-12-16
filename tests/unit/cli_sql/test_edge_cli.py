@@ -273,9 +273,6 @@ def test_set_writes_one_manual_row_with_an_empty_name_by_default(monkeypatch: py
     assert rows[0][:5] == ["google_ads", "123", "widgets_q4", "", "manual"]
 
 
-@pytest.mark.xfail(
-    strict=True, reason="BUG: an empty key raises ValueError out of main (traceback, no exit code)"
-)
 @pytest.mark.parametrize("key", ["", "   "])
 def test_set_with_an_empty_key_fails_with_an_exit_code_not_a_traceback(
     monkeypatch: pytest.MonkeyPatch, key: str

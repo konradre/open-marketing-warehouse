@@ -246,6 +246,8 @@ def set_campaign_key(
     """A manual mapping row. It outranks any derived row and survives every later sync."""
     if not campaign_key.strip():
         raise ValueError("campaign_key must not be empty")
+    if not native_id.strip():
+        raise ValueError("native_id must not be empty: no campaign has an empty id")
     client.insert(
         CAMPAIGN_KEYS,
         [[source, native_id, campaign_key, campaign_name, "manual", instant()]],
