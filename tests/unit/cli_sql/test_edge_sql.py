@@ -280,9 +280,6 @@ def test_the_ops_objects_granted_to_the_agent_are_views_the_checks_create() -> N
         assert ops_created[name].startswith("CREATE OR REPLACE VIEW"), name
 
 
-@pytest.mark.xfail(
-    strict=True, reason="BUG: the ops database COMMENT says the agent reads ops.freshness only"
-)
 def test_the_ops_database_comment_names_every_ops_object_the_agent_reads() -> None:
     """The agent lists databases with their comments. ``ops`` says which of its objects the agent may read,
     so it must name every one the grants give it."""
@@ -328,10 +325,6 @@ def test_every_table_has_an_order_by_and_every_ops_table_a_retention(path: Path)
                 assert re.search(r"\bTTL \w+ \+ INTERVAL \d+ DAY\b", stmt), (path.name, stmt[:80])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: ops.check_verdicts / ops.freshness comments omit intraday_freshness and linkedin_ads/twenty",
-)
 def test_agent_readable_ops_comments_list_every_check_and_source_they_hold() -> None:
     """The agent reads column comments as the closed list of values. ``check`` in ``ops.check_verdicts`` also
     holds ``intraday_freshness`` (T16), and ``ops.freshness`` holds a row for every source with a budget."""

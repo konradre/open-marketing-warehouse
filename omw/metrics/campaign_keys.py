@@ -188,8 +188,15 @@ def set_campaign_key(
     )
 
 
+def _string_literal(value: str) -> str:
+    """``value`` as one ClickHouse string literal: backslash and quote escaped, so it cannot end early."""
+    escaped = value.replace("\\", "\\\\").replace("'", "\\'")
+    return f"'{escaped}'"
+
+
 def list_campaign_keys(client: Warehouse, source: str | None = None) -> list[list[Any]]:
-    where = f" WHERE source = '{source}'" if source else ""
+    """Every mapping row, or only ``source``'s; ``source`` is user input and stays one string literal."""
+    where = f" WHERE source = {_string_literal(source)}" if source else ""
     return [
         list(row)
         for row in client.query(

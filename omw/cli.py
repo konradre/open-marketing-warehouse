@@ -25,6 +25,7 @@ from omw.checks.runner import apply_ops_sql, run_checks
 from omw.demo.cli import add_parser as add_demo_parser
 from omw.eval.cli import add_parser as add_eval_parser
 from omw.metrics.campaign_keys import (
+    CAMPAIGN_TABLES,
     Action,
     PlannedKey,
     list_campaign_keys,
@@ -127,7 +128,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         "write nothing",
     )
     set_parser = actions.add_parser("set", help="map one campaign by hand; outranks the derived key")
-    set_parser.add_argument("source_name", metavar="source", help="meta_ads, google_ads or linkedin_ads")
+    campaign_sources = [table.source for table in CAMPAIGN_TABLES]
+    set_parser.add_argument(
+        "source_name",
+        metavar="source",
+        choices=campaign_sources,  # a source with no campaign table would write a row no campaign matches
+        help=", ".join(campaign_sources[:-1]) + " or " + campaign_sources[-1],
+    )
     set_parser.add_argument("native_id", help="the campaign id as the platform reports it")
     set_parser.add_argument("campaign_key", help="the cross-platform key, for example widgets_q4")
     set_parser.add_argument("--name", help="human-readable campaign name for the key")
