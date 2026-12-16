@@ -100,9 +100,7 @@ def _target(name: str) -> str:
 
 
 def _ident(database: str, table: str) -> str:
-    name = table.replace("\\", "\\\\").replace(
-        "`", "``"
-    )  # ClickHouse reads a backslash as an escape here too
+    name = table.replace("\\", "\\\\").replace("`", "``")  # a backslash escapes in a quoted name too
     return f"`{database}`.`{name}`"
 
 
