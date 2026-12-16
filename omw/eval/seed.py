@@ -60,6 +60,14 @@ def seeded(client: Warehouse) -> bool:
     return bool(client.query(f"EXISTS TABLE {MARKER}").result_rows[0][0])
 
 
+def interrupted(found: dict[str, str]) -> bool:
+    """Whether the raw tables found are what a seed that failed during its load leaves: the first tables of
+    ``RAW_TABLES``, created one after the other, and nothing else. The marker is written last, so a failed
+    seed has none, yet those tables are its own."""
+    names = set(found)
+    return bool(names) and names == set(list(RAW_TABLES)[: len(names)])
+
+
 def drop(client: Warehouse) -> int:
     """Remove every raw table and marts view of the seven sources, the campaign keys, their check results
     and the marker. Returns how many objects went."""
@@ -155,7 +163,7 @@ def write_campaign_keys(client: Warehouse, world: World) -> None:
 def seed(client: Warehouse, world: World, force: bool = False) -> SeedReport:
     """Replace the warehouse's source data with ``world``. ``client`` is the pipeline user."""
     foreign = _existing(client, "raw")
-    if foreign and not seeded(client) and not force:
+    if foreign and not seeded(client) and not interrupted(foreign) and not force:
         raise SeedRefusedError(
             f"raw holds {len(foreign)} source tables this seed did not create (for example "
             f"raw.{sorted(foreign)[0]}); seeding would replace them. Pass force to do it anyway."

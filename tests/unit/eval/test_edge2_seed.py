@@ -77,12 +77,6 @@ def test_a_seed_that_fails_half_way_raises_and_leaves_no_marker_claiming_success
     assert 0 < len(warehouse.objects["raw"]) < len(RAW_TABLES)  # half a load is on disk
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: drop() removes the marker before the load and only seed()'s last step writes it again, "
-    "so after a failed load the seed's own half-loaded tables count as foreign data and a plain re-run "
-    "is refused ('raw holds N source tables this seed did not create')",
-)
 def test_a_seed_that_failed_half_way_can_be_run_again_without_force(world: World, offline: None) -> None:
     """The guard protects source data the seed "did not seed itself" (``seed.py``); the tables a failed
     seed left behind are its own."""
