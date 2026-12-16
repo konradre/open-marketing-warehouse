@@ -268,6 +268,8 @@ def parts(rng: Rng, day_: Day, weights: list[float], *keys: object) -> list[Day]
     """A campaign day shared out over the members of a breakdown."""
     impressions = split(day_.impressions, rng.jitter(weights, 0.15, *keys, "impressions"))
     clicks = split(day_.clicks, rng.jitter(weights, 0.25, *keys, "clicks"))
+    if day_.clicks <= day_.impressions and any(c > i for c, i in zip(clicks, impressions, strict=True)):
+        clicks = split(day_.clicks, [float(i) for i in impressions])  # by what each was shown: never above it
     cents = split(day_.cents, rng.jitter(weights, 0.25, *keys, "cost"))
     conversions = split(day_.conversions, rng.jitter(weights, 0.3, *keys, "conversions"))
     return [Day(*values) for values in zip(impressions, clicks, cents, conversions, strict=True)]
