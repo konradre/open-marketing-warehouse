@@ -118,10 +118,6 @@ def test_no_headers_at_all_is_zero_utilisation_and_no_sleep() -> None:
     assert recorder.sleeps == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a NaN usage metric becomes the peak; sleep_for(nan) then sleeps max_sleep_seconds",
-)
 def test_a_nan_metric_does_not_force_the_maximum_sleep() -> None:
     pacer, recorder = _pacer(slow_at=75, stop_at=95, max_sleep_seconds=300)
     pacer.apply(pacer.check(200, {APP_USAGE: '{"call_count": NaN, "total_time": 40}'}))
