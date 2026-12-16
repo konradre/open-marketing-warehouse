@@ -218,9 +218,11 @@ no longer matches the seed.
 |---|---|---|---|
 | `active_subscriptions` | 130 | 135 | The generator loaded five subscriptions as `canceled` although their churn day (19 October to 26 December 2026) comes after the world's today. A cancellation that is only scheduled is not one yet: Stripe keeps the subscription `active`, with `canceled_at` (when it was asked for) and `cancel_at` (when it takes effect) set, and `ended_at` empty. The five are now generated that way (thread T22). |
 | `active_subscription_prices_usd` | 9005 | 9451 | The same five: four of them are dollar subscriptions, at 49, 249, 49 and 99 USD a month. |
+| `opportunities_by_campaign_q3` | (none) 39, abm_tier_1 11, brand_search 7, gadgets_launch 11, lead_gen_ebook 11, widgets_prospecting 14 | (none) 45, abm_tier_1 10, brand_search 5, gadgets_launch 8, lead_gen_ebook 12, widgets_prospecting 13 | The generator let a deal name a company or contact created after it, and so inherit that record's campaign key. A deal now names only records that exist when it is created (thread T23, round-2 bug #99). |
+| `unattributed_pipeline_usd_q3` | 1,100,000 | 1,178,500 | The same deals: those that lost a later record's key are now unattributed. |
+| `pipeline_cac_by_campaign_usd_q3` | brand_search 4043.75, gadgets_launch 7384.39, lead_gen_ebook 3695.73, widgets_prospecting 8468.04 | brand_search 8087.5, gadgets_launch 9845.85, lead_gen_ebook 3359.76, widgets_prospecting 9173.71 | The same deals: fewer or more opportunities per key, the same spend. |
 
-No other question's answer changed: the churn day still stops the renewals, so every invoice, refund and
-balance transaction is as before. `marts.stripe_subscriptions` now also exposes `cancel_at`,
+The T22 change touched no invoice, refund or balance transaction: the churn day still stops the renewals. `marts.stripe_subscriptions` now also exposes `cancel_at`,
 `cancel_at_period_end` and `ended_at`, and its comments say that `canceled_at` is set on an active
 subscription whose cancellation is scheduled.
 
