@@ -394,11 +394,6 @@ def test_restoring_an_older_backup_brings_back_its_data_and_lists_it(stack: SqlS
     assert stack.logged()[-1][1:3] == (older.name, "restored")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: listing reads only the restored manifest, so after restoring an older backup every newer "
-    "backup drops out of `omw backup list` although its file is on disk",
-)
 def test_after_restoring_an_older_backup_the_newer_one_is_still_listed(stack: SqlStack) -> None:
     older = backup.create(stack, now=datetime(2026, 11, 17, 6, 0, tzinfo=UTC))
     newer = backup.create(stack, now=datetime(2026, 11, 18, 6, 0, tzinfo=UTC))

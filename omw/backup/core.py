@@ -271,12 +271,49 @@ def _compare(client: Warehouse, drill: Drill) -> None:
             drill.problems.append(f"{database}.{table}: {found} rows restored, the manifest says {expected}")
 
 
+def _records(client: Warehouse) -> tuple[list[list[Any]], list[list[Any]]]:
+    """The live manifest and log rows (times as epoch seconds), read before a restore replaces ``ops``."""
+    try:
+        manifest = client.query(
+            f"SELECT backup, toUnixTimestamp(taken_at), database_name, table_name, kind, rows FROM {MANIFEST}"
+        ).result_rows
+        events = client.query(
+            f"SELECT toUnixTimestamp(at), backup, event, tables, rows, bytes, detail FROM {BACKUP_LOG}"
+        ).result_rows
+    except Exception as exc:  # noqa: BLE001 - the list of newer backups is a courtesy, the restore goes on
+        log.warning(
+            "cannot read the backup records before the restore, newer backups will not be listed: %s", exc
+        )
+        return [], []
+    return [list(row) for row in manifest], [list(row) for row in events]
+
+
+def _put_back(client: Warehouse, manifest: list[list[Any]], events: list[list[Any]]) -> None:
+    """Re-insert the records of the backups the restored ``ops`` does not know: the ones made after the
+    restored backup, whose files are still on disk. The restored manifest and log stay as they are."""
+    try:
+        known = {str(row[0]) for row in client.query(f"SELECT DISTINCT backup FROM {MANIFEST}").result_rows}
+        newer = [[row[0], _utc(row[1]), *row[2:]] for row in manifest if str(row[0]) not in known]
+        if newer:
+            client.insert(MANIFEST, newer, column_names=MANIFEST_COLUMNS)
+        logged = [[_utc(row[0]), *row[1:]] for row in events if str(row[1]) not in known]
+        if logged:
+            client.insert(BACKUP_LOG, logged, column_names=LOG_COLUMNS)
+    except Exception as exc:  # noqa: BLE001 - the restore itself succeeded
+        log.warning("cannot put back the records of the newer backups: %s", exc)
+
+
+def _utc(epoch: Any) -> datetime:
+    return datetime.fromtimestamp(int(epoch), tz=UTC)
+
+
 def restore(client: Warehouse, name: str, force: bool = False) -> Drill:
     """Replace ``raw``, ``marts`` and ``ops`` with the backup ``name``.
 
     Refuses a warehouse that holds anything unless ``force``. Runs the restore drill first and leaves the
     live data alone when it fails. The caller must stop the scheduler first and forget the local dlt
-    pipeline state afterwards (``omw backup restore`` does the second).
+    pipeline state afterwards (``omw backup restore`` does the second). The manifest and log rows of the
+    backups made after the restored one are put back, so they stay listed.
     """
     checked(name)
     # The bookkeeping tables are this module's own (an earlier attempt on an empty stack creates them): they
@@ -293,6 +330,7 @@ def restore(client: Warehouse, name: str, force: bool = False) -> Drill:
             f"the restore drill of {name} failed, nothing was replaced: {'; '.join(drill.problems)}"
         )
     current = _objects(client, DATABASES)
+    manifest, events = _records(client)
     statement = ", ".join(f"DATABASE {database}" for database in DATABASES)
     try:
         for kind in ("view", "table"):
@@ -307,6 +345,7 @@ def restore(client: Warehouse, name: str, force: bool = False) -> Drill:
             f"`omw backup restore {name} --force` again"
         ) from exc
     apply_ops_sql(client, BACKUP_SQL)
+    _put_back(client, manifest, events)
     _log(
         client,
         name,
