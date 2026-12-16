@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -28,6 +29,8 @@ RUN_COLUMNS = (
     "detail",
 )
 DETAIL_LIMIT = 2000
+JOB_NAME = re.compile(r"[a-z][a-z0-9_]*")
+"""What a job name looks like; the only text ``RunStore`` puts into its SQL."""
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -148,11 +151,25 @@ class RunStore:
 
     def last_runs(self) -> dict[str, LastRun]:
         """job -> its most recent attempt."""
+        return self._latest("")
+
+    def last_before(self, job: str, slot: datetime) -> LastRun | None:
+        """How ``job``'s previous slot ended: its latest attempt at the latest slot before ``slot``. Never an
+        attempt at ``slot`` itself, which a retry of the same slot would otherwise find first."""
+        if not JOB_NAME.fullmatch(job):
+            raise ValueError(f"not a job name: {job!r}")
+        bound = f"job = '{job}' AND slot < toDateTime({int(instant(slot).timestamp())})"
+        found = self._latest(
+            f"WHERE {bound} AND slot = (SELECT max(slot) FROM {SYNC_RUNS} WHERE {bound}) "
+        ).get(job)
+        return found if found is not None and found.slot < instant(slot) else None
+
+    def _latest(self, where: str) -> dict[str, LastRun]:
         self.ensure()
         rows = self.client.query(
             f"SELECT job, argMax(status, started_at), toUnixTimestamp(max(started_at)), "
             f"toUnixTimestamp(argMax(slot, started_at)), argMax(detail, started_at) "
-            f"FROM {SYNC_RUNS} GROUP BY job"
+            f"FROM {SYNC_RUNS} {where}GROUP BY job"
         ).result_rows
         return {
             str(job): LastRun(str(status), _utc(started), _utc(slot), str(detail))

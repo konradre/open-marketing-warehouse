@@ -139,8 +139,12 @@ How the loop behaves:
 - **One job at a time**, in the order of the table. A job that runs long delays the next one; it never
   overlaps it.
 - **An hourly job is not retried** (its next slot is the retry) and **alerts only on news**: a sync that
-  starts failing, a post-sync check that newly fails. A dead token alerts once, not 24 times a day. Twenty,
-  whose only sync is hourly, sends its expiry warning once a day.
+  starts failing, a process that starts crashing, a post-sync check that newly fails. A dead token alerts
+  once, not 24 times a day; a job killed every hour for memory alerts once too, and a crash after a failed
+  sync (or the reverse) is news. Twenty, whose only sync is hourly, sends its expiry warning once a day. Put
+  on a daily schedule, an hourly job is retried like a daily one and still alerts on news: on the first day
+  a slot fails or crashes, not every day after. A daily job set to `*:MM` is not an hourly job: it alerts
+  every time.
 - **Freshness counts the daily and weekly runs only**, so a re-pull that keeps failing still turns its source
   stale while the hourly job succeeds. `intraday_freshness` judges the hourly runs on their own budget
   (`[checks.intraday_freshness_hours]`, 3 hours): a long, paced Meta reconcile holds them back, since jobs
@@ -164,7 +168,9 @@ How the loop behaves:
 
 `omw sync <job>` is the unit everything else is built from. Its exit code is `0`, `1` when the job itself
 failed, or `3` when it loaded but a post-sync check failed; in both failure cases it has already fired the
-hook and written the run. `omw schedule run --once` runs whatever is due and exits non-zero when any of it
+hook and written the run. `2` means it could not run at all (an unknown job, a broken setting such as a
+malformed `[alerts] smtp_port`): nothing is written, and the loop records the attempt as crashed and alerts.
+`omw schedule run --once` runs whatever is due and exits non-zero when any of it
 failed, for a host that prefers one cron line. It fires the hook on every failure (nobody promises it a
 later attempt), and the next invocation retries a failed slot if the pause has passed. systemd timers do
 not retry: a failed unit waits for its next slot.
@@ -237,7 +243,7 @@ webhooks display as it is; the other fields are for anything that wants to route
 | `check_failed` | The sync loaded, a post-sync check failed (stale, over-count, a collapse to zero rows, an expired credential). Exit 3. Also from the hourly `checks` job, once, when a check starts failing between syncs. |
 | `expiry_warning` | A credential or LinkedIn's API version is inside its warning window. The job still succeeds. |
 | `backup_failed` | The backup or the restore drill failed. |
-| `job_crashed` | A job's process died or ran out of time before it could report itself, on its last attempt. |
+| `job_crashed` | A job's process died or ran out of time before it could report itself, on its last attempt. An hourly (`*_today`, `twenty`) job alerts when it starts crashing, not on every crash after. |
 | `scheduler_error` | The loop cannot read its run log (the warehouse is down). Sent once per outage. |
 
 A hook that cannot be reached is logged and never changes a job's exit code. Nothing alerts when the

@@ -169,10 +169,6 @@ def test_a_retry_waits_for_the_pause_after_the_latest_attempt_not_the_first(
     assert loop.tick() == {"ga4": 0}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: an hourly job whose process crashes every hour alerts job_crashed every hour, not once",
-)
 def test_an_hourly_job_that_keeps_crashing_alerts_once(store: MemoryStore, notifier: Notifier) -> None:
     """``Job.intraday``: an hourly job alerts only on news. A job killed for memory every hour is news the
     first hour; the next 23 crashes of the day are the same news (DEPLOY.md: "A dead token alerts once, not
@@ -201,6 +197,54 @@ def test_an_hourly_job_that_crashed_then_recovered_alerts_on_the_next_crash(
     launcher.codes = {"meta_ads_today": -9}
     loop.tick()
     assert kinds(notifier) == [("job_crashed", "meta_ads_today")] * 2
+
+
+def test_an_hourly_job_that_failed_and_now_crashes_alerts_the_crash(
+    store: MemoryStore, notifier: Notifier
+) -> None:
+    """The crash is not the failure ``sync_failed`` was about: a dead token alerted (from ``omw sync``, which
+    the fake launcher stands in for), the token is fixed, and the job now dies every hour. That is news once,
+    like a failure after a crash (``test_an_hourly_job_that_crashed_last_time_alerts_when_it_now_fails``)."""
+    clock = [SUNDAY_NOON.replace(hour=9, minute=6)]
+    launcher = Launcher(store, {"meta_ads_today": EXIT_FAILED})
+    loop = make(store, launcher, notifier, clock, only(meta_ads_today="*:05"))
+    loop.tick()
+    launcher.codes = {"meta_ads_today": -9}
+    for _ in range(3):
+        clock[0] += timedelta(hours=1)
+        loop.tick()
+    assert [status for _, status in store.statuses()] == ["failed", "crashed", "crashed", "crashed"]
+    assert kinds(notifier) == [("job_crashed", "meta_ads_today")]
+
+
+def test_a_daily_job_moved_to_an_hourly_schedule_alerts_every_crash(
+    store: MemoryStore, notifier: Notifier
+) -> None:
+    """Only an intraday job alerts on news. A daily job an operator runs every hour (``ga4 = "*:05"``) is not
+    one: its failed syncs alert every hour from ``omw sync``, and its crashes alert the same way."""
+    clock = [SUNDAY_NOON.replace(hour=9, minute=6)]
+    launcher = Launcher(store, {"ga4": -9})
+    loop = make(store, launcher, notifier, clock, only(ga4="*:05"))
+    for _ in range(3):
+        loop.tick()
+        clock[0] += timedelta(hours=1)
+    assert kinds(notifier) == [("job_crashed", "ga4")] * 3
+
+
+def test_an_intraday_job_on_a_daily_schedule_that_keeps_crashing_alerts_once(
+    store: MemoryStore, notifier: Notifier
+) -> None:
+    """Twenty set to ``"05:00"`` is retried like a daily job, and alerts on news like an hourly one: the first
+    day's last attempt alerts, the next day's three crashes are the same news. ``omw sync`` treats its failed
+    syncs the same way (``test_an_intraday_job_on_a_daily_schedule_that_keeps_failing_alerts_once``)."""
+    for day in (0, 1):
+        clock = [SUNDAY_NOON.replace(hour=5, minute=1) + timedelta(days=day)]
+        loop = make(store, Launcher(store, {"twenty": -9}), notifier, clock, only(twenty="05:00"))
+        for _ in range(3):
+            loop.tick()
+            clock[0] += timedelta(minutes=31)
+    assert [status for _, status in store.statuses()] == ["crashed"] * 6
+    assert kinds(notifier) == [("job_crashed", "twenty")]
 
 
 def test_the_loop_sleeps_at_least_a_second_even_when_a_slot_is_a_moment_away(

@@ -92,10 +92,6 @@ def test_the_configured_pause_between_attempts_is_used(
     assert captured.built[0].retry_after == timedelta(minutes=5)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: [scheduler] retry_minutes = 0 is read as unset and becomes the 30-minute default",
-)
 def test_zero_retry_minutes_retries_on_the_next_tick(
     monkeypatch: pytest.MonkeyPatch, captured: type[Captured]
 ) -> None:
@@ -123,11 +119,6 @@ def test_health_follows_the_heartbeat(monkeypatch: pytest.MonkeyPatch, tmp_path:
     assert cli.main(["schedule", "health", "--max-age", "900"]) == 0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a malformed [alerts] smtp_port makes `omw sync` die with exit 1 before it records the run, "
-    "which the loop reads as handled",
-)
 def test_a_job_that_dies_before_reporting_itself_never_exits_with_a_handled_code(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

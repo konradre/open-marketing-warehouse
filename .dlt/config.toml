@@ -88,6 +88,7 @@ timeout_minutes = 360
 # A job that failed or crashed is tried again for the same slot this many times, this far apart. The failure
 # hook fires when the last attempt has failed too. A failed post-sync check is never retried. 0: no retries.
 retries = 2
+# 0: retry on the next tick, at most a minute later.
 retry_minutes = 30
 
 [backup]

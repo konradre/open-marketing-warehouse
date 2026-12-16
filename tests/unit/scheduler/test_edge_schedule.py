@@ -185,10 +185,6 @@ def test_a_job_set_through_the_environment_is_read_when_the_table_lacks_it(
     assert "linkedin_ads" not in plan and plan["twenty"] == Schedule(9, 30)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: SCHEDULE__<JOB> in the environment is ignored for every job config.toml names",
-)
 def test_the_environment_overrides_the_committed_schedule_table(monkeypatch: pytest.MonkeyPatch) -> None:
     """dlt reads the environment before config.toml, and the docstring promises ``SCHEDULE__<JOB>``. The
     committed ``.dlt/config.toml`` names every job, so an operator turning LinkedIn off from the environment
