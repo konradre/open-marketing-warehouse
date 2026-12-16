@@ -61,9 +61,18 @@ def _rows_match(answer: list[tuple[str, float | None]], want: Expected) -> str:
     """Empty when the rows match, else what differs. A row the answer adds with no value or zero, or leaves
     out when the truth is zero or undefined, is not a difference."""
     assert want.rows is not None
-    # Labels are folded to one case unless the truth itself holds two that differ only by case.
-    folded = {normalise_label(label) for label, _ in want.rows}
-    fold = normalise_label if len(folded) == len(want.rows) else _exact_label
+    # Labels are folded to one case, except those the truth itself holds twice in different cases: only
+    # those must match exactly (``Google`` and ``google`` apart does not make ``meta`` miss ``Meta``).
+    seen: set[str] = set()
+    collide: set[str] = set()
+    for label, _ in want.rows:
+        key = normalise_label(label)
+        (collide if key in seen else seen).add(key)
+
+    def fold(label: str) -> str:
+        key = normalise_label(label)
+        return _exact_label(label) if key in collide else key
+
     want = _with_cut_tie(answer, want, fold)
     assert want.rows is not None
     got: dict[str, float | None] = {}

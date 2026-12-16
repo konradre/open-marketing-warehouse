@@ -151,6 +151,15 @@ def test_the_exact_truth_is_correct_when_two_truth_labels_differ_only_by_case() 
     assert score(TABLE, want, answer(rows=[("/Pricing", 10.0), ("/pricing", 5.0)])).outcome == "correct"
 
 
+def test_two_truth_labels_apart_only_by_case_keep_every_other_label_case_blind() -> None:
+    """Only the labels that collide are matched exactly; ``meta`` still names the truth's ``Meta``."""
+    want = Expected(rows=(("/Pricing", 10.0), ("/pricing", 5.0), ("Meta", 2.0)))
+    got = answer(rows=[("/Pricing", 10.0), ("/pricing", 5.0), ("meta", 2.0)])
+    assert score(TABLE, want, got).outcome == "correct"
+    swapped = answer(rows=[("/Pricing", 5.0), ("/pricing", 10.0), ("meta", 2.0)])
+    assert score(TABLE, want, swapped).outcome == "wrong_number"
+
+
 # ---- regressions of the round-1 empty-table and empty-trap fixes ------------------------------------------
 
 
