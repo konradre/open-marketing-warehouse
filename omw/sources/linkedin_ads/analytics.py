@@ -11,10 +11,20 @@ So the paging here is on the request side. A response that reaches the cap is ne
 2. a single day is asked per batch of campaigns (the campaigns with activity that day, from the campaign
    pivot of the same day), and a batch that still reaches the cap is halved down to one campaign;
 3. one campaign on one day at the cap cannot be split further and fails the run, rather than loading a
-   slice that is silently short; so does a day at the cap whose campaign pivot finds no campaign to split by,
-   or whose campaign batches together answer fewer rows than the cut-off request held (LinkedIn settles the
-   pivots apart). The batches of a day are all read before any of their rows is handed on, so such a day
-   loads nothing.
+   slice that is silently short; so does a day at the cap whose campaign pivot finds no campaign to split by.
+
+A day split by campaign is loaded only when its batches add up (``check_split_day``, option A in
+``docs/design/slices-options.md``). The campaign pivot that chose the batches cannot vouch for them: a
+campaign it leaves out (LinkedIn settles the pivots apart) is neither asked for nor missed. So the batches
+are held against references that did not choose them:
+
+- the cut-off response: the batches answer at least as many rows, and every creative it named;
+- the account's own total for the day (``pivot=ACCOUNT``, one more request per split day): the batches sum to
+  the same impressions, clicks and cost;
+- no creative is answered twice.
+
+A day that fails any of these fails the run (``SplitDayError``). The batches of a day are all read and checked
+before any of their rows is handed on, so such a day loads nothing and deletes nothing.
 
 Every list of elements comes with the window its request asked for (``Answer``). The slice it feeds
 (``omw.sources.slices``) claims only the days of a request that asked for the whole account: a campaign batch
@@ -24,9 +34,11 @@ asks for part of a day and claims none, so a day that no whole-account request a
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import dlt
@@ -61,6 +73,16 @@ Fetch = Callable[[str], Elements]
 
 class AnalyticsCapError(RuntimeError):
     """A request that cannot be made any smaller still reached the response cap."""
+
+
+class SplitDayError(AnalyticsCapError):
+    """The campaign batches of a capped day do not add up to what the day is known to hold."""
+
+
+SPLIT_TOTALS = ("impressions", "clicks", "costInLocalCurrency")
+"""The metrics a split day's batches must sum to, against the account's own total for the day."""
+COST_TOLERANCE = Decimal("0.01")
+"""Largest cost difference (account currency) read as rounding, not as a missing row."""
 
 
 @dataclass(frozen=True)
@@ -146,14 +168,7 @@ def fetch_answers(
                 fetch, account_id, window, pivot, cap, campaigns[start : start + CAMPAIGN_BATCH]
             )
         ]
-        found = sum(len(answer.elements) for answer in answers)
-        if found < len(elements):
-            # The cut-off response proves the day holds at least that many rows: batches that answer fewer
-            # (one empty, one short, a campaign the campaign pivot left out) leave its slice silently short.
-            raise AnalyticsCapError(
-                f"adAnalytics returned {len(elements)} rows for one day ({scope}), the response cap, and the "
-                f"requests for its {len(campaigns)} campaign(s) from the campaign pivot returned only {found}"
-            )
+        check_split_day(fetch, account_id, window, elements, answers, scope)
         yield from answers
         return
     if len(campaign_ids) > 1:
@@ -165,6 +180,65 @@ def fetch_answers(
         f"adAnalytics returned {len(elements)} rows for campaign {campaign_ids[0]} on one day ({scope}); "
         f"the response cap is {cap} and the request cannot be made smaller"
     )
+
+
+def _number(value: Any) -> Decimal:
+    try:
+        return Decimal(str(value)) if value not in (None, "") else Decimal(0)
+    except InvalidOperation:
+        return Decimal(0)
+
+
+def split_totals(elements: Sequence[dict[str, Any]]) -> dict[str, Decimal]:
+    """``SPLIT_TOTALS`` summed over ``elements``."""
+    return {name: sum((_number(item.get(name)) for item in elements), Decimal(0)) for name in SPLIT_TOTALS}
+
+
+def _pivot_id(item: dict[str, Any]) -> str:
+    return urn_id((item.get("pivotValues") or [""])[0] or "")
+
+
+def check_split_day(
+    fetch: Fetch,
+    account_id: str,
+    day: Window,
+    capped: Elements,
+    answers: Sequence[Answer],
+    scope: str,
+) -> None:
+    """Raise ``SplitDayError`` unless the campaign batches of a capped ``day`` add up (module docstring)."""
+    rows = [item for answer in answers for item in answer.elements]
+    ids = [_pivot_id(item) for item in rows]
+    twice = sorted(pivot_id for pivot_id, n in Counter(ids).items() if n > 1 and pivot_id)
+    if twice:
+        raise SplitDayError(
+            f"the campaign batches of one day ({scope}) answered {', '.join(twice[:5])} twice"
+        )
+    if len(rows) < len(capped):
+        # The cut-off response proves the day holds at least that many rows: batches that answer fewer
+        # (one empty, one short, a campaign the campaign pivot left out) leave its slice silently short.
+        raise SplitDayError(
+            f"adAnalytics returned {len(capped)} rows for one day ({scope}), the response cap, and the "
+            f"requests for its campaigns from the campaign pivot returned only {len(rows)}"
+        )
+    missing = sorted({_pivot_id(item) for item in capped} - set(ids) - {""})
+    if missing:
+        raise SplitDayError(
+            f"the campaign batches of one day ({scope}) left out {len(missing)} row(s) the capped response "
+            f"named, such as {', '.join(missing[:5])}: the campaign pivot missed their campaign"
+        )
+    account = split_totals(fetch(analytics_path(account_id, day, "ACCOUNT")))
+    found = split_totals(rows)
+    differs = [
+        f"{name} {found[name]} of {account[name]}"
+        for name in SPLIT_TOTALS
+        if abs(found[name] - account[name]) > (COST_TOLERANCE if name == "costInLocalCurrency" else 0)
+    ]
+    if differs:
+        raise SplitDayError(
+            f"the campaign batches of one day ({scope}) do not add up to the account's total for the day: "
+            f"{'; '.join(differs)}"
+        )
 
 
 def fetch_analytics(
