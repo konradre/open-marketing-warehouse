@@ -100,7 +100,10 @@ def _target(name: str) -> str:
 
 
 def _ident(database: str, table: str) -> str:
-    return f"`{database}`.`{table.replace('`', '``')}`"
+    name = table.replace("\\", "\\\\").replace(
+        "`", "``"
+    )  # ClickHouse reads a backslash as an escape here too
+    return f"`{database}`.`{name}`"
 
 
 def _objects(client: Warehouse, databases: tuple[str, ...]) -> list[tuple[str, str, str]]:

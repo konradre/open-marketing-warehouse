@@ -115,11 +115,6 @@ class _Named(FakeWarehouse):
         raise AssertionError(sql)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: _ident doubles backticks but not backslashes, and ClickHouse reads a backslash in a "
-    "back-quoted identifier as an escape, so a table named a\\b is counted as another table",
-)
 def test_a_backslash_in_a_table_name_is_escaped_in_the_identifier_as_in_the_literal() -> None:
     warehouse = _Named("a\\b")
     backup.create(warehouse, "odd.zip")
