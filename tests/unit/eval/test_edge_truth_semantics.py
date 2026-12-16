@@ -237,9 +237,6 @@ def test_campaign_ratios_drop_keys_with_nothing_below_the_line(questions: list[Q
     assert cac is not None and cac.rows == (("a", 100.0),)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="BUG: _roas_by_day divides by a day's ad spend without checking it is non-zero"
-)
 def test_a_day_without_ad_spend_has_no_roas_instead_of_a_crash(questions: list[Question]) -> None:
     quiet, busy = LAST_7.start, LAST_7.start + timedelta(days=1)
     world = _world(
@@ -251,17 +248,11 @@ def test_a_day_without_ad_spend_has_no_roas_instead_of_a_crash(questions: list[Q
     assert dict(want.rows).get(quiet.isoformat()) is None and dict(want.rows)[busy.isoformat()] == 0.5
 
 
-@pytest.mark.xfail(
-    strict=True, reason="BUG: win_rate_q3 reports 0% instead of undefined when no opportunity exists"
-)
 def test_a_win_rate_with_no_opportunities_is_undefined(questions: list[Question]) -> None:
     want = expected(_by_id(questions, "win_rate_q3"), _world())
     assert want is not None and want.value is None
 
 
-@pytest.mark.xfail(
-    strict=True, reason="BUG: a percentage change from a zero previous month raises ZeroDivisionError"
-)
 def test_a_change_from_nothing_is_undefined(questions: list[Question]) -> None:
     world = _world(linkedin_ads_campaigns=[_ad("linkedin_ads_campaigns", SEP.start, "25")])
     want = expected(_by_id(questions, "linkedin_spend_change_pct"), world)

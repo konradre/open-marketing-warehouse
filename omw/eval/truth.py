@@ -26,7 +26,7 @@ def ratio(numerator: float, denominator: float) -> float | None:
 
 
 def label_of(value: Any) -> str:
-    """A row label as text: ISO dates, lower-case booleans, ``(none)`` for an empty one."""
+    """A row label as text: ISO dates, lower-case booleans, ``(none)`` for an empty or missing one."""
     if value is None:
         return BLANK
     if isinstance(value, bool):
@@ -83,9 +83,9 @@ def versus(current: float | None, previous: float | None) -> dict[str, float | N
     return {"current": current, "previous": previous}
 
 
-def change(current: float, previous: float) -> float:
-    """Percentage change from ``previous`` to ``current``."""
-    return 100 * (current - previous) / previous
+def change(current: float, previous: float) -> float | None:
+    """Percentage change from ``previous`` to ``current``; undefined when ``previous`` is zero."""
+    return 100 * (current - previous) / previous if previous else None
 
 
 # ---- cross-source building blocks: each source aggregated on its own, then combined ----------------------
@@ -171,5 +171,12 @@ def expected(question: Question, world: World) -> Expected | None:
         items = largest(raw, question.top) if question.top else sorted(raw.items())
     else:
         items = list(raw)
-    rows = tuple((label_of(label), None if value is None else float(value)) for label, value in items)
-    return Expected(rows=rows, ordered=bool(question.top))
+    rows = [(label_of(label), None if value is None else float(value)) for label, value in items]
+    if question.top and not isinstance(raw, dict):
+        rows = _ranked(rows, question.top)
+    return Expected(rows=tuple(rows), ordered=bool(question.top))
+
+
+def _ranked(rows: list[tuple[str, float | None]], n: int) -> list[tuple[str, float | None]]:
+    """The ``n`` largest rows, ties broken by label and undefined values last, as ``largest`` ranks a dict."""
+    return sorted(rows, key=lambda row: (row[1] is None, -(row[1] or 0.0), row[0]))[:n]

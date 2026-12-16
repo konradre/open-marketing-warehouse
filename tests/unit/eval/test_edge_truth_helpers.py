@@ -64,7 +64,6 @@ def test_labels_are_text_with_iso_days_lower_case_booleans_and_a_blank_for_empty
     assert label_of(0) == "0"  # a zero is a value, not an empty label
 
 
-@pytest.mark.xfail(strict=True, reason="BUG: label_of(None) gives 'None' instead of the (none) blank label")
 def test_a_missing_label_is_written_as_the_blank_label() -> None:
     assert label_of(None) == BLANK
 
@@ -110,9 +109,6 @@ def test_expected_has_one_shape_per_question_shape() -> None:
     assert expected(trap, world) is None
 
 
-@pytest.mark.xfail(
-    strict=True, reason="BUG: expected() ignores Question.top when a truth returns rows as a list"
-)
 def test_a_ranked_answer_is_the_n_largest_rows_whatever_container_the_truth_returns() -> None:
     question = _question("table", lambda w: [("x", 1.0), ("y", 3.0), ("z", 2.0)], top=2)
     assert expected(question, World(seed=1)) == Expected(rows=(("y", 3.0), ("z", 2.0)), ordered=True)
