@@ -209,3 +209,29 @@ def test_an_account_whose_live_campaign_has_a_live_group_and_creative_still_fail
 ) -> None:
     with pytest.raises(EmptyWindowError, match=ACCOUNT):
         _run(tmp_path, auth, date(2026, 11, 20), [ACCOUNT])  # nothing recorded in 2026-11-13..19
+
+
+# --- option A on a day LinkedIn is still settling ---
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=SplitDayError,
+    reason=(
+        "T25 open, needs the operator's ruling (slices-options.md §6 Q3): the batches and the account total "
+        "of a split day are read moments apart; while LinkedIn still settles the day (yesterday, at the "
+        "default run hour) they differ, and option A fails the whole LinkedIn run for every account. An "
+        "account big enough to split a day can fail run after run until the day settles."
+    ),
+)
+def test_a_split_day_still_settling_between_its_requests_loads() -> None:
+    account = CappedAnalytics({"810001": 3, "810002": 3}, WINDOW.start, days=1, cap=4)
+    asked = 0
+
+    def settling(path: str) -> list[dict[str, Any]]:
+        nonlocal asked
+        asked += 1  # every later request sees a few more impressions on the day
+        return [{**row, "impressions": row["impressions"] + asked} for row in account(path)]
+
+    day = Window(WINDOW.start, WINDOW.start)
+    assert sum(len(page) for page in fetch_analytics(settling, ACCOUNT, day, "CREATIVE", cap=4)) == 6
