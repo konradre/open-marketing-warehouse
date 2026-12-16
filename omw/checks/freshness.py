@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from omw.checks.results import CheckResult, Status, Warehouse
+from omw.pipelines.instants import utc_wall_clock
 
 DEFAULT_BUDGET_HOURS: dict[str, float] = {
     "search_console": 48.0,  # Google lags 2-3 days anyway; one missed daily run is tolerable
@@ -42,7 +43,9 @@ def last_intraday_sql(source: str) -> str:
 
 
 def _age_hours(now: datetime, last: Any) -> float:
-    last_at: datetime = last.replace(tzinfo=None) if isinstance(last, datetime) else last
+    """Hours from ``last`` to ``now``. An aware ``last`` is the same instant in UTC, so it is converted before
+    its zone is dropped; a naive one is already the UTC wall clock the driver returns."""
+    last_at: datetime = utc_wall_clock(last) if isinstance(last, datetime) else last
     return (now.replace(tzinfo=None) - last_at).total_seconds() / 3600
 
 
@@ -70,7 +73,7 @@ def intraday_freshness_checks(
             continue
         age = _age_hours(now, last)
         status = Status.FAIL if age > budget else Status.PASS
-        detail = f"last hourly sync {age:.1f}h ago, budget {budget:.0f}h"
+        detail = f"last hourly sync {age:.1f}h ago, budget {budget:g}h"
         results.append(CheckResult(source, INTRADAY_CHECK, "today", status, round(age, 2), budget, detail))
     return results
 
@@ -88,7 +91,7 @@ def freshness_checks(
     budgets: dict[str, float] | None = None,
     existing_tables: set[str] | None = None,
 ) -> list[CheckResult]:
-    budgets = budgets or DEFAULT_BUDGET_HOURS
+    budgets = DEFAULT_BUDGET_HOURS if budgets is None else budgets
     expired: dict[str, str] = {}
     if existing_tables is None or PACING_EVENTS in existing_tables:
         for source, _event, detail in client.query(token_events_sql(now - timedelta(days=1))).result_rows:
@@ -115,9 +118,9 @@ def freshness_checks(
         if source in expired:
             status, detail = Status.FAIL, f"token expired: {expired[source]}"
         elif age_hours > budget:
-            status, detail = Status.FAIL, f"last sync {age_hours:.1f}h ago, budget {budget:.0f}h"
+            status, detail = Status.FAIL, f"last sync {age_hours:.1f}h ago, budget {budget:g}h"
         else:
-            status, detail = Status.PASS, f"last sync {age_hours:.1f}h ago, budget {budget:.0f}h"
+            status, detail = Status.PASS, f"last sync {age_hours:.1f}h ago, budget {budget:g}h"
         results.append(CheckResult(source, "freshness", "sync", status, round(age_hours, 2), budget, detail))
     return results
 

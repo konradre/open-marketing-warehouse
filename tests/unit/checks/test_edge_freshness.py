@@ -109,10 +109,6 @@ def test_the_default_budgets_cover_every_source() -> None:
     assert warehouse.queries == []  # nothing loaded, nothing to ask
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: an empty budget map falls back to every default source (`budgets or DEFAULT_BUDGET_HOURS`)",
-)
 def test_an_empty_budget_map_checks_no_source() -> None:
     """``checked_sources`` drops the sources whose jobs are all ``off``; when that leaves no budget, the
     deployment uses none of them and nothing may be checked, let alone fail as "never synced"."""
@@ -120,10 +116,6 @@ def test_an_empty_budget_map_checks_no_source() -> None:
     assert freshness_checks(warehouse, NOW, {}, set()) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: _age_hours strips the zone of an aware last-sync time instead of converting it to UTC",
-)
 def test_an_aware_last_sync_in_another_zone_is_the_same_instant() -> None:
     """00:30 UTC written as 08:30+08:00: two hours before 02:30 UTC, not six hours in the future."""
     status, observed, _ = one_source(datetime(2026, 11, 1, 8, 30, tzinfo=PERTH), 1)
@@ -146,9 +138,6 @@ def test_an_aware_now_passed_straight_to_the_check_is_the_same_instant() -> None
     assert "recorded_at >= '2026-10-31 02:30:00'" in token_query
 
 
-@pytest.mark.xfail(
-    strict=True, reason="BUG: the detail rounds a fractional budget (`{budget:.0f}`), 1.5h reads as 2h"
-)
 def test_the_detail_states_a_fractional_budget_as_configured() -> None:
     _, _, detail = one_source(NOW - timedelta(hours=1), 1, budget=1.5)
     assert detail == "last sync 1.0h ago, budget 1.5h"
@@ -190,10 +179,6 @@ def test_intraday_with_no_budgets_checks_nothing() -> None:
     assert intraday_freshness_checks(warehouse, NOW, {}) == [] and warehouse.queries == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: _age_hours strips the zone of an aware hourly-run time instead of converting it to UTC",
-)
 def test_intraday_aware_last_run_in_another_zone_is_the_same_instant() -> None:
     warehouse = FakeWarehouse({GA4_LOG})
     warehouse.when("WHERE mode = 'today'", [[datetime(2026, 11, 1, 9, 30, tzinfo=PERTH), 4]])  # 01:30 UTC

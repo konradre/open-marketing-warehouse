@@ -44,7 +44,8 @@ def read_expiries(sources: Iterable[str]) -> dict[str, Any]:
 
 
 def read_warn_days() -> int:
-    return int(dlt.config.get("checks.expiry_warn_days", int) or DEFAULT_WARN_DAYS)
+    configured = dlt.config.get("checks.expiry_warn_days", int)
+    return DEFAULT_WARN_DAYS if configured is None else int(configured)
 
 
 def _token_result(source: str, expires_at: Any, today: date, warn_days: int) -> CheckResult | None:

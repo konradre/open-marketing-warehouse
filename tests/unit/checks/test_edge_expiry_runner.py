@@ -54,9 +54,6 @@ def test_a_zero_day_warning_still_warns_on_the_last_valid_day() -> None:
     assert (last_day.status, tomorrow.status, yesterday.status) == (Status.WARN, Status.PASS, Status.FAIL)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="BUG: read_warn_days turns a configured 0 into the 14-day default (`or DEFAULT`)"
-)
 def test_a_configured_zero_warning_window_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CHECKS__EXPIRY_WARN_DAYS", "0")
     assert read_warn_days() == 0
@@ -183,11 +180,6 @@ def test_existing_objects_and_the_ops_sql_applied_statement_by_statement(tmp_pat
     assert warehouse.commands == ["CREATE TABLE a (x UInt8) ENGINE = Memory", "SELECT 1"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: the ops column comments the agent reads omit intraday_freshness, its 'today' report, "
-    "and the linkedin_ads and twenty sources",
-)
 def test_the_ops_comments_name_every_value_the_checks_write() -> None:
     """The agent reads column comments to learn what a value means (clickhouse-agent-query-safety)."""
     checks = ("overcount", "freshness", "rowcount", "expiry", "intraday_freshness")

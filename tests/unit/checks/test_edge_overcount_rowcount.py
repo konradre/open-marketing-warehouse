@@ -74,9 +74,6 @@ def test_a_custom_tolerance_reaches_the_sql_the_bound_and_the_detail(warehouse: 
     assert result.detail == "1 of 10 groups exceed core by more than 5% on new_users"
 
 
-@pytest.mark.xfail(
-    strict=True, reason="BUG: the detail rounds the tolerance to whole percent; 0.1% reads as 'more than 0%'"
-)
 def test_the_detail_states_a_sub_percent_tolerance_faithfully(warehouse: FakeWarehouse) -> None:
     warehouse.when("marts.ga4_channels", [[10, 2, 1.002, 0, 1.0]])
     (result,) = overcount_checks(warehouse, TODAY, (RULE,), tolerance=0.001)
