@@ -138,7 +138,9 @@ def _resource(name: str, deleted: bool) -> EndpointResource:
     resource: EndpointResource = {
         "name": f"{DELETED_PREFIX}{name}" if deleted else name,
         "endpoint": endpoint,
-        "columns": columns,
+        # a record read twice in one run (edited while paging, or deleted between the passes) merges as its
+        # newest version, not an arbitrary one
+        "columns": {**columns, "updated_at": {**columns["updated_at"], "dedup_sort": "desc"}},
         "processing_steps": [{"map": shaper}],
     }
     if deleted:

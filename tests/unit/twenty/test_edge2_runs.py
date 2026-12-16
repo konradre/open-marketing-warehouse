@@ -260,12 +260,6 @@ def _merge_sql(table: str, pipelines_dir: Path) -> str:
 
 
 @pytest.mark.parametrize("table", list(OBJECTS))
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: no dedup_sort hint on the Twenty tables, so a record read twice in one run (edited while "
-    "paging, or deleted between the live and deleted passes) merges as an arbitrary version: "
-    "ROW_NUMBER() ... ORDER BY (SELECT NULL)",
-)
 def test_a_record_read_twice_in_one_run_merges_as_its_newest_version(table: str, tmp_path: Path) -> None:
     sql = _merge_sql(table, tmp_path)
     assert "ROW_NUMBER() OVER (partition BY `id`" in sql  # staging is deduplicated on the merge key
