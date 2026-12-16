@@ -424,8 +424,13 @@ uv run python -m omw.metrics.server    # the MCP server on stdio; OMW_CLICKHOUSE
 **Campaign keys.** `marts.campaign_keys` maps each platform's campaign id to one cross-platform key. Every
 Meta, Google Ads and LinkedIn Ads sync derives a key for each campaign it loaded: the slug of the campaign
 name (`Widgets - Prospecting` → `widgets_prospecting`), so campaigns named alike on two platforms share a key
-and Stripe or Twenty attribution metadata only has to carry that slug. Rows set by hand outrank derived ones
-and survive every sync:
+and Stripe or Twenty attribution metadata only has to carry that slug. The slug keeps letters of any script
+(`Café Promo` → `café_promo`, `Распродажа` → `распродажа`). Before T19 it kept ASCII letters only
+(`caf_promo`; a name with no ASCII letter or digit had no key): a key stored under that rule is kept while the
+campaign keeps its name, and a new campaign of the same name on another platform gets the stored key too, so
+metadata tagged with the older form keeps joining. A rename derives today's form; to move a campaign to it
+without a rename, retag its Stripe and Twenty metadata, then `omw campaign-keys set` the new key. Rows set by
+hand outrank derived ones and survive every sync:
 
 ```bash
 uv run omw campaign-keys sync                                   # derive keys now (each ad sync does this too)

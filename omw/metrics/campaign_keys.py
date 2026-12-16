@@ -8,6 +8,13 @@ Stripe or Twenty attribution metadata only has to carry that slug. Rows
 written here have ``origin = 'derived'``; rows set by hand (``omw campaign-keys set``) have
 ``origin = 'manual'`` and are never overwritten by a sync. ``plan_campaign_keys`` is the same decision
 without the write (``omw campaign-keys sync --dry-run``).
+
+**A stored key is kept while the name is.** Stripe and Twenty carry the key as written into their metadata,
+so a derived key must not move under them. Until T19 the slug kept ASCII letters only (``Café Promo`` was
+``caf_promo``, ``Распродажа`` had no key); a sync never rewrites such a stored key while the campaign keeps
+its name, and a campaign that slugs the same as one stored under an earlier rule gets that stored key, so
+same-named campaigns on two platforms still share one key (``stored_rule_keys``). Only a rename derives a
+new key. ``omw campaign-keys set`` moves a campaign to the new form on purpose.
 """
 
 from __future__ import annotations
@@ -91,14 +98,59 @@ def loaded_campaigns(client: Warehouse, table: CampaignTable) -> list[tuple[str,
     return [(str(native_id), str(name or "")) for native_id, name in rows]
 
 
+Stored = dict[tuple[str, str], tuple[str, str, str]]
+"""``(source, native id)`` -> ``(campaign key, campaign name, origin)`` of the mapping row in force."""
+
+
+def stored_keys(client: Warehouse) -> Stored:
+    """The mapping row in force for every campaign the table holds."""
+    return {
+        (str(source), str(native_id)): (str(key), str(name), str(origin))
+        for source, native_id, key, name, origin in list_campaign_keys(client)
+    }
+
+
+def stored_rule_keys(stored: Stored) -> dict[str, str]:
+    """``slug(name)`` -> the key a derived row stores for that name under an earlier slug rule.
+
+    A derived row always stores the slug of its name as the rule stood when it was written; where that is
+    not today's slug, Stripe or Twenty metadata may carry the older form, and every campaign of that name
+    keeps it. When two stored forms exist for one slug (a name written in two Unicode forms), the smallest
+    wins, so every platform agrees on one."""
+    found: dict[str, str] = {}
+    for key, name, origin in stored.values():
+        current = slug(name)
+        if origin == "derived" and key and current and key != current:
+            found[current] = min(key, found.get(current, key))
+    return found
+
+
+def derived_key(name: str, own: tuple[str, str, str] | None, earlier: dict[str, str]) -> str:
+    """The key a sync derives for a campaign called ``name`` whose derived row in force is ``own``.
+
+    The row's stored key while the campaign keeps its name, else the key stored for that name under an
+    earlier slug rule, else the slug."""
+    if own is not None and own[2] == "derived" and own[1] == name and own[0]:
+        return own[0]
+    key = slug(name)
+    return earlier.get(key, key)
+
+
 def derived_rows(
-    client: Warehouse, table: CampaignTable, protected: set[tuple[str, str]], now: datetime
+    client: Warehouse,
+    table: CampaignTable,
+    protected: set[tuple[str, str]],
+    now: datetime,
+    stored: Stored | None = None,
 ) -> list[list[Any]]:
+    stored = stored or {}
+    earlier = stored_rule_keys(stored)
     out: list[list[Any]] = []
     for native_id, name in loaded_campaigns(client, table):
         if (table.source, native_id) in protected or not slug(name):
             continue
-        out.append([table.source, native_id, slug(name), name, "derived", now])
+        key = derived_key(name, stored.get((table.source, native_id)), earlier)
+        out.append([table.source, native_id, key, name, "derived", now])
     return out
 
 
@@ -117,13 +169,14 @@ def sync_campaign_keys(
     now = instant(now)
     loaded = existing_tables(client)
     protected = manual_keys(client)
+    stored = stored_keys(client) if CAMPAIGN_KEYS in loaded else {}
     written: dict[str, int] = {}
     for table in CAMPAIGN_TABLES:
         if sources is not None and table.source not in sources:
             continue
         if table.table not in loaded:
             continue
-        rows = derived_rows(client, table, protected, now)
+        rows = derived_rows(client, table, protected, now, stored)
         if rows:
             client.insert(CAMPAIGN_KEYS, rows, column_names=COLUMNS)
         written[table.source] = len(rows)
@@ -163,17 +216,16 @@ def plan_campaign_keys(client: Warehouse, sources: set[str] | None = None) -> li
     every campaign with a usable name is an ``add``.
     """
     loaded = existing_tables(client)
-    current: dict[tuple[str, str], tuple[str, str, str]] = {}
-    if CAMPAIGN_KEYS in loaded:
-        for source, native_id, key, name, origin in list_campaign_keys(client):
-            current[(str(source), str(native_id))] = (str(key), str(name), str(origin))
+    current = stored_keys(client) if CAMPAIGN_KEYS in loaded else {}
+    earlier = stored_rule_keys(current)
     plan: list[PlannedKey] = []
     for table in CAMPAIGN_TABLES:
         if (sources is not None and table.source not in sources) or table.table not in loaded:
             continue
         for native_id, name in sorted(loaded_campaigns(client, table)):
-            key = slug(name)
-            now_key, now_name, origin = current.get((table.source, native_id), ("", "", ""))
+            own = current.get((table.source, native_id))
+            key = derived_key(name, own, earlier) if slug(name) else ""
+            now_key, now_name, origin = own or ("", "", "")
             if origin == "manual":
                 action = Action.MANUAL
             elif not key:
