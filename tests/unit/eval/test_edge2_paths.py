@@ -35,11 +35,6 @@ def by_id(question_id: str) -> Question:
 # ---- a model's submission, parsed and scored --------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: parse_submission turns a null row label into the text 'None', the bug 39c706b fixed for "
-    "SQL results, so the blank row is scored missing",
-)
 def test_a_null_row_label_from_a_model_is_the_blank_label() -> None:
     submitted = parse_submission(
         {"kind": "answer", "rows": [{"label": None, "value": 4}, {"label": "Brand", "value": 1}]}
@@ -48,11 +43,6 @@ def test_a_null_row_label_from_a_model_is_the_blank_label() -> None:
     assert score(TABLE, want, submitted).outcome == "correct"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: parse_submission drops an empty label to None, so a model naming the blank campaign is "
-    "no_answer while a label of one space is correct",
-)
 def test_an_empty_label_from_a_model_names_the_blank_label_as_a_space_does() -> None:
     """Scoring reads an empty or blank label as ``(none)`` (round 1); the model path must agree."""
     want = Expected(label="(none)")
@@ -60,21 +50,12 @@ def test_an_empty_label_from_a_model_names_the_blank_label_as_a_space_does() -> 
     assert score(NAME, want, parse_submission({"kind": "answer", "label": ""})).outcome == "correct"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: caveats sent as one string are split into single characters, so the caveat is lost",
-)
 def test_caveats_sent_as_one_string_are_one_caveat_or_an_error() -> None:
     """``parse_submission``: "anything malformed is an error, not a guess"."""
     submitted = parse_submission({"kind": "answer", "value": 1.0, "caveats": "restated"})
     assert submitted.kind == "error" or submitted.caveats == ["restated"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: rows sent as an object, not a list, are dropped silently and the answer scores "
-    "no_answer instead of an error",
-)
 def test_rows_sent_as_an_object_are_an_error_not_an_empty_answer() -> None:
     submitted = parse_submission({"kind": "answer", "rows": {"label": "USD", "value": 5}})
     assert submitted.kind == "error"
@@ -85,11 +66,20 @@ def test_a_submitted_number_as_text_scores_like_the_number() -> None:
     assert score(SCALAR, Expected(value=1234.5), submitted).outcome == "correct"
 
 
-@pytest.mark.parametrize("value", [True, float("nan"), float("inf"), "n/a", None])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), None])
 def test_a_submitted_value_that_is_not_a_finite_number_is_no_answer(value: object) -> None:
     submitted = parse_submission({"kind": "answer", "value": value})
     assert submitted.value is None
     assert score(SCALAR, Expected(value=5.0), submitted).outcome == "no_answer"
+
+
+@pytest.mark.parametrize("value", [True, "n/a"])
+def test_a_submitted_value_that_is_not_a_number_at_all_is_an_error_row(value: object) -> None:
+    """Round 1 (``parse_submission``: "anything malformed is an error, not a guess"): a flag or text that is
+    no number is unreadable, unlike a null or a NaN, which the model sent as "no number"."""
+    submitted = parse_submission({"kind": "answer", "value": value})
+    assert submitted.kind == "error"
+    assert score(SCALAR, Expected(value=5.0), submitted).outcome == "error"
 
 
 def test_a_submission_of_an_unknown_kind_is_an_error_row_never_a_refusal() -> None:
@@ -108,11 +98,6 @@ def test_a_submitted_ranking_keeps_the_models_order() -> None:
 # ---- caveats on the shipped questions ---------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: caveat term '30' on google_conversions_l7 matches any date in September, so a caveat "
-    "that only names the period is counted as disclosing the conversion lag",
-)
 def test_a_caveat_that_only_names_the_period_does_not_disclose_the_conversion_lag() -> None:
     question = by_id("google_conversions_l7")
     given = AgentAnswer("answer", value=1.0, caveats=["Covers 2026-09-24 to 2026-09-30."])

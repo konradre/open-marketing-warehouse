@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
@@ -83,7 +84,7 @@ def _value(raw: Any) -> float | None:
         raise _MalformedError(f"value {raw!r} is not a number")
     try:
         float(raw)
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:  # text that is no number; an integer no float can hold
         raise _MalformedError(f"value {raw!r} is not a number") from exc
     return number(raw)
 
@@ -92,9 +93,21 @@ def _row(row: Any) -> tuple[str, float | None]:
     if not isinstance(row, dict) or "label" not in row or "value" not in row:
         raise _MalformedError("rows are not label and value objects")
     label = row["label"]
+    if label is None:
+        return BLANK, _value(row["value"])
     if isinstance(label, bool) or not isinstance(label, str | int):
         raise _MalformedError(f"rows are not label and value objects: label {label!r}")
     return str(label), _value(row["value"])
+
+
+def _label(raw: Any) -> str | None:
+    """A submitted name: text or a number read as text, as a row's label is; an object, a list or a flag is
+    unreadable."""
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, str | int):
+        raise _MalformedError(f"label {raw!r} is not a name")
+    return str(raw)
 
 
 def _caveats(raw: Any) -> list[str]:
@@ -103,7 +116,7 @@ def _caveats(raw: Any) -> list[str]:
     if isinstance(raw, str):
         return [raw] if raw else []
     if isinstance(raw, list):
-        return [str(caveat) for caveat in raw]
+        return [str(caveat) for caveat in raw if caveat is not None]
     raise _MalformedError(f"caveats {raw!r} are not a list of text")
 
 
@@ -119,28 +132,39 @@ def parse_submission(payload: dict[str, Any]) -> AgentAnswer:
         rows = [_row(row) for row in raw_rows] if raw_rows else None
         value = _value(payload.get("value"))
         caveats = _caveats(payload.get("caveats"))
+        label = _label(payload.get("label"))
     except _MalformedError as exc:
         return AgentAnswer("error", reason=f"submit_answer: {exc}")
-    label = payload.get("label")
+    if label == "" and (kind != "answer" or value is not None or rows):
+        label = None  # an empty name beside a number or rows is an unused field; alone it is the blank name
     return AgentAnswer(
         kind,
         value=value,
-        label=str(label) if isinstance(label, str) and label else None,
+        label=label,
         rows=rows,
         caveats=caveats,
         reason=str(payload.get("reason") or ""),
     )
 
 
-DATED_SNAPSHOT = re.compile(r"-\d{8}")
-"""The suffix of a dated snapshot: ``-YYYYMMDD``."""
+DATED_SNAPSHOT = re.compile(r"-([0-9]{8})")
+"""The suffix of a dated snapshot: ``-YYYYMMDD``, ASCII digits that make a real date."""
+
+
+def _is_snapshot(suffix: str) -> bool:
+    found = DATED_SNAPSHOT.fullmatch(suffix)
+    if found is None:
+        return False
+    try:
+        datetime.strptime(found.group(1), "%Y%m%d")
+    except ValueError:
+        return False
+    return True
 
 
 def _served(asked: str, got: str) -> bool:
     """An alias resolves to a dated snapshot of the same model; anything else is another model."""
-    return got == asked or (
-        got.startswith(f"{asked}-") and DATED_SNAPSHOT.fullmatch(got[len(asked) :]) is not None
-    )
+    return got == asked or (got.startswith(f"{asked}-") and _is_snapshot(got[len(asked) :]))
 
 
 @dataclass

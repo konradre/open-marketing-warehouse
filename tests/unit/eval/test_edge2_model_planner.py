@@ -48,12 +48,6 @@ class FakeClient:
 # --- numbers, labels and caveats of the wrong size or type ----------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: _value calls float() and catches only ValueError: an integer too large for a float raises "
-    "OverflowError out of parse_submission, and the question loses its usage instead of becoming an error "
-    "row or no value (model_planner.py _value, planner.number)",
-)
 @pytest.mark.parametrize(
     "payload",
     [{"kind": "answer", "value": 10**400}, {"kind": "answer", "rows": [{"label": "USD", "value": 10**400}]}],
@@ -71,32 +65,17 @@ def test_a_large_number_a_float_can_hold_keeps_its_magnitude() -> None:
     assert parse_submission({"kind": "answer", "value": "1e309"}).value is None  # inf is no value
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a top-level label that is not text (a year as a number) is silently dropped to no label, "
-    "while the same label in a row is read as text: the answer scores as empty instead of carrying it",
-)
 def test_a_numeric_label_is_read_like_a_numeric_row_label() -> None:
     assert parse_submission({"kind": "answer", "rows": [{"label": 2026, "value": 1}]}).rows == [("2026", 1.0)]
     answer = parse_submission({"kind": "answer", "label": 2026})
     assert answer.kind == "error" or answer.label == "2026"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: an object or list as the label is silently no label, an answer that scores as empty; "
-    "parse_submission promises that anything malformed is an error, not a guess",
-)
 @pytest.mark.parametrize("label", [{"name": "Brand"}, ["Brand"], True])
 def test_a_label_that_is_an_object_a_list_or_a_flag_is_an_error(label: Any) -> None:
     assert parse_submission({"kind": "answer", "label": label}).kind == "error"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: _caveats turns a null caveat into the text 'None' (the same guess round 1 removed from row "
-    "labels)",
-)
 def test_a_null_caveat_is_never_the_text_none() -> None:
     answer = parse_submission({"kind": "answer", "value": 1, "caveats": [None, "stale ga4"]})
     assert answer.kind == "error" or "None" not in answer.caveats
@@ -111,11 +90,6 @@ def test_a_malformed_submission_still_reports_the_usage_of_its_question() -> Non
 # --- the round-1 served-model fix ----------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: DATED_SNAPSHOT is r'-\\d{8}', so any eight digits pass as a date (a 13th month, or "
-    "full-width digits that \\d also matches): another model's name is read as the asked model's snapshot",
-)
 @pytest.mark.parametrize("suffix", ["-99999999", "-20261340", "-２０２６０９０１"])
 def test_eight_digits_that_are_not_a_date_are_another_model(suffix: str) -> None:
     assert not _served(DEFAULT_MODEL, f"{DEFAULT_MODEL}{suffix}")
