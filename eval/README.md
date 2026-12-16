@@ -347,7 +347,7 @@ Three things are deliberate:
 - **Repeats.** A model is not deterministic. `--reps 3` asks every question three times. One pass over 106
   answerable questions has a 95% interval of roughly ±8 points, and 28 traps roughly ±17, so a smaller
   difference between two runs or two arms is noise.
-- **Another model.** `omw/eval/model_planner.py` is under 200 lines over one interface. A planner for
+- **Another model.** `omw/eval/model_planner.py` is under 250 lines over one interface. A planner for
   another provider is a class with `name` and `solve(task, toolbox)`.
 
 ## Limits

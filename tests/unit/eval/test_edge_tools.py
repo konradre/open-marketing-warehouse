@@ -86,10 +86,6 @@ def test_anything_else_is_the_agents_to_read(message: str) -> None:
     assert type(error) is ToolError and str(error) == message
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: direct_runner cuts the warehouse message to 400 chars before it looks for an infra marker",
-)
 def test_a_long_quota_error_is_still_the_plumbings() -> None:
     long = "HTTPDriver for http://warehouse.example:8123 received ClickHouse error " + "x" * 400
     exhausted = RuntimeError(f"{long} Code: 201. Quota for user `agent` exceeded. (QUOTA_EXCEEDED)")
@@ -198,10 +194,6 @@ def test_an_mcp_error_result_is_split_like_a_warehouse_error(monkeypatch: pytest
         mcp_runner(URL, "tok")("SELECT 1")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: mcp_runner cuts an error result to 600 chars before it looks for an infra marker",
-)
 def test_a_long_mcp_quota_error_is_still_the_plumbings(monkeypatch: pytest.MonkeyPatch) -> None:
     text = "Query execution failed: " + "z" * 700 + " (QUOTA_EXCEEDED)"
     _fake_mcp(monkeypatch, _tool_result(text, is_error=True))
@@ -309,10 +301,6 @@ def test_malformed_query_metrics_input_is_an_answer_the_agent_can_read(arguments
     assert answer["mood"] in ("refuse", "clarify") and answer["reason"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: MetricsToolbox runs int() on the limit unguarded; a null or text limit escapes as TypeError",
-)
 @pytest.mark.parametrize("limit", [None, "ten"])
 def test_a_malformed_limit_is_the_agents_error_not_a_crash(limit: Any) -> None:
     box = MetricsToolbox(_sessions)
@@ -342,10 +330,6 @@ def test_dotenv_keeps_values_with_equals_signs_spaces_and_crlf(tmp_path: Path) -
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: dotenv strips every quote character off both ends, eating a quote inside a quoted value",
-)
 def test_dotenv_removes_only_the_matching_outer_quotes(tmp_path: Path) -> None:
     env = tmp_path / ".env"
     env.write_text("OMW_AGENT_PASSWORD=\"it's'\"\nOMW_PIPELINE_PASSWORD='say \"hi\"'\n")

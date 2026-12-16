@@ -14,7 +14,9 @@ an ``error`` row, never as an answer.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
 
 from omw.eval.planner import AgentAnswer, number
@@ -24,6 +26,8 @@ from omw.eval.world import TODAY
 
 DEFAULT_MODEL = "claude-opus-5-5"
 MAX_TOKENS = 16000
+CUT_STOP_REASONS = ("refusal", "max_tokens", "model_context_window_exceeded")
+"""Stop reasons of a turn that was refused or cut short: its content is never an answer."""
 RESULT_LIMIT = 30_000
 """Characters of a tool result passed back to the model; a longer one is cut with a notice."""
 
@@ -66,31 +70,77 @@ SUBMIT_ANSWER: dict[str, Any] = {
 }
 
 
+class _MalformedError(Exception):
+    """A ``submit_answer`` field that cannot be read as what the schema asks for."""
+
+
+def _value(raw: Any) -> float | None:
+    """A submitted number: null (or NaN) is no value; text that is not a number, a flag or an object is
+    unreadable, never quietly no value."""
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int | float | str | Decimal):
+        raise _MalformedError(f"value {raw!r} is not a number")
+    try:
+        float(raw)
+    except ValueError as exc:
+        raise _MalformedError(f"value {raw!r} is not a number") from exc
+    return number(raw)
+
+
+def _row(row: Any) -> tuple[str, float | None]:
+    if not isinstance(row, dict) or "label" not in row or "value" not in row:
+        raise _MalformedError("rows are not label and value objects")
+    label = row["label"]
+    if isinstance(label, bool) or not isinstance(label, str | int):
+        raise _MalformedError(f"rows are not label and value objects: label {label!r}")
+    return str(label), _value(row["value"])
+
+
+def _caveats(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        return [raw] if raw else []
+    if isinstance(raw, list):
+        return [str(caveat) for caveat in raw]
+    raise _MalformedError(f"caveats {raw!r} are not a list of text")
+
+
 def parse_submission(payload: dict[str, Any]) -> AgentAnswer:
     """The ``submit_answer`` input as an answer; anything malformed is an error, not a guess."""
     kind = payload.get("kind")
     if kind not in ("answer", "clarify", "refuse"):
         return AgentAnswer("error", reason=f"submit_answer with kind {kind!r}")
-    rows = None
-    if isinstance(payload.get("rows"), list) and payload["rows"]:
-        try:
-            rows = [(str(row["label"]), number(row["value"])) for row in payload["rows"]]
-        except (KeyError, TypeError):
-            return AgentAnswer("error", reason="submit_answer rows are not label and value objects")
+    raw_rows = payload.get("rows")
+    try:
+        if raw_rows is not None and not isinstance(raw_rows, list):
+            raise _MalformedError(f"rows are not a list: {raw_rows!r}")
+        rows = [_row(row) for row in raw_rows] if raw_rows else None
+        value = _value(payload.get("value"))
+        caveats = _caveats(payload.get("caveats"))
+    except _MalformedError as exc:
+        return AgentAnswer("error", reason=f"submit_answer: {exc}")
     label = payload.get("label")
     return AgentAnswer(
         kind,
-        value=number(payload.get("value")),
+        value=value,
         label=str(label) if isinstance(label, str) and label else None,
         rows=rows,
-        caveats=[str(c) for c in payload.get("caveats") or []],
+        caveats=caveats,
         reason=str(payload.get("reason") or ""),
     )
 
 
+DATED_SNAPSHOT = re.compile(r"-\d{8}")
+"""The suffix of a dated snapshot: ``-YYYYMMDD``."""
+
+
 def _served(asked: str, got: str) -> bool:
     """An alias resolves to a dated snapshot of the same model; anything else is another model."""
-    return got == asked or got.startswith(f"{asked}-")
+    return got == asked or (
+        got.startswith(f"{asked}-") and DATED_SNAPSHOT.fullmatch(got[len(asked) :]) is not None
+    )
 
 
 @dataclass
@@ -145,7 +195,7 @@ class AnthropicPlanner:
                 return AgentAnswer(
                     "error", reason=f"served by {response.model}, not {self.model}", usage=usage
                 )
-            if response.stop_reason in ("refusal", "max_tokens"):
+            if response.stop_reason in CUT_STOP_REASONS:
                 return AgentAnswer("error", reason=f"stop_reason {response.stop_reason}", usage=usage)
             # Thinking blocks go back unchanged with the rest of the turn.
             messages.append({"role": "assistant", "content": response.content})

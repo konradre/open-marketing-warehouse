@@ -43,10 +43,11 @@ class InfraError(ToolError):
 INFRA_MARKERS = ("QUOTA_EXCEEDED", "unreachable", "Connection refused", "Max retries exceeded")
 
 
-def raise_for(message: str) -> ToolError:
-    """The error to raise for a failed call: ``InfraError`` when the failure is the plumbing's."""
+def raise_for(message: str, shown: int | None = None) -> ToolError:
+    """The error to raise for a failed call: ``InfraError`` when the failure is the plumbing's. The whole
+    message decides which; only its first ``shown`` characters are kept for the agent to read."""
     kind = InfraError if any(marker in message for marker in INFRA_MARKERS) else ToolError
-    return kind(message)
+    return kind(message if shown is None else message[:shown])
 
 
 @dataclass
@@ -103,7 +104,8 @@ def direct_runner(client: Any) -> SqlRunner:
         except SqlGuardError as exc:
             raise ToolError(f"rejected: {exc}") from exc
         except Exception as exc:  # noqa: BLE001 - any warehouse error is the agent's to read
-            raise raise_for(f"Query execution failed: {str(exc)[:400]}") from exc
+            prefix = "Query execution failed: "
+            raise raise_for(f"{prefix}{exc}", shown=len(prefix) + 400) from exc
         rows = [[_plain(cell) for cell in row] for row in result.result_rows]
         return {"columns": list(result.column_names), "rows": rows}
 
@@ -126,7 +128,7 @@ def mcp_runner(url: str, token: str) -> SqlRunner:
             result = await session.call_tool("run_query", {"query": query})
         text = "\n".join(getattr(block, "text", "") for block in result.content)
         if result.is_error:
-            raise raise_for(text[:600])
+            raise raise_for(text, shown=600)
         try:
             payload = json.loads(text)
         except json.JSONDecodeError as exc:
@@ -310,13 +312,27 @@ class MetricsToolbox:
             arguments.get("dimensions"),
             arguments.get("filters"),
             arguments.get("compare"),
-            int(arguments.get("limit", 1000)),
+            _limit(arguments.get("limit", 1000)),
             today=self.today,
         )
         if answer["mood"] == "refuse" and any(marker in answer["reason"] for marker in INFRA_MARKERS):
             raise InfraError(answer["reason"])
         answer["rows"] = [[_plain(cell) for cell in row] for row in answer["rows"]]
         return answer
+
+
+def _limit(value: Any) -> int:
+    """The row limit as the ``query_metrics`` server reads it: a whole number, or the agent's error to read
+    (the server's request validation refuses anything else)."""
+    if isinstance(value, bool):
+        raise ToolError(f"invalid request: limit must be an integer, got {value!r}")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and value.strip().lstrip("+-").isdigit():
+        return int(value)
+    raise ToolError(f"invalid request: limit must be an integer, got {value!r}")
 
 
 def metrics_toolbox(agent_client: Any) -> MetricsToolbox:
