@@ -61,7 +61,7 @@ CREATE OR REPLACE VIEW marts.stripe_subscriptions (
     created DateTime COMMENT 'When the subscription was created (UTC)',
     canceled_at DateTime COMMENT 'When the cancellation was requested (UTC), 1970-01-01 when never canceled. Also set on an active subscription whose cancellation is scheduled for later: filter status, not canceled_at, for the live ones',
     cancel_at DateTime COMMENT 'When a scheduled cancellation takes effect (UTC), 1970-01-01 when none is scheduled',
-    cancel_at_period_end Bool COMMENT 'true when the subscription is set to cancel at the end of its current billing period',
+    cancel_at_period_end Bool COMMENT 'true when the subscription will cancel (if active) or did cancel (if canceled) at the end of its billing period',
     ended_at DateTime COMMENT 'When the subscription ended (UTC), 1970-01-01 while it has not ended',
     currency LowCardinality(String) COMMENT 'ISO 4217 currency, upper case',
     interval LowCardinality(String) COMMENT 'Billing interval of the first item: month, year, week, day',
