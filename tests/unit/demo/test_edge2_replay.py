@@ -69,11 +69,6 @@ def test_a_malformed_request_gets_a_client_error_answer(replay: Replay, case: st
     assert 400 <= response.status_code < 500
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="BUG: replay/rest.py stripe() answers limit=0 with no data and has_more=true; Stripe answers 400",
-)
 def test_stripe_limit_zero_is_refused_rather_than_an_endless_empty_page(replay: Replay) -> None:
     """``has_more`` with no object to continue after leaves a pager with no cursor and no end."""
     response = replay.session.get(f"{STRIPE}/invoices", params={"limit": "0"})
