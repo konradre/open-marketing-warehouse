@@ -207,11 +207,6 @@ def test_render_shows_at_most_max_rows_and_says_how_many_more(count: int, more: 
 # ---- the command line's bad values ----------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason="BUG: demo/cli.py `--days` below MIN_DAYS reaches Calendar and ends in a ValueError traceback",
-)
 @pytest.mark.parametrize("days", [str(MIN_DAYS - 1), "0", "-5"])
 def test_a_history_too_short_on_the_command_line_is_a_usage_error_not_a_traceback(
     tmp_path: Path, days: str

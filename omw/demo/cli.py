@@ -27,7 +27,7 @@ from omw.demo.keys import shared_keys
 from omw.demo.load import Run, load_snapshot
 from omw.demo.replay import Replay
 from omw.demo.restatement import Change, as_rows, compare, observe_all
-from omw.demo.world import DEFAULT_DAYS, SEED, Snapshot
+from omw.demo.world import DEFAULT_DAYS, MIN_DAYS, SEED, Snapshot
 from omw.eval.connect import client, mcp_endpoint
 from omw.metrics.campaign_keys import set_campaign_key
 from omw.metrics.runner import clickhouse_executor
@@ -35,6 +35,17 @@ from omw.metrics.schema import load_catalog
 
 log = logging.getLogger("omw.demo")
 DEFAULT_OUT = Path("data/demo")
+
+
+def history_days(text: str) -> int:
+    """``--days``: a whole number of at least ``MIN_DAYS`` (the calendar's own floor), as a usage error."""
+    try:
+        days = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid int value: {text!r}") from None
+    if days < MIN_DAYS:
+        raise argparse.ArgumentTypeError(f"the demo needs at least {MIN_DAYS} days of history, got {days}")
+    return days
 
 
 def say(text: str = "") -> None:
@@ -249,7 +260,10 @@ def add_parser(commands: Any) -> None:
 
     def with_world(sub: Any) -> None:
         sub.add_argument(
-            "--days", type=int, default=DEFAULT_DAYS, help=f"days of history (default {DEFAULT_DAYS})"
+            "--days",
+            type=history_days,
+            default=DEFAULT_DAYS,
+            help=f"days of history (default {DEFAULT_DAYS})",
         )
         sub.add_argument("--seed", type=int, default=SEED, help="every number is a function of it")
         sub.add_argument(
