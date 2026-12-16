@@ -10,8 +10,6 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
-import pytest
-
 from omw.checks.freshness import freshness_checks
 from omw.checks.results import Status
 from tests.unit.search_console.conftest import SITE
@@ -64,12 +62,6 @@ def test_a_recent_daily_sync_passes_and_an_old_one_fails() -> None:
     assert _status(stale) is Status.FAIL
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: freshness reads max(loaded_at) over every sync_windows row, and run_backfill logs a "
-    "'backfill' row per chunk even when the chunk pulled nothing, so a backfill of old months makes "
-    "Search Console look fresh while its daily re-pull keeps failing",
-)
 def test_a_backfill_run_does_not_hide_a_failing_daily_sync() -> None:
     warehouse = _SqliteWarehouse()
     warehouse.log("daily", ("2026-09-30", "2026-10-09"), datetime(2026, 10, 10, 3, 0))  # 105 h ago

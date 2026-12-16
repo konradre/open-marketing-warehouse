@@ -1,7 +1,7 @@
 """Freshness: each source's last successful sync (the ``sync_windows`` log every pipeline writes) must be
 within its budget. A missing log or a dead Meta token fails it. A run that pulled nothing, and a Meta run
 the pacer ended before its window was complete, write no log row (``omw.pipelines.sync_log``), so a source
-that keeps failing that way goes stale here."""
+that keeps failing that way goes stale here. A backfill's rows are left out too (``BACKFILL_SOURCES``)."""
 
 from __future__ import annotations
 
@@ -29,12 +29,20 @@ INTRADAY_SOURCES = frozenset({"meta_ads", "google_ads", "ga4", "stripe"})
 them out, so a daily or weekly re-pull that keeps failing still turns the source stale while the hourly
 job succeeds. ``intraday_freshness`` judges the hourly runs on their own budget."""
 
+BACKFILL_SOURCES = frozenset({"search_console"})
+"""Sources that log ``mode = 'backfill'`` rows (one per chunk, even an empty one). A backfill is no
+daily sync, so freshness leaves those rows out: loading old months must not hide a failing daily re-pull."""
+
 INTRADAY_CHECK = "intraday_freshness"
 DEFAULT_INTRADAY_BUDGET_HOURS = 3.0
 
 
 def last_sync_sql(source: str) -> str:
-    where = " WHERE mode != 'today'" if source in INTRADAY_SOURCES else ""
+    where = ""
+    if source in INTRADAY_SOURCES:
+        where = " WHERE mode != 'today'"
+    elif source in BACKFILL_SOURCES:
+        where = " WHERE mode != 'backfill'"
     return f"SELECT max(loaded_at), count() FROM {SYNC_LOG.format(source=source)}{where}"
 
 
