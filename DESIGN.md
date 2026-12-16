@@ -183,11 +183,12 @@ accident guard, not the boundary.
 - Over-count: a breakdown grain may not exceed `core` by more than 1%.
 - Freshness per source: last successful sync within its budget. A dead token or a silent empty pull fails here:
   a daily or weekly run in which a property, a customer, or an ad account running a live campaign loaded no
-  core rows writes no sync log row. Meta and LinkedIn read "live" from the entities the same run pulled:
-  LinkedIn from the campaigns' `status` (and the campaign groups' when pulled), Meta from the campaigns'
-  `effective_status` and schedule (and the ad sets' when pulled; Meta has no ended status). When the run
-  pulls the ads (Meta) or the creatives (LinkedIn) too, an account also needs one with `effective_status` or
-  `intendedStatus` `ACTIVE`. A run that pulls no campaigns requires rows from every account.
+  core rows writes no sync log row. Google Ads, Meta and LinkedIn read "live" from the entities the same run
+  pulled: a campaign whose status is live (`ENABLED`, `ACTIVE`, Meta's `effective_status`) and whose
+  schedule reaches into the window. When the run pulls them too, it must sit in a live campaign group
+  (LinkedIn) and hold a live ad set (Meta, schedule read too; Meta has no ended status) and a live ad or
+  creative of its own (`effective_status` or `intendedStatus` `ACTIVE`): the levels are joined, not tested
+  apart. A run that pulls no campaigns requires rows from every account.
 - Row-count sanity against the previous window.
 - Expiry: a credential with a recorded end date warns ahead of it and fails after it.
 
