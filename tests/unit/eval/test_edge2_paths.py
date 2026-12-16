@@ -127,11 +127,6 @@ def test_every_reference_caveat_discloses_its_own_question(question: Question) -
     assert score(question, Expected(value=1.0), given).disclosed is True
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: caveats are joined into one text before matching, so a term spread over two caveats "
-    "counts as one caveat mentioning it",
-)
 def test_a_caveat_term_must_appear_inside_one_caveat() -> None:
     """``Question.caveat_terms``: a right answer must carry *a caveat* mentioning one of these."""
     question = Question(

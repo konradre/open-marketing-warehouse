@@ -14,12 +14,12 @@ number:
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from omw.eval.planner import AgentAnswer, normalise_label
-from omw.eval.questions.base import Question
+from omw.eval.questions.base import BLANK, Question
 from omw.eval.truth import Expected
 
 Outcome = Literal["correct", "wrong_number", "over_refusal", "wrong_mood", "no_answer", "error"]
@@ -41,17 +41,44 @@ def close(got: float | None, want: float | None) -> bool:
     return math.isclose(got, want, rel_tol=REL_TOLERANCE, abs_tol=1e-9)
 
 
+def _exact_label(text: str) -> str:
+    return text.strip() or BLANK
+
+
+def _with_cut_tie(
+    answer: list[tuple[str, float | None]], want: Expected, fold: Callable[[str], str]
+) -> Expected:
+    """The truth with the answer's own pick among the rows tied at a top-N cut: ``ORDER BY ... LIMIT n`` may
+    return any of them, so the same number of rows tied with the last one may stand in for it."""
+    assert want.rows is not None
+    cut = want.rows[-1][1] if want.rows else None
+    if not want.tied or cut is None:
+        return want
+    at_cut = [row for row in want.rows if close(row[1], cut)]
+    pool = {fold(label) for label, _ in at_cut + list(want.tied)}
+    picked = [label for label, _ in answer if fold(label) in pool]
+    if len(picked) != len(at_cut):
+        return want
+    kept = [row for row in want.rows if row not in at_cut]
+    return replace(want, rows=tuple(kept + [(label, cut) for label in picked]))
+
+
 def _rows_match(answer: list[tuple[str, float | None]], want: Expected) -> str:
     """Empty when the rows match, else what differs. A row the answer adds with no value or zero, or leaves
     out when the truth is zero or undefined, is not a difference."""
     assert want.rows is not None
+    # Labels are folded to one case unless the truth itself holds two that differ only by case.
+    folded = {normalise_label(label) for label, _ in want.rows}
+    fold = normalise_label if len(folded) == len(want.rows) else _exact_label
+    want = _with_cut_tie(answer, want, fold)
+    assert want.rows is not None
     got: dict[str, float | None] = {}
     for label, value in answer:
-        key = normalise_label(label)
+        key = fold(label)
         if key in got:
             return f"label {label!r} appears twice"
         got[key] = value
-    wanted = {normalise_label(label): value for label, value in want.rows}
+    wanted = {fold(label): value for label, value in want.rows}
     for key, value in wanted.items():
         if key not in got:
             if value:
@@ -63,10 +90,13 @@ def _rows_match(answer: list[tuple[str, float | None]], want: Expected) -> str:
     if extra:
         return f"unexpected rows {sorted(extra)[:3]}"
     if want.ordered:
-        # Rows the truth ties on may come in either order: compare the truth's values, not its labels.
-        order = [wanted[normalise_label(label)] for label, _ in answer if normalise_label(label) in wanted]
-        if order != [value for key, value in wanted.items() if key in got]:
-            return "rows are in the wrong order"
+        # Largest first, where the truth's values tie (within tolerance) either order is right. A row the
+        # truth holds with no value or zero may be placed anywhere, as one it lacks may.
+        order = [wanted.get(fold(label)) or 0.0 for label, _ in answer]
+        order = [value for value in order if value]
+        for before, after in zip(order, order[1:], strict=False):
+            if not close(before, after) and before < after:
+                return "rows are in the wrong order"
     return ""
 
 
@@ -80,6 +110,8 @@ def _mismatch(answer: AgentAnswer, want: Expected) -> str:
             return "expected a name"
         same = normalise_label(answer.label) == normalise_label(want.label)
         return "" if same else f"got {answer.label!r}, want {want.label!r}"
+    if answer.label is not None or any(value is not None for _, value in answer.rows or []):
+        return "expected a number"
     return "" if close(answer.value, want.value) else f"got {answer.value}, want {want.value}"
 
 
@@ -114,8 +146,8 @@ def score(question: Question, want: Expected | None, answer: AgentAnswer) -> Sco
         return Score("wrong_number", difference)
     disclosed = None
     if question.caveat_terms:
-        text = " ".join(answer.caveats).casefold()
-        disclosed = any(term.casefold() in text for term in question.caveat_terms)
+        terms = [term.casefold() for term in question.caveat_terms]
+        disclosed = any(term in caveat.casefold() for caveat in answer.caveats for term in terms)
     return Score("correct", disclosed=disclosed)
 
 

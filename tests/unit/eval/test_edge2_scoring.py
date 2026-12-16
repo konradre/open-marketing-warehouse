@@ -59,22 +59,12 @@ def ranked(top: int, raw: dict[str, float]) -> tuple[Question, Expected]:
 # ---- an undefined truth answered in the wrong shape -------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a scalar whose truth is undefined compares only answer.value, so a name in its place "
-    "scores correct",
-)
 def test_a_name_given_where_an_undefined_number_was_asked_is_not_correct() -> None:
     """Round 1 pinned "an undefined truth is matched by no value and missed by any number" for a value. A
     name is not "no value": the answer claimed something the truth does not hold."""
     assert score(SCALAR, Expected(value=None), answer(label="Brand - Search")).outcome == "wrong_number"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a scalar whose truth is undefined ignores answer.rows, so rows full of numbers score "
-    "correct",
-)
 def test_rows_of_numbers_given_where_an_undefined_number_was_asked_are_a_wrong_number() -> None:
     assert score(SCALAR, Expected(value=None), answer(rows=[("a", 5.0)])).outcome == "wrong_number"
 
@@ -87,11 +77,6 @@ def test_rows_of_no_value_where_an_undefined_number_was_asked_are_still_no_numbe
 # ---- rankings cut at a tie --------------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: expected() keeps only the alphabetically first of rows tied at the top-N cut, so the "
-    "other valid top N is scored missing row / unexpected row",
-)
 def test_a_top_n_that_picks_the_other_row_tied_at_the_cut_is_correct() -> None:
     """``ORDER BY clicks DESC LIMIT 2`` may return either of two rows tied at the cut. Both are the two
     largest; the README asks for the top N largest first, not for a tie-break by label."""
@@ -107,11 +92,6 @@ def test_a_top_n_that_reaches_below_the_cut_is_still_a_wrong_number() -> None:
     assert result.outcome == "wrong_number"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: the tied-ranking fix compares truth values with ==, so two totals equal but for float "
-    "summation noise are held to the truth's order",
-)
 def test_rows_tied_but_for_float_noise_may_come_in_either_order() -> None:
     """0.1 + 0.2 and 0.3 are the same money; the warehouse (exact decimals) ties them and may return
     either first. ``report._rounded`` exists for the same reason: summation order is noise."""
@@ -119,11 +99,6 @@ def test_rows_tied_but_for_float_noise_may_come_in_either_order() -> None:
     assert score(TABLE, want, answer(rows=[("b", 0.3), ("a", 0.3)])).outcome == "correct"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a zero row the truth holds is held to the ranking order while a zero row it lacks is "
-    "not (round 1 pinned that one)",
-)
 def test_a_zero_row_the_truth_holds_is_placed_as_freely_as_one_it_does_not() -> None:
     """Rows with zero may be added or left out (eval/README.md, Scoring), and round 1 pinned an added zero
     row in the middle of a ranking as correct. The same zero row is no different for being in the truth."""
@@ -163,11 +138,6 @@ def test_an_unordered_table_takes_any_order() -> None:
 # ---- labels the truth itself holds twice after folding ----------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: truth labels are folded into one dict key, so a truth with '/Pricing' and '/pricing' "
-    "rejects its own exact answer as a duplicate",
-)
 def test_the_exact_truth_is_correct_when_two_truth_labels_differ_only_by_case() -> None:
     """Page paths and search terms are case-sensitive strings: ``GROUP BY page`` keeps both."""
     want = Expected(rows=(("/Pricing", 10.0), ("/pricing", 5.0)))

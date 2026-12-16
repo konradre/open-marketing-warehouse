@@ -7,7 +7,7 @@ compiled query or a wrong reference query disagrees with them instead of agreein
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
@@ -156,6 +156,8 @@ class Expected:
     label: str | None = None
     rows: tuple[tuple[str, float | None], ...] | None = None
     ordered: bool = False
+    tied: tuple[tuple[str, float | None], ...] = field(default=(), compare=False)
+    """Rows of a ranking left out at the cut that are tied with its last row: any of them may stand in."""
 
     def to_dict(self) -> dict[str, Any]:
         if self.rows is not None:
@@ -177,10 +179,15 @@ def expected(question: Question, world: World) -> Expected | None:
     items = raw.items() if isinstance(raw, dict) else raw
     rows = [(label_of(label), None if value is None else float(value)) for label, value in items]
     # The container never decides the order: a ranking is largest first, anything else is by written label.
-    rows = _ranked(rows, question.top) if question.top else sorted(rows, key=lambda row: row[0])
-    return Expected(rows=tuple(rows), ordered=bool(question.top))
+    if not question.top:
+        return Expected(rows=tuple(sorted(rows, key=lambda row: row[0])))
+    ranked = _ranked(rows)
+    kept = ranked[: question.top]
+    cut = kept[-1][1] if kept else None
+    tied = tuple(row for row in ranked[question.top :] if cut is not None and row[1] == cut)
+    return Expected(rows=tuple(kept), ordered=True, tied=tied)
 
 
-def _ranked(rows: list[tuple[str, float | None]], n: int) -> list[tuple[str, float | None]]:
-    """The ``n`` largest rows, ties broken by label and undefined values last, as ``largest`` ranks a dict."""
-    return sorted(rows, key=_rank)[:n]
+def _ranked(rows: list[tuple[str, float | None]]) -> list[tuple[str, float | None]]:
+    """The rows largest first, ties broken by label and undefined values last, as ``largest`` ranks a dict."""
+    return sorted(rows, key=_rank)
