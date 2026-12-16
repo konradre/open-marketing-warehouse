@@ -175,7 +175,12 @@ def _subscription(
         "created": epoch(signup.at),
         "current_period_start": epoch(last.created),
         "current_period_end": epoch(last.created + CYCLE),
+        # An immediate cancellation, as Stripe reports one that has happened: canceled_at and ended_at
+        # are both set and nothing is scheduled. A cancellation still to come is not known at the snapshot.
         "canceled_at": epoch(cancelled) if status == "canceled" else None,
+        "cancel_at": None,
+        "cancel_at_period_end": False,
+        "ended_at": epoch(cancelled) if status == "canceled" else None,
         "currency": signup.currency.lower(),
         "livemode": False,
         "metadata": _metadata(signup, "subscription"),

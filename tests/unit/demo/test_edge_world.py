@@ -235,6 +235,19 @@ def test_stripe_amounts_are_whole_minor_units_that_balance(demo_dir: Path) -> No
             assert txn["fee"] == round(txn["amount"] * 0.029) + 30
 
 
+def test_a_demo_subscription_is_canceled_exactly_when_it_has_ended(demo_dir: Path) -> None:
+    """Stripe's semantics: ``ended_at`` is set once a subscription has ended, and only then is it
+    ``canceled``; a ``canceled_at`` without an end would be a cancellation still scheduled."""
+    subscriptions = payload(demo_dir, "restated", "stripe", "subscriptions")["data"]
+    assert any(sub["status"] == "canceled" for sub in subscriptions)
+    for sub in subscriptions:
+        ended = sub["status"] == "canceled"
+        assert (sub["ended_at"] is not None) == ended and (sub["canceled_at"] is not None) == ended
+        if ended:
+            assert sub["canceled_at"] <= sub["ended_at"]
+        assert sub["cancel_at"] is None and sub["cancel_at_period_end"] is False
+
+
 def test_twenty_amounts_are_whole_micros_in_an_upper_case_currency(demo_dir: Path) -> None:
     data = payload(demo_dir, "restated", "twenty", "opportunities")["data"]["opportunities"]
     for opportunity in data:
