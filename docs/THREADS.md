@@ -248,3 +248,26 @@ replaced (a one-day answer for a 7-day window clears the other days, as it shoul
 
 **Tests.** 4519 passed, 6 skipped, 12 xfailed; ruff, ruff format, mypy green; integration tests ran against a
 private ClickHouse stack. `omw eval report` (offline) is green and leaves `eval/` unchanged.
+
+## T25 — Adversarial review of the slices candidate (`t25-slices-review`)
+
+Based on `t24-slices-design`. Local only. The verdict, the findings and their tests are in
+`docs/design/slices-options.md`, "Review T25": **approve option A for merge with this branch's fixes**,
+subject to the §6 ruling and two checks against real responses (Meta deleted objects, LinkedIn cost
+rounding).
+
+**Fixed (F1–F8):**
+- the live gates:
+  - Google Ads now has one (an idle customer failed every run);
+  - LinkedIn reads the run schedule;
+  - LinkedIn and Meta join their levels (`LiveGate` in `run_then_log`);
+- double counting: a LinkedIn account listed twice, and a creative answered twice on an unsplit day;
+- short answers that cleared real rows: a short half of a capped LinkedIn window, and an empty GA4 page
+  short of its row count.
+
+**Strict xfails added:**
+- dlt's ClickHouse merge is not atomic (integration);
+- option A fails the LinkedIn run while a split day is still settling (needs the ruling).
+
+**Tests.** 4543 passed, 6 skipped, 14 xfailed; ruff, ruff format, mypy green; integration tests ran against a
+private ClickHouse stack. `omw eval report` (offline) is green and leaves `eval/` unchanged.
