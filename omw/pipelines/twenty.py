@@ -71,7 +71,8 @@ def lost_stages(configured: Sequence[str] | None, won: Sequence[str] = ()) -> tu
     """The closed-lost stage names, checked. None by default: Twenty's own pipeline has no lost stage, a
     workspace adds one (``LOST``, ``CLOSED_LOST``). A stage cannot be both won and lost."""
     stages = _stage_names(configured or (), "lost_stages")
-    both = [stage for stage in stages if stage in set(won)]
+    won_set = {won} if isinstance(won, str) else set(won)
+    both = [stage for stage in stages if stage in won_set]
     if both:
         raise ValueError(f"twenty lost_stages: {', '.join(both)} is also a closed-won stage")
     return stages
