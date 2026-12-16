@@ -133,7 +133,7 @@ QUESTIONS: tuple[Question, ...] = (
         ),
         shape="scalar",
         unit="USD",
-        truth=lambda w: _spend_by_key(w, SEP)["widgets_prospecting"],
+        truth=lambda w: _spend_by_key(w, SEP).get("widgets_prospecting", 0.0),
         sql=(
             f"SELECT spend FROM ({spend_sql(SEP, 'USD', 'campaign_key')}) "
             "WHERE campaign_key = 'widgets_prospecting'"

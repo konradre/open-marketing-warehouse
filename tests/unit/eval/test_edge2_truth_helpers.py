@@ -68,21 +68,11 @@ def test_a_change_is_undefined_only_when_there_is_nothing_to_change_from() -> No
 # ---- unranked and ranked tables: the container must not change the answer ---------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: expected() sorts an unranked dict truth by its raw keys before writing labels; a None key "
-    "beside a text key raises TypeError",
-)
 def test_an_unranked_dict_with_a_missing_key_is_written_not_raised() -> None:
     want = expected(_table({None: 1.0, "a": 2.0}), EMPTY)
     assert want == Expected(rows=((BLANK, 1.0), ("a", 2.0)), ordered=False)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: expected() orders unranked rows by raw key (numbers numerically) or arrival (lists), not by "
-    "the written label the published questions.json promises",
-)
 def test_an_unranked_table_is_written_in_label_order_whatever_the_container() -> None:
     numbers = expected(_table({10: 1.0, 9: 2.0}), EMPTY)
     assert numbers == Expected(rows=(("10", 1.0), ("9", 2.0)), ordered=False)
@@ -90,11 +80,6 @@ def test_an_unranked_table_is_written_in_label_order_whatever_the_container() ->
     assert pairs == Expected(rows=(("a", 2.0), ("b", 1.0)), ordered=False)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: largest() negates every value, so a ranked dict truth with an undefined value raises "
-    "TypeError where the same truth as a list ranks it last",
-)
 def test_a_ranked_dict_with_an_undefined_value_ranks_it_last() -> None:
     truth = {"a": None, "b": 1.0, "c": 2.0}
     want = Expected(rows=(("c", 2.0), ("b", 1.0), ("a", None)), ordered=True)
@@ -102,11 +87,6 @@ def test_a_ranked_dict_with_an_undefined_value_ranks_it_last() -> None:
     assert expected(_table(truth, top=3), EMPTY) == want
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a ranked dict breaks ties by raw key (9 before 10), the round-1 _ranked list fix by written "
-    "label ('10' before '9'): the same truth ranks differently by container",
-)
 def test_a_tie_ranks_the_same_from_a_dict_and_from_a_list() -> None:
     truth = {9: 1.0, 10: 1.0, 11: 0.5}
     assert expected(_table(truth, top=1), EMPTY) == expected(_table(list(truth.items()), top=1), EMPTY)
@@ -115,11 +95,6 @@ def test_a_tie_ranks_the_same_from_a_dict_and_from_a_list() -> None:
 # ---- money: the per-label sum is the exact Decimal sum ----------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: by() adds each Decimal as a float, so a per-label money total drifts from total() of the "
-    "same rows (0.1 x 10 = 0.9999999999999999; published questions.json carries 41074.17999999998)",
-)
 def test_a_money_total_per_label_is_the_exact_decimal_sum(world: World) -> None:
     rows = [{"k": "a", "amount": Decimal("0.10")}] * 10
     assert by(rows, "k", "amount")["a"] == total(rows, "amount") == 1.0

@@ -27,23 +27,7 @@ from omw.eval.truth import Expected, expected
 from omw.eval.world import LAST_7, Q3, SEP, TODAY, Period, World
 
 EPOCH = datetime(1970, 1, 1)
-EMPTY_CRASHES = {
-    "top_meta_campaign_sep": "first() of an empty grouping raises IndexError",
-    "top_search_country_aug": "first() of an empty grouping raises IndexError",
-    "top_page_for_query_sep": "first() of an empty grouping raises IndexError",
-    "top_company_pipeline_usd_q3": "first() of an empty grouping raises IndexError",
-    "ad_spend_widgets_prospecting_usd_sep": "indexes its key: KeyError when it spent nothing",
-}
-ANSWERABLE = [
-    pytest.param(
-        question.id,
-        marks=pytest.mark.xfail(strict=True, reason=f"BUG: {EMPTY_CRASHES[question.id]}"),
-    )
-    if question.id in EMPTY_CRASHES
-    else question.id
-    for question in all_questions()
-    if question.truth is not None
-]
+ANSWERABLE = [question.id for question in all_questions() if question.truth is not None]
 
 
 def _by_id(questions: list[Question], question_id: str) -> Question:
@@ -81,11 +65,6 @@ def test_every_truth_survives_a_world_with_no_rows(
         assert not want.value, question_id
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: ad_spend_widgets_prospecting_usd_sep indexes the campaign key and raises KeyError when it "
-    "spent nothing, where its reference SQL sums to 0",
-)
 def test_a_campaign_key_that_spent_nothing_this_month_spent_zero(
     questions: list[Question], world: World
 ) -> None:

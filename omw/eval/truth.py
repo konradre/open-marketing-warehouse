@@ -6,7 +6,7 @@ compiled query or a wrong reference query disagrees with them instead of agreein
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
@@ -42,12 +42,12 @@ def _key(row: Row, key: Key) -> str:
 
 
 def by(rows: Iterable[Row], key: Key, column: str) -> dict[str, float]:
-    """Sum of ``column`` per label."""
-    found: dict[str, float] = {}
+    """Sum of ``column`` per label: exact for money (``Decimal``), made a float once, as ``total`` does."""
+    found: dict[str, Any] = {}
     for row in rows:
         label = _key(row, key)
-        found[label] = found.get(label, 0.0) + float(row[column])
-    return found
+        found[label] = found.get(label, 0) + row[column]
+    return {label: float(amount) for label, amount in found.items()}
 
 
 def count_by(rows: Iterable[Row], key: Key) -> dict[str, float]:
@@ -71,12 +71,19 @@ def divide(
     }
 
 
-def largest(values: dict[str, float], n: int) -> list[tuple[str, float]]:
-    return sorted(values.items(), key=lambda item: (-item[1], item[0]))[:n]
+def _rank(item: tuple[Any, float | None]) -> tuple[bool, float, str]:
+    """Largest value first, an undefined one last, ties by written label."""
+    key, value = item
+    return (value is None, -(value or 0.0), label_of(key))
 
 
-def first(values: dict[str, float]) -> str:
-    return largest(values, 1)[0][0]
+def largest(values: Mapping[Any, float | None], n: int) -> list[tuple[Any, float | None]]:
+    return sorted(values.items(), key=_rank)[:n]
+
+
+def first(values: Mapping[str, float | None]) -> str | None:
+    """The label with the largest value; ``None`` (undefined) when there is nothing to rank."""
+    return largest(values, 1)[0][0] if values else None
 
 
 def versus(current: float | None, previous: float | None) -> dict[str, float | None]:
@@ -164,19 +171,16 @@ def expected(question: Question, world: World) -> Expected | None:
         return None
     raw = question.truth(world)
     if question.shape == "label":
-        return Expected(label=label_of(raw))
+        return Expected(label=None if raw is None else label_of(raw))
     if question.shape == "scalar":
         return Expected(value=None if raw is None else float(raw))
-    if isinstance(raw, dict):
-        items = largest(raw, question.top) if question.top else sorted(raw.items())
-    else:
-        items = list(raw)
+    items = raw.items() if isinstance(raw, dict) else raw
     rows = [(label_of(label), None if value is None else float(value)) for label, value in items]
-    if question.top and not isinstance(raw, dict):
-        rows = _ranked(rows, question.top)
+    # The container never decides the order: a ranking is largest first, anything else is by written label.
+    rows = _ranked(rows, question.top) if question.top else sorted(rows, key=lambda row: row[0])
     return Expected(rows=tuple(rows), ordered=bool(question.top))
 
 
 def _ranked(rows: list[tuple[str, float | None]], n: int) -> list[tuple[str, float | None]]:
     """The ``n`` largest rows, ties broken by label and undefined values last, as ``largest`` ranks a dict."""
-    return sorted(rows, key=lambda row: (row[1] is None, -(row[1] or 0.0), row[0]))[:n]
+    return sorted(rows, key=_rank)[:n]
