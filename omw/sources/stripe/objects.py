@@ -82,7 +82,13 @@ def shape_subscription(obj: Mapping[str, Any]) -> dict[str, Any]:
         # Since 2025-03-31.basil the billing period is on each subscription item, not on the subscription.
         "current_period_start": _ts(obj.get("current_period_start") or first.get("current_period_start")),
         "current_period_end": _ts(obj.get("current_period_end") or first.get("current_period_end")),
+        # Stripe's cancellation fields, kept apart: ``canceled_at`` is when a cancellation was asked for (set
+        # while a scheduled one is still pending), ``cancel_at`` when a scheduled one takes effect, and
+        # ``ended_at`` when the subscription actually ended. ``status`` stays ``active`` until it has.
         "canceled_at": _ts(obj.get("canceled_at")),
+        "cancel_at": _ts(obj.get("cancel_at")),
+        "cancel_at_period_end": bool(obj.get("cancel_at_period_end", False)),
+        "ended_at": _ts(obj.get("ended_at")),
         "currency": str(obj.get("currency") or price.get("currency") or ""),
         "price_id": _id(price.get("id")),
         "product_id": _id(price.get("product")),
@@ -102,6 +108,9 @@ SUBSCRIPTION_COLUMNS: dict[str, TColumnSchema] = {
     "current_period_start": column("timestamp"),
     "current_period_end": column("timestamp"),
     "canceled_at": column("timestamp"),
+    "cancel_at": column("timestamp"),
+    "cancel_at_period_end": column("bool"),
+    "ended_at": column("timestamp"),
     "currency": column("text"),
     "price_id": column("text"),
     "product_id": column("text"),

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -205,3 +205,39 @@ def test_stripe_amounts_follow_the_minor_unit_of_each_currency(
     assert {c: (Decimal(str(g)), Decimal(str(f)), Decimal(str(n))) for c, g, f, n in balance} == {
         c: (Decimal(a), Decimal(fees[c]), Decimal(a) - Decimal(fees[c])) for c, a in expected.items()
     }
+
+
+def test_a_scheduled_cancellation_is_active_in_marts_until_it_takes_effect(
+    stripe_loaded: dlt.Pipeline, agent_client: Client
+) -> None:
+    """Two subscriptions whose cancellation is scheduled (at the period end, and on a date) and one that
+    has ended, loaded through the real pipeline: the view keeps the first two ``active`` with
+    ``canceled_at`` set, and says when each takes effect."""
+    client = FakeStripeClient()
+    client.overrides = {"subscriptions": "subscriptions_cancellations"}
+    stripe_pipeline.run_daily(stripe_loaded, today=TODAY, client=client)
+    rows = agent_client.query(
+        "SELECT subscription_id, status, canceled_at, cancel_at, cancel_at_period_end, ended_at "
+        "FROM marts.stripe_subscriptions WHERE subscription_id IN "
+        "('sub_T50000000000011', 'sub_T50000000000012', 'sub_T50000000000013') ORDER BY subscription_id"
+    ).result_rows
+    epoch = datetime(1970, 1, 1)
+    assert [(r[0], r[1], r[2], r[3], bool(r[4]), r[5]) for r in rows] == [
+        (
+            "sub_T50000000000011",
+            "active",
+            datetime(2026, 10, 2, 14, 30),
+            datetime(2026, 10, 20, 9),
+            True,
+            epoch,
+        ),
+        ("sub_T50000000000012", "active", datetime(2026, 10, 3, 8), datetime(2026, 11, 15), False, epoch),
+        (
+            "sub_T50000000000013",
+            "canceled",
+            datetime(2026, 9, 25, 16),
+            epoch,
+            False,
+            datetime(2026, 9, 25, 16),
+        ),
+    ]

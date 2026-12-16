@@ -77,7 +77,7 @@ def test_every_recorded_fixture_object_shapes_to_its_columns(
 ) -> None:
     names = {
         "customer": ["customers_page_1", "customers_page_2"],
-        "subscription": ["subscriptions", "subscriptions_currencies"],
+        "subscription": ["subscriptions", "subscriptions_currencies", "subscriptions_cancellations"],
         "invoice": ["invoices", "invoices_updated", "invoices_currencies"],
         "balance_transaction": [
             "balance_transactions",
@@ -95,6 +95,7 @@ def test_missing_and_null_timestamps_become_the_epoch_not_now() -> None:
     assert invoice["paid_at"] == EPOCH and invoice["voided_at"] == EPOCH
     sub = shape_subscription({"id": "sub_T_OPEN", "created": CREATED, "canceled_at": None})
     assert sub["canceled_at"] == EPOCH and sub["created"] == datetime(2026, 10, 1, 1, tzinfo=UTC)
+    assert sub["cancel_at"] == EPOCH and sub["ended_at"] == EPOCH and sub["cancel_at_period_end"] is False
     txn = shape_balance_transaction({"id": "txn_T_NOCREATED"})
     assert txn["created"] == 0 and txn["created_at"] == EPOCH and txn["available_on"] == EPOCH
 
@@ -234,3 +235,24 @@ def test_attribution_reads_only_the_named_metadata_keys_and_never_null() -> None
 def test_a_customer_with_null_flags_is_not_delinquent_or_deleted() -> None:
     row = shape_customer({"id": "cus_T_FLAGS", "delinquent": None, "deleted": None})
     assert row["delinquent"] is False and row["deleted"] is False
+
+
+def test_a_scheduled_cancellation_keeps_the_subscription_active_and_says_when_it_takes_effect() -> None:
+    """Stripe's semantics, kept as Stripe sends them: ``canceled_at`` is when the cancellation was asked
+    for, ``cancel_at`` when it takes effect, ``ended_at`` when the subscription ended. A cancellation that
+    is only scheduled leaves the status ``active`` and ``ended_at`` empty."""
+    at_period_end, on_a_date, ended = (
+        shape_subscription(obj) for obj in fixture_data("subscriptions_cancellations")
+    )
+    assert at_period_end["status"] == "active" and at_period_end["cancel_at_period_end"] is True
+    assert at_period_end["canceled_at"] == datetime(2026, 10, 2, 14, 30, tzinfo=UTC)
+    assert (
+        at_period_end["cancel_at"]
+        == at_period_end["current_period_end"]
+        == datetime(2026, 10, 20, 9, tzinfo=UTC)
+    )
+    assert at_period_end["ended_at"] == EPOCH
+    assert on_a_date["status"] == "active" and on_a_date["cancel_at_period_end"] is False
+    assert on_a_date["cancel_at"] == datetime(2026, 11, 15, tzinfo=UTC) and on_a_date["ended_at"] == EPOCH
+    assert ended["status"] == "canceled" and ended["cancel_at"] == EPOCH
+    assert ended["canceled_at"] == ended["ended_at"] == datetime(2026, 9, 25, 16, tzinfo=UTC)

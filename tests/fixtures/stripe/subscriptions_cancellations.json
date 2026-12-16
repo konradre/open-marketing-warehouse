@@ -1,0 +1,124 @@
+{
+ "object": "list",
+ "url": "/v1/subscriptions",
+ "has_more": false,
+ "data": [
+  {
+   "id": "sub_T50000000000011",
+   "object": "subscription",
+   "customer": "cus_T50000000000001",
+   "status": "active",
+   "created": 1784538000,
+   "currency": "gbp",
+   "livemode": false,
+   "metadata": {},
+   "items": {
+    "object": "list",
+    "data": [
+     {
+      "id": "si_T50000000000011",
+      "object": "subscription_item",
+      "price": {
+       "id": "price_T500000000001",
+       "object": "price",
+       "currency": "gbp",
+       "unit_amount": 4900,
+       "recurring": {
+        "interval": "month",
+        "interval_count": 1
+       },
+       "product": "prod_T5WIDGETS000001",
+       "type": "recurring"
+      },
+      "quantity": 1,
+      "current_period_start": 1789894800,
+      "current_period_end": 1792486800
+     }
+    ],
+    "has_more": false
+   },
+   "canceled_at": 1790951400,
+   "cancel_at": 1792486800,
+   "cancel_at_period_end": true,
+   "ended_at": null
+  },
+  {
+   "id": "sub_T50000000000012",
+   "object": "subscription",
+   "customer": "cus_T50000000000001",
+   "status": "active",
+   "created": 1784538000,
+   "currency": "gbp",
+   "livemode": false,
+   "metadata": {},
+   "items": {
+    "object": "list",
+    "data": [
+     {
+      "id": "si_T50000000000012",
+      "object": "subscription_item",
+      "price": {
+       "id": "price_T500000000001",
+       "object": "price",
+       "currency": "gbp",
+       "unit_amount": 4900,
+       "recurring": {
+        "interval": "month",
+        "interval_count": 1
+       },
+       "product": "prod_T5WIDGETS000001",
+       "type": "recurring"
+      },
+      "quantity": 1,
+      "current_period_start": 1789894800,
+      "current_period_end": 1792486800
+     }
+    ],
+    "has_more": false
+   },
+   "canceled_at": 1791014400,
+   "cancel_at": 1794700800,
+   "cancel_at_period_end": false,
+   "ended_at": null
+  },
+  {
+   "id": "sub_T50000000000013",
+   "object": "subscription",
+   "customer": "cus_T50000000000001",
+   "status": "canceled",
+   "created": 1784538000,
+   "currency": "gbp",
+   "livemode": false,
+   "metadata": {},
+   "items": {
+    "object": "list",
+    "data": [
+     {
+      "id": "si_T50000000000013",
+      "object": "subscription_item",
+      "price": {
+       "id": "price_T500000000001",
+       "object": "price",
+       "currency": "gbp",
+       "unit_amount": 4900,
+       "recurring": {
+        "interval": "month",
+        "interval_count": 1
+       },
+       "product": "prod_T5WIDGETS000001",
+       "type": "recurring"
+      },
+      "quantity": 1,
+      "current_period_start": 1789894800,
+      "current_period_end": 1792486800
+     }
+    ],
+    "has_more": false
+   },
+   "canceled_at": 1790352000,
+   "cancel_at": null,
+   "cancel_at_period_end": false,
+   "ended_at": 1790352000
+  }
+ ]
+}

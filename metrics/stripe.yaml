@@ -44,6 +44,7 @@ reports:
     campaign_key: campaign_key
     traps:
       - Every status is listed, canceled ones included; filter status (active, trialing, ...) for the live ones.
+      - A subscription whose cancellation is scheduled stays active until it takes effect; it is counted in status active.
 metrics:
   - name: revenue
     report: invoices
