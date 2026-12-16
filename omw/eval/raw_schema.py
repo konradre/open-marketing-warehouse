@@ -4,8 +4,6 @@ these, so the ``marts`` views in ``sql/`` apply to it unchanged."""
 
 from __future__ import annotations
 
-import re
-
 RAW_TABLES: dict[str, str] = {
     "ga4___campaigns": (
         "source String, report String, property_id String, date Date, campaign String, "
@@ -268,13 +266,27 @@ RAW_TABLES: dict[str, str] = {
     ),
 }
 
-_TOP_LEVEL_COMMA = re.compile(r",\s*(?![^()]*\))")
+
+def _top_level_split(text: str) -> list[str]:
+    """``text`` cut at every comma outside parentheses, however deeply a type nests."""
+    parts: list[str] = []
+    depth = start = 0
+    for index, char in enumerate(text):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif char == "," and depth == 0:
+            parts.append(text[start:index])
+            start = index + 1
+    parts.append(text[start:])
+    return parts
 
 
 def columns(table: str) -> list[tuple[str, str]]:
     """(name, ClickHouse type) for every column of a raw table, in order."""
     found: list[tuple[str, str]] = []
-    for part in _TOP_LEVEL_COMMA.split(RAW_TABLES[table]):
+    for part in _top_level_split(RAW_TABLES[table]):
         name, _, kind = part.strip().partition(" ")
         found.append((name, kind))
     return found

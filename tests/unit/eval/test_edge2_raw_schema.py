@@ -72,12 +72,6 @@ def test_a_view_over_one_raw_table_reads_only_columns_the_seed_creates(
     assert not missing, f"{file}: raw.{table} has no column {sorted(missing)}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: _TOP_LEVEL_COMMA only looks ahead to the next parenthesis, so a comma inside a type whose "
-    "next parenthesis opens another level (Map(String, Array(String)), Tuple(a Int64, b Nullable(String))) "
-    "splits one column into two: a nested column added to RAW_TABLES would seed a broken table",
-)
 def test_a_comma_inside_a_doubly_nested_type_does_not_split_the_column(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
