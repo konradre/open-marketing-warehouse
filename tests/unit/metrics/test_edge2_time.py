@@ -178,14 +178,6 @@ def test_a_window_at_the_end_of_the_calendar_is_answered_never_raised(
         assert payload["mood"] == "refuse"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: compiler.py resolves every source's window and 'today' in the intraday (ad account) time zone, "
-        "but SEMANTICS dates Stripe in UTC: ahead of UTC, 'yesterday' is a Stripe day still in progress and "
-        "is served with no 'not over' caveat"
-    ),
-)
 def test_a_utc_source_day_still_in_progress_is_never_served_as_settled(
     catalog: Catalog, monkeypatch: pytest.MonkeyPatch
 ) -> None:
