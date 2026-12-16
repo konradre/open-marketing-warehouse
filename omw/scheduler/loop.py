@@ -212,11 +212,12 @@ class Scheduler:
     @staticmethod
     def _already_crashing(store: RunStore, job: Job, slot: datetime) -> bool:
         """Whether an intraday job's crash is old news: the latest attempt at its previous slot crashed too,
-        so that slot alerted ``job_crashed`` (or was itself old news). An intraday job alerts on news only,
-        or a job killed for memory every hour would alert 24 times a day. A crash after a failed sync is
-        news, as a failed sync after a crash is (``sync._known_failures``), and so is any crash when the run
-        log cannot be read. Every other job alerts each crash, as ``omw sync`` alerts each of its failures."""
-        if not job.intraday:
+        so that slot alerted ``job_crashed`` (or was itself old news). An intraday job (or the hourly checks
+        sweep) alerts on news only, or a job killed for memory every hour would alert 24 times a day. A crash
+        after a failed sync is news, as a failed sync after a crash is (``sync._known_failures``), and so is
+        any crash when the run log cannot be read. Every other job alerts each crash, as ``omw sync`` alerts
+        each of its failures."""
+        if not job.news_only:
             return False
         try:
             before = store.last_before(job.name, slot)

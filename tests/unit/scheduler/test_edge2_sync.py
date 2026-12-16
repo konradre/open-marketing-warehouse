@@ -44,12 +44,6 @@ def with_history(rows: list[list[Any]]) -> FakeWarehouse:
 # --- the hook across the retries of one slot --------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: sync._alert sends expiry_warning on every attempt of a daily job, also while the loop "
-    "promises another attempt (retries_left > 0): one failing slot with an expiring credential sends the "
-    "same warning three times, against 'the hook stays quiet until the last attempt has failed too'",
-)
 def test_an_expiring_credential_warns_once_across_the_retries_of_one_slot(
     notifier: Notifier, answers: list[CheckRun]
 ) -> None:
@@ -126,12 +120,6 @@ def test_twentys_daily_expiry_warning_follows_the_utc_date_across_calendar_edges
 # --- the hourly checks job against its own history --------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: the hourly `checks` job is not Job.intraday, so run_job never compares it with its earlier "
-    "runs: a sweep that cannot run (no grant on ops.check_verdicts, say) alerts check_failed every hour, "
-    "24 times a day, while the loop treats the same job's repeated crash as old news",
-)
 def test_a_checks_sweep_that_keeps_failing_alerts_once(
     notifier: Notifier, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -51,6 +51,13 @@ class Job:
     (a sync that starts failing, a process that starts crashing, a check that newly fails) and is not
     retried; its next slot is the retry. On a daily schedule it is retried, and still alerts on news only."""
 
+    @property
+    def news_only(self) -> bool:
+        """Whether a failure or crash that repeats an earlier slot's is old news. The hourly ``checks`` sweep
+        is hourly by its schedule, not by ``intraday``, and a fault it cannot get past (no grant on
+        ``ops.check_verdicts``) would otherwise alert every hour."""
+        return self.intraday or self.kind == "checks"
+
 
 JOBS: tuple[Job, ...] = (
     Job(

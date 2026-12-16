@@ -162,7 +162,7 @@ def run_job(
 
     checks: CheckRun | None = None
     known: _Known | None = None
-    if job.intraday and client is not None:
+    if job.news_only and client is not None:
         known = _known_failures(job, client, outcome.slot)
     if job.kind == "sync" and client is not None:
         try:
@@ -249,6 +249,8 @@ def _alert(
         return
     if outcome.status is RunStatus.FAILED and retries_left > 0:
         log.warning("%s failed; the scheduler will try again (%d more attempt(s))", job.name, retries_left)
+    elif outcome.status is RunStatus.FAILED and job.kind == "checks" and known and known.sync_failing:
+        log.warning("%s failed again; alerted when it started failing", job.name)
     elif outcome.status is RunStatus.FAILED:
         kind = {"sync": "sync_failed", "checks": "check_failed"}.get(job.kind, "backup_failed")
         notifier.send(
@@ -258,7 +260,8 @@ def _alert(
         summary = f"{len(outcome.problems)} post-sync check(s) failed after the sync"
         notifier.send(Alert("check_failed", "error", job.name, summary, job.source, tuple(outcome.problems)))
     expiring = [r for r in (checks.warned if checks else []) if r.check == EXPIRY_CHECK]
-    if expiring:
+    retrying = outcome.status is RunStatus.FAILED and retries_left > 0  # quiet until the last attempt
+    if expiring and not retrying:
         notifier.send(
             Alert(
                 "expiry_warning",
