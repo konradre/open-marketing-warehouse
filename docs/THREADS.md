@@ -165,3 +165,58 @@ text (the restatement caveat names its first day; Search Console pages carry the
 **Tests.** `main` (aefff3e): 905 passed. This branch: 3067 passed, 6 skipped (reference SQL that reads a
 view-only column, by design), 21 xfailed; ruff, ruff format, mypy green; integration tests ran against a
 private ClickHouse stack.
+
+## T23 — Round-2 edge tests and fixes (`t23-round2-fixes`)
+
+Based on `t22-stripe` (round-1 tests and fixes integrated, the Stripe generator fix). Local only. Input: 119
+round-2 bug reports and an independent verdict on each (`real` 109, `test_wrong` 8, `duplicate` 2;
+`slices_related` 7).
+
+**Merged (18):** every `t20-tests-*` branch (backup, checks, cli_sql, demo, eval_generate, eval_scoring,
+eval_tools, eval_truth, ga4, google_ads, linkedin_ads, meta_ads, metrics, pacing, scheduler, search_console,
+stripe, twenty) with `git merge --no-ff`, one merge each. No conflicts: they add tests only.
+
+**Fixed (104 `real`, plus duplicate #18 with #17):** one commit per area or root cause, strict xfails
+removed. Safety: the SQL guard's `$tag$`-in-a-word heredoc bypass (#50) and invisible-space `INTO OUTFILE`
+(#51); the bootstrap's placeholder text inside a password and trailing newlines (#75, #76); `omw check
+--source` with an unknown name (#69); freshness counting backfill rows (#87); the pacer behind dlt's
+retries (#62, #63, already fixed by round 1: markers removed). Data loss: backup manifests of a failed
+BACKUP (#102), `.env` overwritten by `profiles-env.sh` (#77), overlapping `omw schedule run --once` (now
+one `flock` beside the heartbeat, #116), the run-log outage e-mail (#113), nested and UUID/IP cells in run
+files (#39, #40), `--reps 0` (#74). Then the crashes, wrong numbers and minor bugs of every area: Meta
+(#0-#2), pacing (#64-#67), eval truth and scoring (#3-#9, #17, #19-#28, #41-#44), eval tools (#35-#38,
+#45, #46), generator and seed (#93-#101), Google Ads (#11, #14-#16), Stripe (#59-#61), Twenty (#78-#80),
+GA4 (#84), Search Console (#88, #89, #91), checks and CLI (#47-#49, #68, #70-#73), metrics (#52-#58),
+demo (#29, #30, #33, #34), backup (#103-#108), scheduler (#109-#115).
+
+**Test-corrected (8 `test_wrong`):** removed #13 (google_ads) and #83 (ga4) for a bare-string id list (the
+config is `Sequence[str]`; dlt refuses a scalar), #85 and #86 (ga4: non-finite metrics, dates with trailing
+characters; not what the API sends), #92 (search_console: fractional counts; the API sends whole doubles),
+#32 (demo: a multi-day Meta replay no code path asks for) and #118 (linkedin_ads: rows outside the asked
+dateRange, from a mock that ignores the request). Corrected #90 (search_console): a pending package that
+fails again stops the backfill with the load error and keeps its progress, as DESIGN.md §4 says. Three more
+round-2 tests contradicted round-1 behaviour already pinned elsewhere and were corrected, not the source:
+the pacer counts both attempts of a retried call (`PacedAdapter`, DESIGN.md §5); a flag or text value in
+`submit_answer` is an error row, not no answer; the bootstrap layout test pins the new substitution.
+
+**Deferred (slices):** #10, #12 (Google Ads re-pull length, account-timezone window end), #31 (demo lost
+day), #81, #82 (GA4 empty day, empty property), #117 (LinkedIn capped-day batches) keep their strict xfails,
+reason ending "awaits the operator's slices design ruling". #118 was both slices and test_wrong: removed.
+
+**Left open:** 18 round-1 strict xfails outside this brief (slice replacement and empty-window logging in
+Meta, LinkedIn, Search Console, Google Ads; naive-clock handling in `intraday_today`, freshness, Twenty
+cursors; a datetime expiry; the Twenty replay cursor; two generator id/link cases; the Wilson interval
+rounding). `omw check` without `--source` still runs over-count and row-count rules for disabled sources
+(round-1 tests pin `run_checks(sources=None)`); the freshness budgets are limited to enabled sources.
+Fixture mode in the scheduler (`omw/scheduler/modes.py`) still refuses a warehouse a failed demo load left
+(it checks `owned` only, not the new `interrupted`).
+
+**Eval.** Three ground truths change because the CRM generator no longer links a deal, note or task to a
+record created after it: `opportunities_by_campaign_q3`, `unattributed_pipeline_usd_q3`,
+`pipeline_cac_by_campaign_usd_q3`; the rest of `eval/questions.json` changed only by float noise (money is
+summed exactly). `omw eval report` (offline) is green with the same scores; `eval/README.md` is unchanged.
+
+**Tests.** 4395 passed, 6 skipped, 29 xfailed (11 deferred slices, 18 round-1); ruff, ruff format, mypy
+green; integration tests ran against a private ClickHouse stack. Work was split across parallel agents by
+area, each ordered most severe first; the integration gate found two follow-ups (the expected balance mart
+status, the bootstrap layout test), fixed in their own commits.
