@@ -4,6 +4,7 @@
     "sun 03:15"        Sundays
     "mon,thu 03:15"    Mondays and Thursdays
     "*:50"             every hour, at ten to
+    "*:15 except sun"  every hour, but not on Sundays (what an hourly re-pull becomes on its reconcile's day)
     "off"              never: the job is disabled
 
 A schedule has *slots*, the instants it fires. The scheduler runs a job when its latest slot has not been
@@ -20,7 +21,10 @@ from datetime import UTC, datetime, timedelta
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 """In ``datetime.weekday()`` order."""
 OFF = "off"
-_SPEC = re.compile(r"^(?:(?P<days>[a-z]{3}(?:,[a-z]{3})*)\s+)?(?P<hour>\d{1,2}|\*):(?P<minute>\d{2})$")
+_SPEC = re.compile(
+    r"^(?:(?P<days>[a-z]{3}(?:,[a-z]{3})*)\s+)?(?P<hour>\d{1,2}|\*):(?P<minute>\d{2})"
+    r"(?:\s+except\s+(?P<skip>[a-z]{3}(?:,[a-z]{3})*))?$"
+)
 
 
 class ScheduleError(ValueError):
@@ -51,7 +55,10 @@ class Schedule:
         now = now.astimezone(UTC)
         if self.hourly:
             slot = now.replace(minute=self.minute, second=0, microsecond=0)
-            return slot if slot <= now else slot - timedelta(hours=1)
+            slot = slot if slot <= now else slot - timedelta(hours=1)
+            while slot.weekday() not in self.weekdays:  # an hourly job can give up days to a covering one
+                slot -= timedelta(hours=1)
+            return slot
         for back in range(8):
             slot = self._at(now - timedelta(days=back))
             if slot <= now and slot.weekday() in self.weekdays:
@@ -63,7 +70,10 @@ class Schedule:
         now = now.astimezone(UTC)
         if self.hourly:
             slot = now.replace(minute=self.minute, second=0, microsecond=0)
-            return slot if slot > now else slot + timedelta(hours=1)
+            slot = slot if slot > now else slot + timedelta(hours=1)
+            while slot.weekday() not in self.weekdays:
+                slot += timedelta(hours=1)
+            return slot
         for ahead in range(8):
             slot = self._at(now + timedelta(days=ahead))
             if slot > now and slot.weekday() in self.weekdays:
@@ -83,6 +93,9 @@ class Schedule:
         time = self._time
         if self.daily:
             return time
+        if self.hourly:
+            skipped = sorted(set(range(7)) - self.weekdays)
+            return f"{time} except {','.join(WEEKDAYS[day] for day in skipped)}"
         return f"{','.join(WEEKDAYS[day] for day in sorted(self.weekdays))} {time}"
 
     def on_calendar(self) -> str:
@@ -112,13 +125,23 @@ def parse(spec: str) -> Schedule | None:
         )
     if hour is None and match["days"]:
         raise ScheduleError(f"cannot read the schedule {spec!r}: an hourly schedule runs every day")
+    if hour is not None and match["skip"]:
+        raise ScheduleError(f'cannot read the schedule {spec!r}: "except" belongs to an hourly schedule')
     weekdays = frozenset(range(7))
     if match["days"]:
-        names = match["days"].split(",")
-        unknown = [name for name in names if name not in WEEKDAYS]
-        if unknown:
-            raise ScheduleError(
-                f"cannot read the schedule {spec!r}: {', '.join(unknown)} is not one of {', '.join(WEEKDAYS)}"
-            )
-        weekdays = frozenset(WEEKDAYS.index(name) for name in names)
+        weekdays = _days(spec, match["days"])
+    if match["skip"]:
+        weekdays -= _days(spec, match["skip"])
+        if not weekdays:
+            raise ScheduleError(f"cannot read the schedule {spec!r}: it skips every day")
     return Schedule(hour, minute, weekdays)
+
+
+def _days(spec: str, names: str) -> frozenset[int]:
+    listed = names.split(",")
+    unknown = [name for name in listed if name not in WEEKDAYS]
+    if unknown:
+        raise ScheduleError(
+            f"cannot read the schedule {spec!r}: {', '.join(unknown)} is not one of {', '.join(WEEKDAYS)}"
+        )
+    return frozenset(WEEKDAYS.index(name) for name in listed)

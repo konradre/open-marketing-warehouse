@@ -138,12 +138,6 @@ def test_the_reconcile_and_the_re_pull_never_fire_on_the_same_utc_day(weekly: st
         assert len(fired) == 1, (weekly, at, fired)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: an hourly re-pull covered by the weekly reconcile keeps firing on the reconcile's day in "
-    "the loop (Schedule.latest/next ignore weekdays when hour is None), while its systemd timer skips "
-    "that day, and its rendering 'mon,...,sat *:15' cannot be parsed back",
-)
 def test_an_hourly_re_pull_skips_the_reconcile_day_in_the_loop_as_in_its_timer() -> None:
     plan = {p.job.name: p.schedule for p in build_plan({"meta_ads_daily": "*:15"})}
     daily = plan["meta_ads_daily"]
