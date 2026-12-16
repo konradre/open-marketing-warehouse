@@ -68,7 +68,7 @@ def _load(pipeline: Any, manifest: Manifest, run: Run) -> None:
         load_snapshot(run)
     except BaseException:
         try:
-            warehouse.mark(pipeline, manifest, partial=True)
+            warehouse.mark(pipeline, manifest, partial=run.snapshot)
         except Exception:  # noqa: BLE001 - the pipeline's error is the one to raise
             log.warning("could not record the partial load: the next run needs --force")
         raise
@@ -116,7 +116,7 @@ def first_load(out: Path, manifest: Manifest, pipelines_dir: str, force: bool) -
 def daily_sync(out: Path, manifest: Manifest, pipelines_dir: str, force: bool = False) -> list[Change]:
     """One ordinary daily sync against the ``restated`` snapshot, with what it changed."""
     pipeline = client("pipeline")
-    if not (warehouse.owned(pipeline) or warehouse.interrupted(pipeline)) and not force:
+    if not (warehouse.owned(pipeline) or warehouse.interrupted(pipeline, ("restated",))) and not force:
         raise warehouse.DemoRefusedError(
             "the warehouse does not hold the demo's first load: run `omw demo load --snapshot initial` first"
         )

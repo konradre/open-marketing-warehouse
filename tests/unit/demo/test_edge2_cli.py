@@ -131,6 +131,40 @@ def test_a_daily_sync_that_failed_part_way_can_be_run_again(
     assert warehouse.owned(client)
 
 
+def test_a_first_load_that_failed_before_any_load_landed_never_owns_an_evaluation_seed(
+    stack: tuple[DroppingWarehouse, Pipelines, list[tuple[str, ...]]], demo_dir: Path, manifest: Manifest
+) -> None:
+    """The first source fails: no dlt load landed, so the partial record covers an empty fingerprint. An
+    evaluation seed loaded afterwards has no dlt loads either, and is not the demo's to drop."""
+    client, pipelines, _ = stack
+    pipelines.fail_at = SOURCES[0]
+    with pytest.raises(RuntimeError, match="503"):
+        cli.first_load(demo_dir, manifest, "dlt", force=False)
+    client.rows["stripe___invoices"] = 40  # `omw eval seed`: raw tables, no ____dlt_ ones
+    client.seeded = True
+    assert not warehouse.interrupted(client)
+    with pytest.raises(warehouse.DemoRefusedError, match="evaluation seed"):
+        warehouse.reset(client)
+    assert "stripe___invoices" in client.rows
+
+
+def test_a_daily_sync_never_completes_a_first_load_that_failed(
+    stack: tuple[DroppingWarehouse, Pipelines, list[tuple[str, ...]]], demo_dir: Path, manifest: Manifest
+) -> None:
+    """A daily sync loads only the re-pulled windows: over a first load that stopped at GA4 it would record
+    sources that never loaded their history as a complete demo load. Only a first load may resume it."""
+    client, pipelines, _ = stack
+    pipelines.fail_at = "ga4"
+    with pytest.raises(RuntimeError, match="503"):
+        cli.first_load(demo_dir, manifest, "dlt", force=False)
+    pipelines.fail_at = None
+    with pytest.raises(warehouse.DemoRefusedError, match="first load"):
+        cli.daily_sync(demo_dir, manifest, "dlt")
+    assert not warehouse.owned(client)
+    cli.first_load(demo_dir, manifest, "dlt", force=False)
+    assert warehouse.owned(client)
+
+
 def test_a_failed_run_never_records_ownership_of_what_it_left_behind(
     stack: tuple[DroppingWarehouse, Pipelines, list[tuple[str, ...]]], demo_dir: Path, manifest: Manifest
 ) -> None:
