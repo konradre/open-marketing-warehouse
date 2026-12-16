@@ -148,12 +148,6 @@ def test_a_failed_run_never_records_ownership_of_what_it_left_behind(
 # ---- the restatement report -----------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="BUG: demo/restatement.py Change counts a day that vanished in the sync neither as restated nor "
-    "anywhere else, so the report reads as a clean replace; awaits the operator's slices design ruling",
-)
 def test_a_day_the_sync_lost_shows_up_in_the_report() -> None:
     """The daily sync must replace its window, never drop from it (module docstring). A day loaded before
     and missing after came back with a different number (none), so it must not vanish from the report."""
