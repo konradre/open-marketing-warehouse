@@ -19,17 +19,20 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 import dlt
+from dlt.pipeline.exceptions import PipelineStepFailed
 
 from omw.metrics.campaign_keys import sync_after_load
 from omw.pipelines.marts import SQL_DIR, apply_marts, raw_table_exists
 from omw.pipelines.sync_log import LiveGate, run_then_log
 from omw.sources.linkedin_ads import LINKEDIN_VERSION, RE_PULL_DAYS, SOURCE_NAME, check_version, linkedin_ads
+from omw.sources.linkedin_ads.analytics import SplitDayError
 from omw.sources.linkedin_ads.version import VersionExpiredError
 from omw.sources.windows import Window, trailing_window, utc_today
 
@@ -149,19 +152,42 @@ def run_daily(
     if pipeline.has_pending_data:
         log.warning("loading a pending package from an earlier run first")
         pipeline.load()
-    source = linkedin_ads(today=today, days=days, version=version, leads=leads, **source_kwargs)
     window = source_kwargs.get("window") or trailing_window(today or utc_today(), days)
-    sync = run_then_log(
-        pipeline,
-        source,
-        require_rows="ad_analytics" if fail_on_empty else None,
-        per="account_id",
-        live=live_gate(window),
-    )
-    counts = sync.counts
-    if sync.empty:
+    # Each account is its own run (slices ruling Q3): a split day that does not add up fails that account
+    # alone. It loads nothing and writes no sync log row (so its freshness check raises if this persists);
+    # the other accounts load and log, and the run still fails at the end.
+    # The source resolves the account ids from its arguments or config, as every run does; its sync log rows
+    # (built without a request) name them.
+    options = {"today": today, "days": days, "version": version, "leads": leads, **source_kwargs}
+    probe = linkedin_ads(**options)
+    accounts = [str(row["account_id"]) for row in probe.resources["sync_windows"]]
+    options.pop("account_ids", None)
+    counts: Counter[str] = Counter()
+    empty: list[str] = []
+    split_failed: dict[str, str] = {}
+    for account in accounts:
+        account_ids = [account]
+        source = linkedin_ads(account_ids=account_ids, **options)
+        try:
+            sync = run_then_log(
+                pipeline,
+                source,
+                require_rows="ad_analytics" if fail_on_empty else None,
+                per="account_id",
+                live=live_gate(window),
+            )
+        except PipelineStepFailed as failure:
+            split = _split_day_error(failure)
+            if split is None:
+                raise
+            log.error("linkedin_ads account %s not loaded: %s", account_ids[0], split)
+            split_failed[str(account_ids[0])] = str(split)
+            continue
+        counts.update(sync.counts)
+        empty.extend(sync.empty)
+    if empty:
         raise EmptyWindowError(
-            f"no analytics rows in the window for account(s) {', '.join(sync.empty)}, which run a live "
+            f"no analytics rows in the window for account(s) {', '.join(empty)}, which run a live "
             "campaign; "
             "check the account ids and the token's ad account access"
         )
@@ -173,7 +199,24 @@ def run_daily(
             apply_marts(pipeline, LEADS_SQL)
     if campaign_keys:
         sync_after_load(pipeline, SOURCE_NAME)
-    return counts
+    if split_failed:
+        raise SplitDayError(
+            "split days that do not add up, accounts not loaded this run (the others were): "
+            + "; ".join(f"{account}: {reason}" for account, reason in split_failed.items())
+        )
+    return dict(counts)
+
+
+def _split_day_error(failure: BaseException) -> SplitDayError | None:
+    """The ``SplitDayError`` a failed pipeline step carries, however deep dlt wrapped it."""
+    seen: set[int] = set()
+    error: BaseException | None = failure
+    while error is not None and id(error) not in seen:
+        if isinstance(error, SplitDayError):
+            return error
+        seen.add(id(error))
+        error = getattr(error, "exception", None) or error.__cause__ or error.__context__
+    return None
 
 
 def main(argv: Sequence[str] | None = None) -> int:

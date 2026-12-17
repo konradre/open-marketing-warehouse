@@ -95,23 +95,26 @@ def _leave_pending(tmp_path: Path, auth: LinkedInAuth) -> None:
 # --- partial failure and the run after it ---
 
 
-def test_a_run_that_fails_mid_extract_loads_nothing_and_the_rerun_loads_every_account_once(
+def test_an_account_that_fails_mid_extract_loads_nothing_and_the_rerun_loads_every_account_once(
     tmp_path: Path, auth: LinkedInAuth
 ) -> None:
-    """The first account's analytics are in when the second account's fail: nothing of the run may load
-    (no half window, no sync row), nothing is left pending, and the next run loads both accounts once."""
+    """Each account is its own run (slices ruling Q3). When the second account's analytics fail, the run
+    fails and nothing of that account loads (no half window, no sync row); the first account loaded whole
+    with its own sync row; nothing is left pending, and the next run loads each account once more."""
     with responses.RequestsMock(assert_all_requests_are_fired=False) as mock:
         _two_accounts(mock, other_fails=True)
         with pytest.raises(Exception, match="500"):
             _run(_pipeline(tmp_path), auth, account_ids=[ACCOUNT, OTHER])
     pipeline = _pipeline(tmp_path)
-    assert not pipeline.has_pending_data and pipeline.list_completed_load_packages() == []
+    assert not pipeline.has_pending_data
+    (first,) = pipeline.list_completed_load_packages()
     with responses.RequestsMock(assert_all_requests_are_fired=False) as mock:
         _two_accounts(mock, other_fails=False)
         counts = _run(pipeline, auth, account_ids=[ACCOUNT, OTHER])
     assert counts["ad_analytics"] == 7 and counts["ad_analytics_creatives"] == 7
     assert counts["sync_windows"] == 2  # one per account, from this run only
-    assert len(pipeline.list_completed_load_packages()) == 1
+    assert len(pipeline.list_completed_load_packages()) == 3  # the first account's, then one per account
+    assert first in pipeline.list_completed_load_packages()
 
 
 @responses.activate

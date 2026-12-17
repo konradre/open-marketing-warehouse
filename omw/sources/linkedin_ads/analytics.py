@@ -23,8 +23,10 @@ are held against references that did not choose them:
   the same impressions, clicks and cost;
 - no creative is answered twice.
 
-A day that fails any of these fails the run (``SplitDayError``). The batches of a day are all read and checked
-before any of their rows is handed on, so such a day loads nothing and deletes nothing.
+A day that fails any of these raises ``SplitDayError``. The batches of a day are all read and checked before
+any of their rows is handed on, so such a day loads nothing and deletes nothing. The daily pipeline syncs each
+account in its own run, so the error fails that account alone (slices ruling Q3): it loads nothing and writes
+no sync log row, the other accounts load, and the run still fails at the end.
 
 A window (or a campaign batch) split in two is held to the cut-off response it replaces: its halves must
 answer every (day, pivot value) that response named, or the run fails the same way. That check runs after
