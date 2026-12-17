@@ -5,7 +5,7 @@ CREATE OR REPLACE VIEW marts.meta_ads_leads (
     report LowCardinality(String) COMMENT 'Report grain, always leads: one row per lead-ad submission. Count rows for leads',
     account_id LowCardinality(String) COMMENT 'Meta ad account id without the act_ prefix',
     currency LowCardinality(String) COMMENT 'ISO 4217 currency of the ad account (from its insights), empty until insights were pulled',
-    date Date COMMENT 'Day the lead was submitted (UTC)',
+    date Date COMMENT 'Day the lead was submitted, in the ad account time zone (the day its spend is dated by)',
     campaign_id String COMMENT 'Meta campaign id',
     campaign_name String COMMENT 'Campaign name as Meta reports it on the lead',
     adset_id String COMMENT 'Meta ad set id',

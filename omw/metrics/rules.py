@@ -27,11 +27,21 @@ def ident(name: str) -> str:
 
 
 def resolve_metrics(catalog: Catalog, names: list[str]) -> list[str]:
-    resolved: list[str] = []
-    for name in names:
-        options = catalog.resolve(name)
+    """Each requested name as the one metric it means. Refusals come before the question back: an unknown
+    name, or two names (a name and its alias) that mean the same metric, which would be one column twice."""
+    choices = [(name, catalog.resolve(name)) for name in names]
+    meant: dict[str, str] = {}
+    for name, options in choices:
         if not options:
             raise RefuseError(f"unknown metric {name!r}; call list_metrics")
+        if len(options) == 1:
+            if options[0] in meant:
+                raise RefuseError(
+                    f"{meant[options[0]]!r} and {name!r} are the same metric {options[0]!r}; ask for it once"
+                )
+            meant[options[0]] = name
+    resolved: list[str] = []
+    for name, options in choices:
         if len(options) > 1:
             candidates = []
             for option in options:
@@ -128,7 +138,12 @@ def check_time(
         )
     if request.compare is None:
         return current, None, None
-    previous = current.shifted(request.compare)
+    try:
+        previous = current.shifted(request.compare)
+    except (OverflowError, ValueError) as exc:
+        # the calendar has no date before year 1 (or, for a far-future window, no later one either): there
+        # is no earlier window to compare with, not a bug to raise past the caller
+        raise RefuseError(f"there is no earlier window to compare {current.start} with: {exc}") from exc
     return current, previous, Comparison.between(request.compare, current, previous)
 
 

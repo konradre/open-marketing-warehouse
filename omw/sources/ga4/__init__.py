@@ -9,7 +9,7 @@ rolling window (GA4 revises the last days) and replaces the ``(property_id, date
 Patterns re-authored from dlt's ``google_analytics`` verified source (Apache-2.0, see NOTICE).
 """
 
-from omw.sources.ga4.client import GA4AccessError, GA4Client, service_account_token_provider
+from omw.sources.ga4.client import GA4AccessError, GA4Client, GA4PagingError, service_account_token_provider
 from omw.sources.ga4.grains import GRAINS, METRICS, OTHER, Grain, shape_row
 from omw.sources.ga4.source import RE_PULL_DAYS, SOURCE_NAME, ga4
 
@@ -20,6 +20,7 @@ __all__ = [
     "RE_PULL_DAYS",
     "SOURCE_NAME",
     "GA4AccessError",
+    "GA4PagingError",
     "GA4Client",
     "Grain",
     "ga4",

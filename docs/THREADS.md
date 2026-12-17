@@ -116,3 +116,258 @@ window instead, next to the daily and weekly ones, which keep correcting restate
   failing, or a post-sync check that newly fails. No hourly expiry warnings.
 - Metric layer: an answer whose window reaches today carries a caveat that the day is not over.
 - Re-run `omw eval report`; the scheduler smoke test runs the new jobs in fixture mode.
+
+## T21 — Integrate the reviewed edge tests and fixes (`t21-integrate`)
+
+One branch with every reviewed round-1 edge test (T18) and every approved fix (T19), gate green with the
+integration tests. Local only: merged with `git merge --no-ff`, one merge per branch, in this order.
+
+**Merged (35):**
+- the 18 `t18-tests-*` branches: backup, checks, cli_sql, demo, eval_generate, eval_scoring, eval_tools,
+  eval_truth, ga4, google_ads, linkedin_ads, meta_ads, metrics, pacing, scheduler, search_console, stripe,
+  twenty;
+- `t18-fix-crm-deleted-move`;
+- 14 `t19-fix-*`: backup, checks, cli_sql, demo, eval_generate, eval_scoring, eval_tools, eval_truth, ga4,
+  google_ads, linkedin_ads, meta_ads, metrics, stripe;
+- `t19r-fix-pacing` and `t19r-fix-scheduler`. Each contains its `t19-fix-*` predecessor
+  (`git merge-base --is-ancestor` true), so the predecessors came in with them and were not merged on their
+  own. Every `t19-fix-*` contains its `t18-tests-*` branch.
+
+**Excluded:** `t19-fix-slices`, `t19r-fix-slices`, `t19r2-fix-slices`, `t19r3-fix-slices`: rejected in review,
+the design awaits an operator ruling. None of their commits is in this branch. `t19-fix-pacing` and
+`t19-fix-scheduler` were not merged directly (superseded by the `t19r` reworks, which contain them).
+
+**Conflicts (2), resolved by reading both sides:**
+- `omw/eval/generate/crm.py` (`t19-fix-eval_generate` onto `t18-fix-crm-deleted-move`): the T19 branch
+  carries the same fix (its own copy of the commit) and refines `_stamps` (a record is touched at its last
+  change, nothing is stamped after the sync). Took the T19 side, which contains the T18 fix.
+- `omw/eval/truth.py` (`t19-fix-eval_truth` onto `t19-fix-eval_tools`): both fixed `label_of` for a missing
+  value the same way and differed only in the docstring. Took the eval_truth side.
+
+**Strict xfails.** The stage-move-after-delete xfail was already removed by `t19-fix-eval_generate`; the test
+runs and passes. Two more passed once other branches' fixes were in, and lost their marker: `Period`
+containing a UTC instant (fixed in `t19-fix-eval_generate`) and `list_campaign_keys --source` quoting (fixed
+in `t19-fix-cli_sql`). 21 strict xfails stay: their fixes are in no merged branch (several are the window
+slice bugs of the rejected slices branches).
+
+**Campaign-key slug (`t19-fix-metrics`).** `Café Promo` now slugs to `café_promo` (was `caf_promo`). A
+re-sync would have rewritten every stored derived key with such a name, and Stripe or Twenty metadata tagged
+`caf_promo` would have stopped joining its spend. `omw/metrics/campaign_keys.py` now keeps a derived key
+while the campaign keeps its name, and gives a new campaign of that name (on any platform) the stored key;
+only a rename derives today's form. Unit tests (`tests/unit/metrics/test_campaign_keys_stored.py`) and an
+integration test (`tests/integration/test_campaign_keys.py`); documented in the README's campaign keys
+section. The query side is unchanged: Stripe and Twenty still read their key as a column.
+
+**Eval.** `omw eval report` (offline) is green with the same scores. `eval/questions.json` and the results
+table regenerate identical; no ground truth changed. `eval/results/scripted.json` changed only in caveat
+text (the restatement caveat names its first day; Search Console pages carry their undercount caveat).
+
+**Tests.** `main` (aefff3e): 905 passed. This branch: 3067 passed, 6 skipped (reference SQL that reads a
+view-only column, by design), 21 xfailed; ruff, ruff format, mypy green; integration tests ran against a
+private ClickHouse stack.
+
+## T23 — Round-2 edge tests and fixes (`t23-round2-fixes`)
+
+Based on `t22-stripe` (round-1 tests and fixes integrated, the Stripe generator fix). Local only. Input: 119
+round-2 bug reports and an independent verdict on each (`real` 109, `test_wrong` 8, `duplicate` 2;
+`slices_related` 7).
+
+**Merged (18):** every `t20-tests-*` branch (backup, checks, cli_sql, demo, eval_generate, eval_scoring,
+eval_tools, eval_truth, ga4, google_ads, linkedin_ads, meta_ads, metrics, pacing, scheduler, search_console,
+stripe, twenty) with `git merge --no-ff`, one merge each. No conflicts: they add tests only.
+
+**Fixed (104 `real`, plus duplicate #18 with #17):** one commit per area or root cause, strict xfails
+removed. Safety: the SQL guard's `$tag$`-in-a-word heredoc bypass (#50) and invisible-space `INTO OUTFILE`
+(#51); the bootstrap's placeholder text inside a password and trailing newlines (#75, #76); `omw check
+--source` with an unknown name (#69); freshness counting backfill rows (#87); the pacer behind dlt's
+retries (#62, #63, already fixed by round 1: markers removed). Data loss: backup manifests of a failed
+BACKUP (#102), `.env` overwritten by `profiles-env.sh` (#77), overlapping `omw schedule run --once` (now
+one `flock` beside the heartbeat, #116), the run-log outage e-mail (#113), nested and UUID/IP cells in run
+files (#39, #40), `--reps 0` (#74). Then the crashes, wrong numbers and minor bugs of every area: Meta
+(#0-#2), pacing (#64-#67), eval truth and scoring (#3-#9, #17, #19-#28, #41-#44), eval tools (#35-#38,
+#45, #46), generator and seed (#93-#101), Google Ads (#11, #14-#16), Stripe (#59-#61), Twenty (#78-#80),
+GA4 (#84), Search Console (#88, #89, #91), checks and CLI (#47-#49, #68, #70-#73), metrics (#52-#58),
+demo (#29, #30, #33, #34), backup (#103-#108), scheduler (#109-#115).
+
+**Test-corrected (8 `test_wrong`):** removed #13 (google_ads) and #83 (ga4) for a bare-string id list (the
+config is `Sequence[str]`; dlt refuses a scalar), #85 and #86 (ga4: non-finite metrics, dates with trailing
+characters; not what the API sends), #92 (search_console: fractional counts; the API sends whole doubles),
+#32 (demo: a multi-day Meta replay no code path asks for) and #118 (linkedin_ads: rows outside the asked
+dateRange, from a mock that ignores the request). Corrected #90 (search_console): a pending package that
+fails again stops the backfill with the load error and keeps its progress, as DESIGN.md §4 says. Three more
+round-2 tests contradicted round-1 behaviour already pinned elsewhere and were corrected, not the source:
+the pacer counts both attempts of a retried call (`PacedAdapter`, DESIGN.md §5); a flag or text value in
+`submit_answer` is an error row, not no answer; the bootstrap layout test pins the new substitution.
+
+**Deferred (slices):** #10, #12 (Google Ads re-pull length, account-timezone window end), #31 (demo lost
+day), #81, #82 (GA4 empty day, empty property), #117 (LinkedIn capped-day batches) keep their strict xfails,
+reason ending "awaits the operator's slices design ruling". #118 was both slices and test_wrong: removed.
+
+**Left open:** 18 round-1 strict xfails outside this brief (slice replacement and empty-window logging in
+Meta, LinkedIn, Search Console, Google Ads; naive-clock handling in `intraday_today`, freshness, Twenty
+cursors; a datetime expiry; the Twenty replay cursor; two generator id/link cases; the Wilson interval
+rounding). `omw check` without `--source` still runs over-count and row-count rules for disabled sources
+(round-1 tests pin `run_checks(sources=None)`); the freshness budgets are limited to enabled sources.
+Fixture mode in the scheduler (`omw/scheduler/modes.py`) still refuses a warehouse a failed demo load left
+(it checks `owned` only, not the new `interrupted`).
+
+**Eval.** Three ground truths change because the CRM generator no longer links a deal, note or task to a
+record created after it: `opportunities_by_campaign_q3`, `unattributed_pipeline_usd_q3`,
+`pipeline_cac_by_campaign_usd_q3`; the rest of `eval/questions.json` changed only by float noise (money is
+summed exactly). `omw eval report` (offline) is green with the same scores; `eval/README.md` is unchanged.
+
+**Tests.** 4395 passed, 6 skipped, 29 xfailed (11 deferred slices, 18 round-1); ruff, ruff format, mypy
+green; integration tests ran against a private ClickHouse stack. Work was split across parallel agents by
+area, each ordered most severe first; the integration gate found two follow-ups (the expected balance mart
+status, the bootstrap layout test), fixed in their own commits.
+
+## T24 — Independent review of T21-T23 (`t24-review`)
+
+Based on `t23-round2-fixes`. Local only. A sceptical review of everything on the branch that is not on
+`main`: T21's merges, T22's Stripe lifecycle and T23's round-2 fixes. Parallel agents reviewed it by area:
+eval truth, Stripe, campaign keys with metrics and eval tools, removed tests with xfails, and the T23 fix
+commits. Two more reviewed the round-1 (`t19-fix-*`) commits T21 merged. Each finding was reproduced before
+it was fixed. Every fix has a test that failed before it and passes after.
+
+**Re-checked and confirmed.**
+- **Eval ground truths.** `opportunities_by_campaign_q3`, `unattributed_pipeline_usd_q3` and
+  `pipeline_cac_by_campaign_usd_q3` were recomputed from the raw Twenty and ad rows, outside `truth.py`. They
+  match.
+- **The rest of `eval/questions.json`.** Every other change since `4dd19be` is float noise. T22's 135
+  active subscriptions and 9451 USD follow from the generator's customers.
+- **Bug #7 (exact Decimal money).** Correct.
+- **T22's Stripe lifecycle.** Status, `canceled_at`, `cancel_at`, `cancel_at_period_end` and `ended_at` at
+  the world's today match Stripe's documented semantics. The shaper reads the item-level period first.
+- **Tests T23 removed or rewrote.** All seven removals and the #90 correction are justified against the
+  upstream APIs and DESIGN.md §4. So are the three tests T23 changed outside the verdict list. No other
+  assertion was loosened.
+- **Strict xfails.** All 29 were strict, and each failed for the bug its reason names.
+- **SQL guard and the agent user.** The guard fixes open no bypass. The `agent` user's grants and profile
+  are as on `main`.
+
+**Fixed (one commit each).**
+- **Generator: notes and tasks.** A note or task attached to a company could still name one created after it
+  (#100 was only half fixed: the default seed drew none, 29 of seeds 1-30 do). Published answers are
+  unchanged.
+- **Eval README.** The "corrections to the ground truth" table did not list T23's three changed answers.
+- **Eval `by()`.** It summed floats row by row while `total()` used the compensated sum.
+- **Compiler time zones (regression from #54).** It read the wall clock for Stripe and Twenty even when the
+  caller pinned `today`, so eval answers depended on the date they ran. `compile_request` gains `utc_today`.
+- **T21 campaign keys.** An old ASCII slug that two names shared (`Promo ü`, `Promo` → `promo`) was handed
+  to new campaigns, joining another campaign's spend. "Keeps its name" now compares slugs.
+- **Demo partial record (safety regression from 6196c73).** A failed first load with nothing landed recorded
+  an empty partial fingerprint. A later eval seed then read as the demo's own, and `demo load` or `demo drop`
+  removed it without `--force`. A daily sync could also mark a failed first load complete. The record now
+  names its snapshot. It never covers an empty fingerprint or a seeded warehouse.
+- **Scheduler fixture mode (T23 left this open).** It resumes a failed daily sync and records its own
+  partial loads.
+- **Backup restore (#104 came back on failure).** A restore that failed after the drops lost the newer
+  backups' records. They are now written back first.
+- **`omw check` wording.** It said a switched-off source named with `--source` was "left out of the
+  checks", then ran its rules (round 1 pins that it is checked). The warning and the README now say only
+  freshness and expiry are skipped.
+- **Eval scoring.** Three fixes contradicted each other or were incomplete:
+  - a label of spaces beside a value scored `wrong_number` (#24 against #17);
+  - a 5000-digit `limit` escaped as `ValueError` (#38);
+  - the truth's top-N tie used `==` while the scorer used its tolerance (#19 against #20);
+  - two truth labels that differ only by case made every label case-exact (#22).
+- **Id lists.**
+  - T23 removed #13 and #83 as test_wrong while the round-1 Search Console xfail called the same
+    behaviour a bug.
+  - Meta's pipeline split `account_ids = "act_123"` into characters.
+  - Search Console loaded a property listed twice twice.
+  - `omw.sources.ids.id_list` now reads all four sources. Both Search Console xfails pass and lose their
+    markers, and #13 and #83 are restored.
+- **Meta replay (#32).** It answered a multi-day run with its first day. It now answers 400, and the test
+  is restored.
+- **Expiry warning window.** A negative `checks.expiry_warn_days` silenced every warning; it now reads as 0.
+- **Docs.**
+  - The Stripe key needs read access to events.
+  - `cancel_at_period_end` also covers a canceled subscription.
+  - The Meta leads `date` is in the account's time zone, not UTC.
+  - `run_backfill` raises when a pending package fails again.
+
+**Refuted or by design.**
+- The scheduler flock is released when the scheduler crashes. Two `--once` runs exit 0 and a second loop
+  exits 1.
+- The checks source filter still covers every enabled source in the hourly sweep.
+- Freshness ignoring backfill rows does not clash with the intraday `mode = 'today'` rows.
+- Google Ads ids are stored without dashes as before.
+- Bootstrap passwords: `&`, `\`, `/`, `'`, `$()`, backticks and a trailing newline all stay literal.
+- The Twenty dedup keys on `updatedAt`.
+- Stripe: past churn as `canceled_at == ended_at` is an immediate cancellation. Terminal events winning a
+  tie is safe, because Stripe never reactivates a canceled subscription.
+- The over-count threshold is 1%.
+- Leads already loaded under the UTC date are moot: no real account is connected yet.
+- Extra zero or empty rows in a metrics answer are not a difference by design.
+
+**Left open.**
+- **Stripe deleted customers.** A deleted customer loaded earlier stays in `raw.stripe___customers` with
+  `deleted = false`: the hourly merge leaves deletions out and removes no row. No mart reads the column.
+- **Twenty soft deletes.** If Twenty does not bump `updatedAt` on a soft delete, the two copies tie in the
+  dedup. This cannot be checked offline.
+- **Scheduler same-second attempts.** `runs.py` picks a slot's latest attempt by a whole-second
+  `started_at`. With `retry_minutes = 0`, two attempts can tie (not reproduced).
+- **Search Console pages trap.** The operator should confirm whether Google drops anonymised queries when
+  results are grouped by page alone.
+- **Generator: deleted deals.** It attaches notes and tasks to deals already deleted. This is the existing
+  round-1 strict xfail, and fixing it moves seed data.
+- **Disabled sources in `omw check`.** Without `--source`, it still runs the over-count and row-count rules
+  for disabled sources (round 1 pins `sources=None`).
+- **Slices.** Not touched; awaits the operator's ruling.
+
+**Tests.** 4429 passed, 6 skipped, 27 xfailed (T23: 4395 passed, 29 xfailed). The 27 strict xfails are
+11 deferred slices and 16 round-1. ruff, ruff format and mypy are green. The integration tests ran against
+a private ClickHouse stack. `omw eval report` (offline) is green with the same scores, and
+`eval/questions.json` and `eval/results/scripted.json` are unchanged.
+
+## T24s — Slices design candidate (`t24-slices-design`)
+
+Based on `t23-round2-fixes`. Local only; a **candidate for an operator ruling**, not merged without one. The
+options, what each can still lose or keep stale, their API cost, the rejected findings and the questions for
+the ruling are in `docs/design/slices-options.md`.
+
+**Ported from `t19r3-fix-slices` (285d1e9):** clearing rows (`omw/sources/slices.py`): a re-pulled day found
+empty is deleted with its slice through dlt's `hard_delete`, in the same load; a whole slice (property,
+customer, account) found empty is a failed pull instead, checked per slice (`run_then_log(per=...)`), with the
+campaign-level live gate for Meta and LinkedIn. r3's ads/creatives gate is the branch's last commit, alone.
+
+**Chosen for the LinkedIn capped day: option A.** A day split by campaign loads only when its batches add up
+against references that did not choose them: no creative twice, at least the cut-off response's rows and
+every creative it named, and the account's own impressions, clicks and cost for the day (`pivot=ACCOUNT`,
+one request per split day). Otherwise `SplitDayError` fails the run and nothing of it loads. Option B
+(creative-grain replacement) is written up, not built.
+
+**Also fixed:** Search Console reads a property listed twice once and refuses a bare string; the demo
+restatement report counts a cleared day as restated to zero.
+
+**Strict xfails.** Passing: #31, #81 (four), #82, #117 and ten round-1 slice tests. Left: #10 (three) and #12,
+which ask which days a Google Ads window holds, not how it is replaced; and the eight round-1 xfails outside
+slices. The LinkedIn integration test's restated runs now answer the whole window with the revised day
+replaced (a one-day answer for a 7-day window clears the other days, as it should).
+
+**Tests.** 4519 passed, 6 skipped, 12 xfailed; ruff, ruff format, mypy green; integration tests ran against a
+private ClickHouse stack. `omw eval report` (offline) is green and leaves `eval/` unchanged.
+
+## T25 — Adversarial review of the slices candidate (`t25-slices-review`)
+
+Based on `t24-slices-design`. Local only. The verdict, the findings and their tests are in
+`docs/design/slices-options.md`, "Review T25": **approve option A for merge with this branch's fixes**,
+subject to the §6 ruling and two checks against real responses (Meta deleted objects, LinkedIn cost
+rounding).
+
+**Fixed (F1–F8):**
+- the live gates:
+  - Google Ads now has one (an idle customer failed every run);
+  - LinkedIn reads the run schedule;
+  - LinkedIn and Meta join their levels (`LiveGate` in `run_then_log`);
+- double counting: a LinkedIn account listed twice, and a creative answered twice on an unsplit day;
+- short answers that cleared real rows: a short half of a capped LinkedIn window, and an empty GA4 page
+  short of its row count.
+
+**Strict xfails added:**
+- dlt's ClickHouse merge is not atomic (integration);
+- option A fails the LinkedIn run while a split day is still settling (needs the ruling).
+
+**Tests.** 4543 passed, 6 skipped, 14 xfailed; ruff, ruff format, mypy green; integration tests ran against a
+private ClickHouse stack. `omw eval report` (offline) is green and leaves `eval/` unchanged.

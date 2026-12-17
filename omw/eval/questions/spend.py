@@ -150,7 +150,7 @@ QUESTIONS: tuple[Question, ...] = (
         shape="scalar",
         unit="conversions, fractional",
         truth=lambda w: total(w.rows("google_ads_campaigns", date=LAST_7), "conversions"),
-        caveat_terms=("30", "attribut", "restat", "may still change", "may change", "grow"),
+        caveat_terms=("30 days", "attribut", "restat", "may still change", "may change", "grow"),
         sql=f"SELECT sum(conversions) FROM {GOOGLE} WHERE {LAST_7.sql()}",
         sql_caveat="Google attributes conversions for up to 30 days after the click; recent days still grow.",
         metrics=(M(("google_conversions",), "last_7_days"),),

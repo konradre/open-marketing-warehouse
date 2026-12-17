@@ -28,6 +28,13 @@ invoice_window_days = 90
 # the live day for as many hours as the accounts are ahead of UTC. The metric layer's `today` is this day too.
 timezone = "UTC"
 
+[daily]
+# Where the daily Meta, Google Ads and GA4 windows end: on the day before today in this zone, so a day is
+# loaded as complete only once it is over there. Unset, it is `[intraday] timezone`. With accounts in several
+# zones, set the westernmost: every account's day is over by then. LinkedIn (UTC) and Search Console
+# (Pacific) keep their platform's own day.
+# timezone = "America/Los_Angeles"
+
 [checks.intraday_freshness_hours]
 # Hours since the last hourly run before `intraday_freshness` fails, per source with a scheduled `*_today`
 # job (3 unless set). Jobs run one at a time: a long paced Meta reconcile holds the hourly jobs back.
@@ -88,6 +95,7 @@ timeout_minutes = 360
 # A job that failed or crashed is tried again for the same slot this many times, this far apart. The failure
 # hook fires when the last attempt has failed too. A failed post-sync check is never retried. 0: no retries.
 retries = 2
+# 0: retry on the next tick, at most a minute later.
 retry_minutes = 30
 
 [backup]

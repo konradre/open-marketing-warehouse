@@ -9,9 +9,10 @@ first, then a FULL JOIN on them, then the derived arithmetic. What a request may
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date
 from typing import Any
 
+import omw.sources.windows as windows
 from omw.metrics.arithmetic import output_select
 from omw.metrics.request import Comparison, MetricRequest, TimeRange
 from omw.metrics.rules import (
@@ -28,6 +29,24 @@ from omw.metrics.schema import CAMPAIGN_KEY, PERIOD, TIME_DIMENSION, Catalog, Me
 from omw.sources.windows import intraday_today
 
 CAMPAIGN_KEYS_TABLE = "marts.campaign_keys"
+UTC_DATED_SOURCES = frozenset({"stripe", "twenty"})
+"""SEMANTICS.md: ``date`` is the day in the source's own time zone (ad account, property), UTC for Stripe
+and Twenty. A request's ``today`` is resolved in the ad accounts' time zone (``intraday_today``); a UTC
+source's own day can still be in progress, or already over, on a different day from that one."""
+
+
+def _utc_today() -> date:
+    """Today in UTC, the calendar Stripe and Twenty are dated by. Read through ``windows``'s own ``datetime``
+    (not a direct import of the class) so tests that freeze the clock for ``intraday_today`` freeze this the
+    same way; ``getattr`` keeps mypy from treating the module's own import as something it must re-export."""
+    now: Any = getattr(windows, "datetime")  # noqa: B009
+    result: date = now.now(UTC).date()
+    return result
+
+
+def _report_today(report: Report, today: date, utc_today: date) -> date:
+    """The 'today' a report's own ``date`` column is dated against."""
+    return utc_today if report.source in UTC_DATED_SOURCES else today
 
 
 @dataclass
@@ -169,8 +188,16 @@ def _report_query(
     )
 
 
-def compile_request(catalog: Catalog, request: MetricRequest, today: date | None = None) -> Plan:
-    today = today or intraday_today()  # the ad accounts' day, the one the sources' `date` columns hold
+def compile_request(
+    catalog: Catalog, request: MetricRequest, today: date | None = None, utc_today: date | None = None
+) -> Plan:
+    """``today`` is the ad accounts' day; ``utc_today`` the day Stripe and Twenty date by (SEMANTICS.md).
+    Both are read from one clock when neither is given. A caller that pins ``today`` (the eval, a test) pins
+    the whole plan: without its own ``utc_today``, that day is the UTC day too, never the wall clock's."""
+    if today is None:
+        today = intraday_today()
+        utc_today = utc_today or _utc_today()
+    utc_today = utc_today or today
     requested = resolve_metrics(catalog, request.metrics)
     derived = [name for name in requested if name in catalog.derived]
     base: list[Metric] = []
@@ -223,8 +250,11 @@ def compile_request(catalog: Catalog, request: MetricRequest, today: date | None
         select = [*keys, *output_select(catalog, requested)]
         sql = f"WITH {ctes} SELECT {', '.join(select)} FROM {joins} ORDER BY {order} LIMIT {request.limit}"
 
-    caveats = _caveats(base, reports, request, current, comparison, today)
-    reaches_today = current is not None and current.end >= today and not all(r.snapshot for r in reports)
+    caveats = _caveats(base, reports, request, current, comparison, today, utc_today)
+    reaches_today = current is not None and any(
+        not report.snapshot and current.start <= _report_today(report, today, utc_today) <= current.end
+        for report in reports
+    )
     return Plan(request, sql, plans, derived, output, caveats, comparison, reaches_today)
 
 
@@ -235,14 +265,18 @@ def _caveats(
     current: TimeRange | None,
     comparison: Comparison | None,
     today: date,
+    utc_today: date,
 ) -> list[str]:
     found: list[str] = []
     for report in reports:
+        day = _report_today(report, today, utc_today)
         if report.restatement_days and current is not None:
-            boundary = date.fromordinal(today.toordinal() - report.restatement_days)
+            # The re-pull covers the N days before today, today-N included: that is the first day that can
+            # still change, so the caveat names it as the start ("from"), never as the day before it.
+            boundary = date.fromordinal(day.toordinal() - report.restatement_days)
             if current.end >= boundary:
                 found.append(
-                    f"{report.key}: days after {boundary} are inside the source's "
+                    f"{report.key}: days from {boundary} on are inside the source's "
                     f"{report.restatement_days}-day "
                     "restatement window and may still change"
                 )
@@ -252,9 +286,9 @@ def _caveats(
                 f"{report.key} is the state at the last sync, not a history: it has no dates{ignored}"
             )
         found.extend(f"{report.key}: {trap}" for trap in report.traps)
-        if not report.snapshot and current is not None and current.end >= today:
+        if not report.snapshot and current is not None and current.start <= day <= current.end:
             found.append(
-                f"{report.key}: {today} is not over: its numbers are what the last sync saw, or missing "
+                f"{report.key}: {day} is not over: its numbers are what the last sync saw, or missing "
                 "for a source without an hourly job"
             )
     for metric in base:
@@ -281,9 +315,10 @@ def _comparison_caveats(comparison: Comparison | None) -> list[str]:
     months = comparison.compare in ("month", "year")
     whole = TimeRange(start=current.start, end=current.end).whole_months
     if months and not whole and previous.days != current.days:
+        word = "shorter" if previous.days < current.days else "longer"
         return [
             f"the previous window ({previous.start} to {previous.end}) has {_days(previous.days)} against "
-            f"{_days(current.days)}: the earlier month is shorter"
+            f"{_days(current.days)}: the earlier month is {word}"
         ]
     return []
 

@@ -9,6 +9,7 @@ one has no row. LinkedIn's version sunset needs no configuration: it follows fro
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable, Mapping
 from datetime import date
 from typing import Any
@@ -17,6 +18,8 @@ import dlt
 
 from omw.checks.results import CheckResult, Status
 from omw.sources.linkedin_ads.version import LINKEDIN_VERSION, WARN_MONTHS, check_version
+
+log = logging.getLogger(__name__)
 
 CHECK = "expiry"
 DEFAULT_WARN_DAYS = 14
@@ -44,7 +47,12 @@ def read_expiries(sources: Iterable[str]) -> dict[str, Any]:
 
 
 def read_warn_days() -> int:
-    return int(dlt.config.get("checks.expiry_warn_days", int) or DEFAULT_WARN_DAYS)
+    configured = dlt.config.get("checks.expiry_warn_days", int)
+    days = DEFAULT_WARN_DAYS if configured is None else int(configured)
+    if days < 0:  # a negative window would silence every warning; the day after still fails
+        log.warning("checks.expiry_warn_days is %s; warning on the last valid day only (0)", days)
+        return 0
+    return days
 
 
 def _token_result(source: str, expires_at: Any, today: date, warn_days: int) -> CheckResult | None:

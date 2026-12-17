@@ -100,7 +100,8 @@ def _target(name: str) -> str:
 
 
 def _ident(database: str, table: str) -> str:
-    return f"`{database}`.`{table.replace('`', '``')}`"
+    name = table.replace("\\", "\\\\").replace("`", "``")  # a backslash escapes in a quoted name too
+    return f"`{database}`.`{name}`"
 
 
 def _objects(client: Warehouse, databases: tuple[str, ...]) -> list[tuple[str, str, str]]:
@@ -151,6 +152,20 @@ def _size(client: Warehouse, backup_id: str) -> int:
     return int(rows[0][0]) if rows else 0
 
 
+def _forget_manifest(client: Warehouse, name: str, taken_at: datetime) -> None:
+    """Remove the manifest rows of one attempt whose BACKUP failed. The name may be reused: a retry would
+    otherwise find two manifests under it (and a refused attempt under the name of an existing file would
+    double that backup's listing and fail its drill). Only this attempt's rows go, told apart by
+    ``taken_at``."""
+    try:
+        client.command(
+            f"DELETE FROM {MANIFEST} WHERE backup = '{checked(name)}' "
+            f"AND toUnixTimestamp(taken_at) = {int(taken_at.timestamp())}"
+        )
+    except Exception as exc:  # noqa: BLE001 - the original failure is the one to report
+        log.warning("cannot remove the manifest rows of the failed backup %s: %s", name, exc)
+
+
 def create(client: Warehouse, name: str | None = None, now: datetime | None = None) -> Backup:
     """Back up ``raw``, ``marts`` and ``ops`` to one file on the backups disk."""
     name = checked(name or new_name(now))
@@ -165,6 +180,7 @@ def create(client: Warehouse, name: str | None = None, now: datetime | None = No
     try:
         result = client.query(f"BACKUP {statement} TO {_target(name)}").result_rows
     except Exception as exc:
+        _forget_manifest(client, name, taken_at)
         _log(client, name, "failed", detail=brief(exc))
         raise BackupError(f"the backup {name} failed: {brief(exc)}") from exc
     total = sum(int(row[5]) for row in manifest)
@@ -175,10 +191,16 @@ def create(client: Warehouse, name: str | None = None, now: datetime | None = No
 
 
 def latest(client: Warehouse) -> str | None:
-    """The newest backup the log knows to have been created."""
+    """The newest backup the log knows to have been created, or the manifest holds.
+
+    A backup's own ``created`` row is written after the file is taken, so on a stack restored from it (the
+    new-host path) only the manifest inside the file names it.
+    """
     apply_ops_sql(client, BACKUP_SQL)
     rows = client.query(
-        f"SELECT argMax(backup, at), count() FROM {BACKUP_LOG} WHERE event = 'created'"
+        "SELECT argMax(backup, at), count() FROM ("
+        f"SELECT backup, at FROM {BACKUP_LOG} WHERE event = 'created' "
+        f"UNION ALL SELECT backup, min(taken_at) AS at FROM {MANIFEST} GROUP BY backup)"
     ).result_rows
     return str(rows[0][0]) if rows and rows[0][1] else None
 
@@ -249,12 +271,49 @@ def _compare(client: Warehouse, drill: Drill) -> None:
             drill.problems.append(f"{database}.{table}: {found} rows restored, the manifest says {expected}")
 
 
+def _records(client: Warehouse) -> tuple[list[list[Any]], list[list[Any]]]:
+    """The live manifest and log rows (times as epoch seconds), read before a restore replaces ``ops``."""
+    try:
+        manifest = client.query(
+            f"SELECT backup, toUnixTimestamp(taken_at), database_name, table_name, kind, rows FROM {MANIFEST}"
+        ).result_rows
+        events = client.query(
+            f"SELECT toUnixTimestamp(at), backup, event, tables, rows, bytes, detail FROM {BACKUP_LOG}"
+        ).result_rows
+    except Exception as exc:  # noqa: BLE001 - the list of newer backups is a courtesy, the restore goes on
+        log.warning(
+            "cannot read the backup records before the restore, newer backups will not be listed: %s", exc
+        )
+        return [], []
+    return [list(row) for row in manifest], [list(row) for row in events]
+
+
+def _put_back(client: Warehouse, manifest: list[list[Any]], events: list[list[Any]]) -> None:
+    """Re-insert the records of the backups the restored ``ops`` does not know: the ones made after the
+    restored backup, whose files are still on disk. The restored manifest and log stay as they are."""
+    try:
+        known = {str(row[0]) for row in client.query(f"SELECT DISTINCT backup FROM {MANIFEST}").result_rows}
+        newer = [[row[0], _utc(row[1]), *row[2:]] for row in manifest if str(row[0]) not in known]
+        if newer:
+            client.insert(MANIFEST, newer, column_names=MANIFEST_COLUMNS)
+        logged = [[_utc(row[0]), *row[1:]] for row in events if str(row[1]) not in known]
+        if logged:
+            client.insert(BACKUP_LOG, logged, column_names=LOG_COLUMNS)
+    except Exception as exc:  # noqa: BLE001 - the restore itself succeeded
+        log.warning("cannot put back the records of the newer backups: %s", exc)
+
+
+def _utc(epoch: Any) -> datetime:
+    return datetime.fromtimestamp(int(epoch), tz=UTC)
+
+
 def restore(client: Warehouse, name: str, force: bool = False) -> Drill:
     """Replace ``raw``, ``marts`` and ``ops`` with the backup ``name``.
 
     Refuses a warehouse that holds anything unless ``force``. Runs the restore drill first and leaves the
     live data alone when it fails. The caller must stop the scheduler first and forget the local dlt
-    pipeline state afterwards (``omw backup restore`` does the second).
+    pipeline state afterwards (``omw backup restore`` does the second). The manifest and log rows of the
+    backups made after the restored one are put back, so they stay listed.
     """
     checked(name)
     # The bookkeeping tables are this module's own (an earlier attempt on an empty stack creates them): they
@@ -271,13 +330,30 @@ def restore(client: Warehouse, name: str, force: bool = False) -> Drill:
             f"the restore drill of {name} failed, nothing was replaced: {'; '.join(drill.problems)}"
         )
     current = _objects(client, DATABASES)
-    for kind in ("view", "table"):
-        for database, table, found in current:
-            if found == kind:
-                client.command(f"DROP TABLE IF EXISTS {_ident(database, table)} SYNC")
+    manifest, events = _records(client)
     statement = ", ".join(f"DATABASE {database}" for database in DATABASES)
-    client.query(f"RESTORE {statement} FROM {_target(name)}")
+    try:
+        for kind in ("view", "table"):
+            for database, table, found in current:
+                if found == kind:
+                    client.command(f"DROP TABLE IF EXISTS {_ident(database, table)} SYNC")
+        client.query(f"RESTORE {statement} FROM {_target(name)}")
+    except Exception as exc:
+        # The drops took ops with them: the newer backups' records live only in memory. Write them back
+        # into fresh bookkeeping tables, so the run the message asks for reads them again.
+        try:
+            apply_ops_sql(client, BACKUP_SQL)
+        except Exception as again:  # noqa: BLE001 - the restore's error is the one to raise
+            log.warning("cannot recreate the backup bookkeeping: %s", again)
+        else:
+            _put_back(client, manifest, events)
+        raise BackupError(
+            f"the restore of {name} failed after the live tables were dropped, so the warehouse may be "
+            f"empty or incomplete: {brief(exc)}. The backup file is untouched: run "
+            f"`omw backup restore {name} --force` again"
+        ) from exc
     apply_ops_sql(client, BACKUP_SQL)
+    _put_back(client, manifest, events)
     _log(
         client,
         name,
@@ -300,7 +376,7 @@ def prune(directory: Path, keep: int, client: Warehouse | None = None) -> list[s
     )
     removed: list[str] = []
     for path in scheduled[:-keep]:
-        path.unlink()
+        path.unlink(missing_ok=True)  # another prune (the scheduler's) may have removed it since the listing
         removed.append(path.name)
         if client is not None:
             _log(client, path.name, "pruned")

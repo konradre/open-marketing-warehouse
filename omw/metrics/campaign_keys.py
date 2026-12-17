@@ -1,16 +1,25 @@
 """Maintain ``marts.campaign_keys`` from the campaign entities every ad pipeline loads (DESIGN.md §6).
 
 The default key of a campaign is the **slug of its name**: lower case, runs of anything but letters and
-digits collapsed to one underscore. Campaigns that carry the same name on two platforms therefore share a
-key without any manual work, and Stripe or Twenty attribution metadata only has to carry that slug. Rows
+digits collapsed to one underscore. Letters and digits are those of any script (``Распродажа``, ``セール``,
+``Café``), never only ASCII, so a name with letters always has a key and accents keep names apart.
+Campaigns that carry the same name on two platforms therefore share a key without any manual work, and
+Stripe or Twenty attribution metadata only has to carry that slug. Rows
 written here have ``origin = 'derived'``; rows set by hand (``omw campaign-keys set``) have
 ``origin = 'manual'`` and are never overwritten by a sync. ``plan_campaign_keys`` is the same decision
 without the write (``omw campaign-keys sync --dry-run``).
+
+**A stored key is kept while the name is.** Stripe and Twenty carry the key as written into their metadata,
+so a derived key must not move under them. Until T19 the slug kept ASCII letters only (``Café Promo`` was
+``caf_promo``, ``Распродажа`` had no key); a sync never rewrites such a stored key while the campaign keeps
+its name, and a campaign that slugs the same as one stored under an earlier rule gets that stored key, so
+same-named campaigns on two platforms still share one key (``stored_rule_keys``). Only a rename derives a
+new key. ``omw campaign-keys set`` moves a campaign to the new form on purpose.
 """
 
 from __future__ import annotations
 
-import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -26,7 +35,6 @@ from omw.pipelines.ops_log import warehouse_client
 CAMPAIGN_KEYS = "marts.campaign_keys"
 METRIC_LAYER_SQL = SQL_DIR / "60_metric_layer.sql"
 COLUMNS = ["source", "native_id", "campaign_key", "campaign_name", "origin", "updated_at"]
-_NON_WORD = re.compile(r"[^a-z0-9]+")
 
 
 @dataclass(frozen=True)
@@ -45,8 +53,20 @@ CAMPAIGN_TABLES: tuple[CampaignTable, ...] = (
 
 
 def slug(name: str) -> str:
-    """``"Widgets - Prospecting"`` -> ``widgets_prospecting``; empty names stay empty."""
-    return _NON_WORD.sub("_", name.lower()).strip("_")
+    """``"Widgets - Prospecting"`` -> ``widgets_prospecting``; empty names stay empty.
+
+    The name is lower-cased and put in NFC, so ``é`` typed as one character or as ``e`` plus an accent gives
+    one key. A combining mark stays with the letter or digit before it (it is part of that letter); every
+    other run of characters that are not letters or digits becomes one underscore.
+    """
+    text = unicodedata.normalize("NFC", name.lower())
+    out: list[str] = []
+    for char in text:
+        if char.isalnum() or (out and out[-1] != "_" and unicodedata.category(char).startswith("M")):
+            out.append(char)
+        elif out and out[-1] != "_":
+            out.append("_")
+    return "".join(out).strip("_")
 
 
 def ensure_table(client: Warehouse) -> None:
@@ -78,14 +98,67 @@ def loaded_campaigns(client: Warehouse, table: CampaignTable) -> list[tuple[str,
     return [(str(native_id), str(name or "")) for native_id, name in rows]
 
 
+Stored = dict[tuple[str, str], tuple[str, str, str]]
+"""``(source, native id)`` -> ``(campaign key, campaign name, origin)`` of the mapping row in force."""
+
+
+def stored_keys(client: Warehouse) -> Stored:
+    """The mapping row in force for every campaign the table holds."""
+    return {
+        (str(source), str(native_id)): (str(key), str(name), str(origin))
+        for source, native_id, key, name, origin in list_campaign_keys(client)
+    }
+
+
+def stored_rule_keys(stored: Stored) -> dict[str, str]:
+    """``slug(name)`` -> the key a derived row stores for that name under an earlier slug rule.
+
+    A derived row always stores the slug of its name as the rule stood when it was written; where that is
+    not today's slug, Stripe or Twenty metadata may carry the older form, and every campaign of that name
+    keeps it. When two stored forms exist for one slug (a name written in two Unicode forms), the smallest
+    wins, so every platform agrees on one.
+
+    An older form that derived rows of two different names hold (``Promo ü`` and ``Promo`` both stored
+    ``promo`` under the ASCII rule) is the old rule's collision, not a name's key: the rows that hold it keep
+    it, but it is handed to no new campaign, which would join another campaign's spend."""
+    holders: dict[str, set[str]] = {}
+    for key, name, origin in stored.values():
+        if origin == "derived" and key:
+            holders.setdefault(key, set()).add(slug(name))
+    found: dict[str, str] = {}
+    for key, name, origin in stored.values():
+        current = slug(name)
+        if origin == "derived" and key and current and key != current and holders[key] == {current}:
+            found[current] = min(key, found.get(current, key))
+    return found
+
+
+def derived_key(name: str, own: tuple[str, str, str] | None, earlier: dict[str, str]) -> str:
+    """The key a sync derives for a campaign called ``name`` whose derived row in force is ``own``.
+
+    The row's stored key while the campaign keeps its name (the same name up to case, spacing or Unicode
+    form, i.e. the same slug), else the key stored for that name under an earlier slug rule, else the slug."""
+    if own is not None and own[2] == "derived" and own[0] and slug(own[1]) == slug(name):
+        return own[0]
+    key = slug(name)
+    return earlier.get(key, key)
+
+
 def derived_rows(
-    client: Warehouse, table: CampaignTable, protected: set[tuple[str, str]], now: datetime
+    client: Warehouse,
+    table: CampaignTable,
+    protected: set[tuple[str, str]],
+    now: datetime,
+    stored: Stored | None = None,
 ) -> list[list[Any]]:
+    stored = stored or {}
+    earlier = stored_rule_keys(stored)
     out: list[list[Any]] = []
     for native_id, name in loaded_campaigns(client, table):
         if (table.source, native_id) in protected or not slug(name):
             continue
-        out.append([table.source, native_id, slug(name), name, "derived", now])
+        key = derived_key(name, stored.get((table.source, native_id)), earlier)
+        out.append([table.source, native_id, key, name, "derived", now])
     return out
 
 
@@ -104,13 +177,14 @@ def sync_campaign_keys(
     now = instant(now)
     loaded = existing_tables(client)
     protected = manual_keys(client)
+    stored = stored_keys(client) if CAMPAIGN_KEYS in loaded else {}
     written: dict[str, int] = {}
     for table in CAMPAIGN_TABLES:
         if sources is not None and table.source not in sources:
             continue
         if table.table not in loaded:
             continue
-        rows = derived_rows(client, table, protected, now)
+        rows = derived_rows(client, table, protected, now, stored)
         if rows:
             client.insert(CAMPAIGN_KEYS, rows, column_names=COLUMNS)
         written[table.source] = len(rows)
@@ -150,17 +224,16 @@ def plan_campaign_keys(client: Warehouse, sources: set[str] | None = None) -> li
     every campaign with a usable name is an ``add``.
     """
     loaded = existing_tables(client)
-    current: dict[tuple[str, str], tuple[str, str, str]] = {}
-    if CAMPAIGN_KEYS in loaded:
-        for source, native_id, key, name, origin in list_campaign_keys(client):
-            current[(str(source), str(native_id))] = (str(key), str(name), str(origin))
+    current = stored_keys(client) if CAMPAIGN_KEYS in loaded else {}
+    earlier = stored_rule_keys(current)
     plan: list[PlannedKey] = []
     for table in CAMPAIGN_TABLES:
         if (sources is not None and table.source not in sources) or table.table not in loaded:
             continue
         for native_id, name in sorted(loaded_campaigns(client, table)):
-            key = slug(name)
-            now_key, now_name, origin = current.get((table.source, native_id), ("", "", ""))
+            own = current.get((table.source, native_id))
+            key = derived_key(name, own, earlier) if slug(name) else ""
+            now_key, now_name, origin = own or ("", "", "")
             if origin == "manual":
                 action = Action.MANUAL
             elif not key:
@@ -181,6 +254,8 @@ def set_campaign_key(
     """A manual mapping row. It outranks any derived row and survives every later sync."""
     if not campaign_key.strip():
         raise ValueError("campaign_key must not be empty")
+    if not native_id.strip():
+        raise ValueError("native_id must not be empty: no campaign has an empty id")
     client.insert(
         CAMPAIGN_KEYS,
         [[source, native_id, campaign_key, campaign_name, "manual", instant()]],
@@ -188,8 +263,15 @@ def set_campaign_key(
     )
 
 
+def _string_literal(value: str) -> str:
+    """``value`` as one ClickHouse string literal: backslash and quote escaped, so it cannot end early."""
+    escaped = value.replace("\\", "\\\\").replace("'", "\\'")
+    return f"'{escaped}'"
+
+
 def list_campaign_keys(client: Warehouse, source: str | None = None) -> list[list[Any]]:
-    where = f" WHERE source = '{source}'" if source else ""
+    """Every mapping row, or only ``source``'s; ``source`` is user input and stays one string literal."""
+    where = f" WHERE source = {_string_literal(source)}" if source else ""
     return [
         list(row)
         for row in client.query(

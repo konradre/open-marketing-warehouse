@@ -4,8 +4,6 @@ these, so the ``marts`` views in ``sql/`` apply to it unchanged."""
 
 from __future__ import annotations
 
-import re
-
 RAW_TABLES: dict[str, str] = {
     "ga4___campaigns": (
         "source String, report String, property_id String, date Date, campaign String, "
@@ -211,7 +209,8 @@ RAW_TABLES: dict[str, str] = {
     "stripe___subscriptions": (
         "source String, id String, customer_id String, status String, created DateTime64(6, 'UTC'), "
         "current_period_start DateTime64(6, 'UTC'), current_period_end DateTime64(6, 'UTC'), "
-        "canceled_at DateTime64(6, 'UTC'), currency String, price_id String, product_id String, "
+        "canceled_at DateTime64(6, 'UTC'), cancel_at DateTime64(6, 'UTC'), cancel_at_period_end Bool, "
+        "ended_at DateTime64(6, 'UTC'), currency String, price_id String, product_id String, "
         "interval String, unit_amount Int64, quantity Int64, campaign_key String, utm_source String, "
         "utm_medium String, utm_campaign String"
     ),
@@ -267,13 +266,27 @@ RAW_TABLES: dict[str, str] = {
     ),
 }
 
-_TOP_LEVEL_COMMA = re.compile(r",\s*(?![^()]*\))")
+
+def _top_level_split(text: str) -> list[str]:
+    """``text`` cut at every comma outside parentheses, however deeply a type nests."""
+    parts: list[str] = []
+    depth = start = 0
+    for index, char in enumerate(text):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif char == "," and depth == 0:
+            parts.append(text[start:index])
+            start = index + 1
+    parts.append(text[start:])
+    return parts
 
 
 def columns(table: str) -> list[tuple[str, str]]:
     """(name, ClickHouse type) for every column of a raw table, in order."""
     found: list[tuple[str, str]] = []
-    for part in _TOP_LEVEL_COMMA.split(RAW_TABLES[table]):
+    for part in _top_level_split(RAW_TABLES[table]):
         name, _, kind = part.strip().partition(" ")
         found.append((name, kind))
     return found

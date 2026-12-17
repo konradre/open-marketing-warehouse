@@ -3,7 +3,11 @@
 The demo fills the same ``raw`` tables the real pipelines fill. It therefore refuses to touch a warehouse
 whose source data it did not load itself. "Its own" is checked, not assumed: after every load the demo
 records the latest dlt load of each source in ``ops.demo_load``; when the warehouse no longer matches that
-record (a real sync ran, the evaluation was seeded or dropped), the data counts as foreign again.
+record (a real sync ran, the evaluation was seeded or dropped), the data counts as foreign again. A load
+that fails part-way records what had landed by then, marked partial with the snapshot it was loading: that
+data is still the demo's own and the next run may replace it (a failed first load only by another first
+load), while a complete load is only ever claimed by ``mark``. A partial record never covers a warehouse no
+dlt load reached: an evaluation seed has no dlt loads either, and is never the demo's to replace.
 """
 
 from __future__ import annotations
@@ -14,10 +18,14 @@ import dlt
 
 from omw.checks.results import Warehouse
 from omw.demo.fixtures import SOURCES, Manifest
+from omw.demo.world import Snapshot
 from omw.eval import seed as eval_seed
 from omw.eval.connect import DEV_PASSWORDS, setting
 
 MARKER = "ops.demo_load"
+PARTIAL = "partial:"
+"""Prefix of the record a load that failed part-way leaves: ``partial:<snapshot>:`` and the fingerprint of
+what had landed by then."""
 
 
 class DemoRefusedError(RuntimeError):
@@ -85,11 +93,21 @@ def owned(client: Warehouse) -> bool:
     return recorded(client) == fingerprint(client)
 
 
+def interrupted(client: Warehouse, snapshots: tuple[Snapshot, ...] = ("initial", "restated")) -> bool:
+    """True when the source data is exactly what a demo load of one of ``snapshots`` left when it failed
+    part-way, and some dlt load of the demo landed: an empty fingerprint is also what an evaluation seed or
+    any non-dlt data has, which a failed demo load does not make the demo's own."""
+    current = fingerprint(client)
+    if not current or eval_seed.seeded(client):
+        return False
+    return recorded(client) in {f"{PARTIAL}{snapshot}:{current}" for snapshot in snapshots}
+
+
 def reset(client: Warehouse, force: bool = False) -> int:
     """Remove every raw table and marts view of the seven sources, the campaign keys and the check
     results, so the demo starts from an empty warehouse. Refuses when the data is not the demo's own."""
     foreign = source_tables(client)
-    if foreign and not owned(client) and not force:
+    if foreign and not (owned(client) or interrupted(client)) and not force:
         what = "an evaluation seed" if eval_seed.seeded(client) else "source data the demo did not load"
         raise DemoRefusedError(
             f"the warehouse holds {what} ({len(foreign)} tables, for example raw.{foreign[0]}); "
@@ -100,14 +118,17 @@ def reset(client: Warehouse, force: bool = False) -> int:
     return dropped
 
 
-def mark(client: Warehouse, manifest: Manifest) -> None:
-    """Record what the demo just loaded, so the next run knows the warehouse is its own."""
+def mark(client: Warehouse, manifest: Manifest, partial: Snapshot | None = None) -> None:
+    """Record what the demo just loaded, so the next run knows the warehouse is its own. ``partial`` names
+    the snapshot of a load that failed part-way: its data is the demo's to replace, but it is no complete
+    load."""
     client.command(
         f"CREATE TABLE IF NOT EXISTS {MARKER} (seed UInt64, today Date, days UInt32, loads String, "
         "loaded_at DateTime64(3) DEFAULT now64(3)) ENGINE = MergeTree ORDER BY loaded_at"
     )
+    loads = f"{PARTIAL}{partial}:{fingerprint(client)}" if partial else fingerprint(client)
     client.insert(
         MARKER,
-        [[manifest.seed, manifest.today, manifest.days, fingerprint(client)]],
+        [[manifest.seed, manifest.today, manifest.days, loads]],
         column_names=["seed", "today", "days", "loads"],
     )

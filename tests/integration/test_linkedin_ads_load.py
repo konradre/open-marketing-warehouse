@@ -49,14 +49,15 @@ def _drop(admin_client: Client) -> None:
         admin_client.command(f"DROP {kind} IF EXISTS {database}.`{name}`")
 
 
-def _run(pipeline: dlt.Pipeline, analytics: str = "ad_analytics", cap: int | None = None) -> dict[str, int]:
+def _run(pipeline: dlt.Pipeline, cap: int | None = None, restated: str | None = None) -> dict[str, int]:
     """``cap`` makes LinkedIn cut every adAnalytics response off at that many elements, and tells the
-    source that this is the limit."""
+    source that this is the limit. ``restated`` names a fixture of revised days: the re-pull answers the
+    whole window with those days replaced (a day missing from the answer is cleared from the warehouse)."""
     # responses only intercepts api.linkedin.com; ClickHouse traffic passes through untouched.
     with responses.RequestsMock(assert_all_requests_are_fired=False) as mock:
         mock.add_passthru("http://127.0.0.1")
         mock.add_passthru("http://localhost")
-        register_api(mock, analytics, cap)
+        register_api(mock, cap=cap, restated=restated)
         return run_daily(
             pipeline,
             today=TODAY,
@@ -193,7 +194,7 @@ def test_a_run_against_cut_off_responses_loads_every_row_once(
 def test_restated_day_is_replaced_and_entities_merge(
     loaded: dlt.Pipeline, admin_client: Client, agent_client: Client
 ) -> None:
-    _run(loaded, analytics="ad_analytics_restated_2026-10-02")
+    _run(loaded, restated="ad_analytics_restated_2026-10-02")
     rows = agent_client.query(
         f"SELECT date, count(), sum(cost) FROM marts.{DATASET}_campaigns GROUP BY date ORDER BY date"
     ).result_rows
@@ -210,7 +211,7 @@ def test_cost_keeps_the_decimals_linkedin_reports(loaded: dlt.Pipeline, agent_cl
     """LinkedIn reports ``costInLocalCurrency`` as a decimal string with more than two places (its own
     reporting documentation shows "19.91833"). Cut to cents per campaign and day, every row loses up to a
     cent and the sum drifts below what LinkedIn bills."""
-    _run(loaded, analytics="ad_analytics_fractional_2026-10-03")
+    _run(loaded, restated="ad_analytics_fractional_2026-10-03")
     rows = agent_client.query(
         "SELECT campaign_id, cost FROM marts.linkedin_ads_campaigns WHERE date = '2026-10-03' "
         "ORDER BY campaign_id"

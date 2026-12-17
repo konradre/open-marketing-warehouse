@@ -80,8 +80,31 @@ def deleted_at_filter(value: datetime | str) -> str:
     return f'and(deletedAt[is]:NOT_NULL,deletedAt[gte]:"{value}")'
 
 
+class StuckCursorError(RuntimeError):
+    """A page announced more pages but handed back the cursor it was asked with."""
+
+
+class GuardedCursorPaginator(JSONResponseCursorPaginator):
+    """The cursor paginator, refusing a cursor that does not move.
+
+    Without the guard a server answering ``hasNextPage: true`` with the cursor it was just given would be
+    asked for the same page for ever, holding the shared scheduler lock; the run fails instead.
+    """
+
+    def init_request(self, request: Any) -> None:
+        super().init_request(request)
+        self._asked_with: str | None = None
+
+    def update_state(self, response: Any, data: list[Any] | None = None) -> None:
+        asked_with = getattr(self, "_asked_with", None)
+        super().update_state(response, data)
+        if self.has_next_page and self._next_reference is not None and self._next_reference == asked_with:
+            raise StuckCursorError(f"twenty paging is stuck: the page after cursor {asked_with!r} repeats it")
+        self._asked_with = self._next_reference
+
+
 def paginator() -> JSONResponseCursorPaginator:
-    return JSONResponseCursorPaginator(
+    return GuardedCursorPaginator(
         cursor_path="pageInfo.endCursor", cursor_param="starting_after", has_more_path="pageInfo.hasNextPage"
     )
 
@@ -97,6 +120,13 @@ def default_session(max_attempts: int = 5, backoff_factor: float = 1.0) -> reque
 
 def rest_base_url(base_url: str) -> str:
     return base_url.rstrip("/") + "/rest/"
+
+
+def newest_wins(columns: dict[str, Any]) -> dict[str, Any]:
+    """The column hints with ``updated_at`` as the dedup sort: a record read twice in one run (edited while
+    paging, or deleted between the live and deleted passes) merges as its newest version, not an arbitrary
+    one."""
+    return {**columns, "updated_at": {**columns["updated_at"], "dedup_sort": "desc"}}
 
 
 def _resource(name: str, deleted: bool) -> EndpointResource:
@@ -115,7 +145,7 @@ def _resource(name: str, deleted: bool) -> EndpointResource:
     resource: EndpointResource = {
         "name": f"{DELETED_PREFIX}{name}" if deleted else name,
         "endpoint": endpoint,
-        "columns": columns,
+        "columns": newest_wins(columns),
         "processing_steps": [{"map": shaper}],
     }
     if deleted:

@@ -1,12 +1,14 @@
 """A stand-in for ``adAnalytics`` as LinkedIn documents it: no pagination, and a response cut off at a fixed
 number of elements with nothing in it to say so. It answers from a synthetic account, honouring the
-``pivot``, ``dateRange`` and ``campaigns`` facets of the request path."""
+``pivot``, ``dateRange`` and ``campaigns`` facets of the request path. ``pivot=ACCOUNT`` answers one row per
+day with the account's totals, as LinkedIn does."""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from decimal import Decimal
 from typing import Any
 from urllib.parse import unquote
 
@@ -28,6 +30,8 @@ class CappedAnalytics:
 
     def rows(self, pivot: str) -> list[dict[str, Any]]:
         """Every row the account has at ``pivot``: the answer a complete load must reproduce."""
+        if pivot == "ACCOUNT":
+            return self._account_rows()
         out: list[dict[str, Any]] = []
         for offset in range(self.days):
             day = self.start + timedelta(days=offset)
@@ -48,9 +52,33 @@ class CappedAnalytics:
                     )
         return out
 
+    def _account_rows(self) -> list[dict[str, Any]]:
+        days: dict[date, dict[str, Any]] = {}
+        for row in self.rows("CREATIVE"):
+            start = row["dateRange"]["start"]
+            day = date(start["year"], start["month"], start["day"])
+            total = days.setdefault(
+                day,
+                {
+                    "dateRange": row["dateRange"],
+                    "pivotValues": ["urn:li:sponsoredAccount:0"],
+                    "impressions": 0,
+                    "clicks": 0,
+                    "costInLocalCurrency": "0",
+                    "_campaign": "",
+                },
+            )
+            total["impressions"] += row["impressions"]
+            total["clicks"] += row["clicks"]
+            total["costInLocalCurrency"] = str(
+                Decimal(total["costInLocalCurrency"]) + Decimal(row["costInLocalCurrency"])
+            )
+        return list(days.values())
+
     def __call__(self, path: str) -> list[dict[str, Any]]:
         self.requests.append(path)
-        pivot = "CREATIVE" if "pivot=CREATIVE" in path else "CAMPAIGN"
+        named = re.search(r"pivot=([A-Z_]+)", path)
+        pivot = named[1] if named else "CAMPAIGN"
         found = _RANGE.search(path)
         assert found, path
         y1, m1, d1, y2, m2, d2 = (int(part) for part in found.groups())

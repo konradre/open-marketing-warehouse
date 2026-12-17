@@ -20,12 +20,17 @@ from omw.sources.google_ads.rows import (
     shape_entity,
     shape_performance,
 )
+from omw.sources.ids import id_list
 from omw.sources.search_console.grains import column
-from omw.sources.windows import Window, trailing_window
+from omw.sources.slices import Fetched, replace_slices, sliced_columns
+from omw.sources.windows import Window, account_today, trailing_window
 
 SOURCE_NAME = "google_ads"
-RE_PULL_DAYS = 30
-"""Google attributes conversions for up to 30 days after the click; the daily run re-pulls that much."""
+CONVERSION_LAG_DAYS = 30
+"""Google attributes conversions for up to 30 days after the click, booked on the click's day."""
+RE_PULL_DAYS = CONVERSION_LAG_DAYS + 1
+"""A conversion on the lag's last day is whole only once that day is over, so the first daily run that sees
+it starts its window on the click's day: the lag plus that one day (slices ruling #10)."""
 
 MERGE_DISPOSITION: TMergeDispositionDict = {"disposition": "merge", "strategy": "delete-insert"}
 
@@ -33,18 +38,22 @@ MERGE_DISPOSITION: TMergeDispositionDict = {"disposition": "merge", "strategy": 
 def _performance_resource(
     report: Report, client: GoogleAdsClient, customer_ids: Sequence[str], window: Window
 ) -> DltResource:
-    def rows() -> Iterator[list[dict[str, Any]]]:
+    columns = sliced_columns(performance_columns(report))
+
+    def fetches() -> Iterator[Fetched]:
         query = performance_query(report, window)
         for customer_id in customer_ids:
             # One stream per customer and window; a failed stream raises before anything is yielded.
-            yield [shape_performance(report, item) for item in client.search_stream(customer_id, query)]
+            rows = [shape_performance(report, item) for item in client.search_stream(customer_id, query)]
+            yield Fetched({"customer_id": customer_id}, window, rows)
 
     resource = dlt.resource(
-        rows,
+        # A day the re-pull no longer returns is cleared from its slice (omw.sources.slices).
+        lambda: replace_slices(fetches(), MERGE_KEY, columns),
         name=f"performance_{report.name}",
         write_disposition=MERGE_DISPOSITION,
         merge_key=list(MERGE_KEY),
-        columns=performance_columns(report),
+        columns=columns,
     )
     return clickhouse_adapter(resource, sort=[*MERGE_KEY, *report.keys])
 
@@ -108,6 +117,7 @@ def google_ads(
     ``customer_ids`` and ``login_customer_id`` (the manager account) without dashes. ``client`` is
     injectable for tests; otherwise an OAuth refresh-token client is built from the secrets.
     """
+    customer_ids = id_list(customer_ids)
     if not customer_ids:
         raise ValueError("google_ads needs at least one customer id (sources.google_ads.customer_ids)")
     unknown = set(reports) - set(REPORTS)
@@ -125,8 +135,10 @@ def google_ads(
             login_customer_id,
             api_version=api_version,
         )
-    customers = [c.replace("-", "") for c in customer_ids]
-    window = window or trailing_window(today or date.today(), RE_PULL_DAYS)
+    customers = list(dict.fromkeys(c.replace("-", "").strip() for c in customer_ids))
+    if not all(customers):
+        raise ValueError("google_ads customer_ids has a blank id (a trailing comma?)")
+    window = window or trailing_window(today or account_today(), RE_PULL_DAYS)
 
     if entities:
         yield _entities_resource(client, customers)

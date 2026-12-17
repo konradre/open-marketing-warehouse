@@ -106,3 +106,52 @@ def run_eval(
                 calls = [call.to_dict() for call in toolbox.calls]
                 run.rows.append(Row(question, toolbox.arm, rep, answer, truths[question.id], result, calls))
     return run
+
+
+def answer_of(recorded: dict[str, Any]) -> AgentAnswer:
+    """The AgentAnswer a recorded row holds (the inverse of ``AgentAnswer.to_dict``)."""
+    rows = recorded.get("rows")
+    return AgentAnswer(
+        recorded["kind"],
+        value=recorded.get("value"),
+        label=recorded.get("label"),
+        rows=None if rows is None else [(str(label), value) for label, value in rows],
+        caveats=list(recorded.get("caveats", [])),
+        reason=recorded.get("reason", ""),
+        usage=dict(recorded.get("usage", {})),
+    )
+
+
+def rescore(recorded: dict[str, Any], questions: Sequence[Question], world: World) -> tuple[Run, list[str]]:
+    """Score a recorded run's answers again against today's questions and ground truth.
+
+    No model is called: the recorded answers are kept as they are. Rows whose question no longer exists
+    are left out and their ids returned, so a re-scored run never silently covers fewer questions.
+    """
+    by_id = {question.id: question for question in questions}
+    truths: dict[str, Expected | None] = {}
+    run = Run(
+        planner=recorded["planner"], model=recorded.get("model", ""), started=recorded.get("started", "")
+    )
+    dropped: list[str] = []
+    for row in recorded["rows"]:
+        question = by_id.get(row["id"])
+        if question is None:
+            dropped.append(row["id"])
+            continue
+        if question.id not in truths:
+            truths[question.id] = expected(question, world)
+        answer = answer_of(row["answer"])
+        want = truths[question.id]
+        run.rows.append(
+            Row(
+                question,
+                row["arm"],
+                row["rep"],
+                answer,
+                want,
+                score(question, want, answer),
+                row.get("calls", []),
+            )
+        )
+    return run, sorted(set(dropped))

@@ -1,13 +1,15 @@
-"""The dlt source: merge entities, per-level insights replacing their slice, and a ``sync_windows`` log."""
+"""The dlt source: merge entities, per-level insights replacing their (account, day) slices, and a
+``sync_windows`` log."""
 
 from __future__ import annotations
 
 import json
 import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, tzinfo
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import dlt
 import requests
@@ -16,6 +18,7 @@ from dlt.destinations.adapters import clickhouse_adapter
 from dlt.extract import DltResource
 
 from omw.pacing import MetaPacer, PacerStop
+from omw.sources.ids import id_list
 from omw.sources.meta_ads.api import connect, paced_session
 from omw.sources.meta_ads.cadences import SyncMode, cadence_window
 from omw.sources.meta_ads.helpers import DEFAULT_POLLING, JobPolling, export, page_entities, wait_for_job
@@ -35,7 +38,8 @@ from omw.sources.meta_ads.settings import (
     insights_sort_key,
 )
 from omw.sources.search_console.grains import column
-from omw.sources.windows import Window
+from omw.sources.slices import Fetched, replace_slices, sliced_columns
+from omw.sources.windows import Window, account_today
 
 log = logging.getLogger(__name__)
 
@@ -93,6 +97,11 @@ def _float(value: Any) -> float:
     return float(value) if value not in (None, "") else 0.0
 
 
+def _text(value: Any) -> str:
+    """A non-nullable text column: a missing or null value is "", never the string "None"."""
+    return "" if value is None else str(value)
+
+
 def shape_insight(
     level: InsightsLevel,
     account_id: str,
@@ -107,14 +116,14 @@ def shape_insight(
         "account_id": account_id,
         "currency": currency,
         "date": date.fromisoformat(str(item["date_start"])),
-        "campaign_id": str(item.get("campaign_id", "")),
-        "campaign_name": str(item.get("campaign_name", "")),
+        "campaign_id": _text(item.get("campaign_id")),
+        "campaign_name": _text(item.get("campaign_name")),
     }
     if level == "ad":
         for name in ("adset_id", "adset_name", "ad_id", "ad_name"):
-            row[name] = str(item.get(name, ""))
+            row[name] = _text(item.get(name))
     for name in BREAKDOWNS[breakdown] if breakdown else ():
-        row[name] = str(item.get(name, ""))
+        row[name] = _text(item.get(name))
     row.update(
         {
             "impressions": _int(item.get("impressions")),
@@ -125,8 +134,8 @@ def shape_insight(
             "ctr": _float(item.get("ctr")),
             "cpc": _float(item.get("cpc")),
             "cpm": _float(item.get("cpm")),
-            "actions": json.dumps(item.get("actions", []), separators=(",", ":")),
-            "action_values": json.dumps(item.get("action_values", []), separators=(",", ":")),
+            "actions": json.dumps(item.get("actions") or [], separators=(",", ":")),
+            "action_values": json.dumps(item.get("action_values") or [], separators=(",", ":")),
         }
     )
     return row
@@ -164,8 +173,10 @@ def _insights_resource(
     breakdown: str | None = None,
 ) -> DltResource:
     name = f"insights_{breakdown or LEVEL_REPORT[level]}"
+    merge_key = insights_merge_key(level)
+    columns = sliced_columns(insights_columns(level, breakdown))
 
-    def rows() -> Iterator[list[dict[str, Any]]]:
+    def fetches() -> Iterator[Fetched]:
         for account_id, account in accounts.items():
             for day in window:
                 # One async job per day; a day is yielded only once fully fetched, so a pacer stop in the
@@ -177,14 +188,15 @@ def _insights_resource(
                     shape_insight(level, account_id, currencies[account_id], export(item), breakdown)
                     for item in job.get_result(params={"limit": page_size})
                 ]
-                yield day_rows
+                yield Fetched({"account_id": account_id}, (day,), day_rows)
 
     resource = dlt.resource(
-        lambda: _paced(pacer, name, rows()),
+        # A fetched day that came back empty is cleared from its (account, day) slice (omw.sources.slices).
+        lambda: replace_slices(_paced(pacer, name, fetches()), merge_key, columns),
         name=name,
         write_disposition=MERGE_DISPOSITION,
-        merge_key=list(insights_merge_key(level)),
-        columns=insights_columns(level, breakdown),
+        merge_key=list(merge_key),
+        columns=columns,
     )
     return clickhouse_adapter(resource, sort=insights_sort_key(level, breakdown))
 
@@ -220,8 +232,21 @@ def _sync_windows_resource(
     return clickhouse_adapter(resource, sort=["account_id", "window_start"])
 
 
-def account_currency(account: Any) -> str:
-    """The account's currency, from the object if it carries it, else one small API call."""
+def account_timezone(name: Any) -> tzinfo:
+    """The ad account's reporting time zone from its ``timezone_name`` (IANA); UTC when Meta sends none."""
+    if not name:
+        return UTC
+    try:
+        return ZoneInfo(str(name))
+    except (ZoneInfoNotFoundError, ValueError) as error:
+        raise ValueError(f"meta_ads: unknown ad account timezone_name {name!r}") from error
+
+
+def account_settings(account: Any, with_timezone: bool = False) -> tuple[str, tzinfo]:
+    """The account's currency and, with ``with_timezone`` (leads), its time zone: from the object if it
+    carries them, else one small API call. Meta reports insights in the account's day already; leads
+    come as UTC instants and are dated in that same day. Without ``with_timezone`` the zone is UTC."""
+    fields = ["currency", "timezone_name"] if with_timezone else ["currency"]
     data = (
         export(account)
         if hasattr(account, "export_all_data")
@@ -229,10 +254,10 @@ def account_currency(account: Any) -> str:
         if isinstance(account, dict)
         else {}
     )
-    if data.get("currency"):
-        return str(data["currency"])
-    fetched = account.api_get(fields=["currency"])
-    return str(export(fetched).get("currency", ""))
+    if not all(data.get(field) for field in fields):
+        data = {**data, **export(account.api_get(fields=fields))}
+    timezone = account_timezone(data.get("timezone_name")) if with_timezone else UTC
+    return str(data.get("currency") or ""), timezone
 
 
 @dlt.source(name=SOURCE_NAME, max_table_nesting=0)
@@ -269,6 +294,7 @@ def meta_ads(
 
     pacer = pacer or MetaPacer()
     sleep = sleep or time.sleep
+    account_ids = id_list(account_ids)
     if not account_ids:
         raise ValueError("meta_ads needs at least one account id (sources.meta_ads.account_ids)")
     unknown_levels = set(levels) - set(LEVEL_KEYS)
@@ -284,6 +310,10 @@ def meta_ads(
         raise ValueError(
             f"unknown entities {sorted(unknown_entities)}; choose from {sorted(ENTITY_RESOURCES)}"
         )
+    # A level or breakdown repeated on the command line (``--level campaign --level campaign``) must be
+    # pulled once, not yielded as two dlt resources of the same name (dlt rejects that at build time).
+    levels = list(dict.fromkeys(levels))
+    breakdowns = list(dict.fromkeys(breakdowns))
     if accounts is None:
         if not access_token:
             raise ValueError("meta_ads needs access_token (sources.meta_ads.access_token)")
@@ -294,8 +324,10 @@ def meta_ads(
             )
             for account_id in account_ids
         }
-    window = window or cadence_window(mode, today or date.today())
-    currencies = {account_id: account_currency(account) for account_id, account in accounts.items()}
+    window = window or cadence_window(mode, today or account_today())
+    settings = {account_id: account_settings(account, leads) for account_id, account in accounts.items()}
+    currencies = {account_id: currency for account_id, (currency, _) in settings.items()}
+    timezones = {account_id: timezone for account_id, (_, timezone) in settings.items()}
 
     for name in entities:
         yield _entity_resource(name, accounts, pacer, page_size, entity_states)
@@ -307,7 +339,7 @@ def meta_ads(
         )
     if leads:
         yield leads_resource(
-            accounts, page_size, lambda name, items: _paced(pacer, name, items), lead_fetcher
+            accounts, page_size, lambda name, items: _paced(pacer, name, items), lead_fetcher, timezones
         )
     yield _sync_windows_resource(
         list(accounts), window, mode, [*levels, *breakdowns, *(["leads"] if leads else [])]

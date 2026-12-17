@@ -8,6 +8,19 @@
 The pacer wraps the SDK session (DESIGN.md §5). A pacer stop ends the run cleanly with the complete days it
 has, exit code 0, and the reason in ``ops.pacing_events``; it writes no row to the sync log, so a source
 whose runs keep stopping goes stale in the freshness check. An expired token fails before any API call.
+
+A daily or weekly window in which a live account loaded no insights row is a failed sync, not a quiet one: no
+sync log row, an ``empty_window`` event in ``ops.pacing_events`` and exit code 1. Its earlier rows stay.
+
+An account is live when, among the campaigns the same run pulled, one reads ``effective_status`` ``ACTIVE``
+and its schedule reaches into the window: no ``stop_time`` on a day before the window, no ``start_time`` on a
+day after it. Meta has no ended status: a campaign or ad set past its schedule still reads ``ACTIVE``. When
+the run pulled the ad sets too, the account also needs one ad set held to the same test (``start_time``,
+``end_time``); when it pulled the ads, one ad whose ``effective_status`` is ``ACTIVE`` (an ad under live
+parents may still be paused or disapproved). A day is the calendar day of the timestamp in the offset Meta
+wrote it in (the account's time zone); a timestamp that cannot be read bounds nothing. Any other account
+(every campaign, ad set or ad paused, ended or not yet started) may spend nothing and is still a sync; a run
+that does not pull the campaigns cannot tell the two apart and requires insights from every account.
 """
 
 from __future__ import annotations
@@ -15,9 +28,9 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -27,15 +40,19 @@ from omw.metrics.campaign_keys import sync_after_load
 from omw.pacing import MetaPacer, PacerStop
 from omw.pipelines.marts import SQL_DIR, apply_marts
 from omw.pipelines.ops_log import PacingEvent, record_pacing_events, warehouse_client
-from omw.pipelines.sync_log import run_then_log
-from omw.sources.meta_ads import SOURCE_NAME, InsightsLevel, SyncMode, check_token, meta_ads
+from omw.pipelines.sync_log import LiveGate, run_then_log
+from omw.sources.ids import id_list
+from omw.sources.meta_ads import SOURCE_NAME, InsightsLevel, SyncMode, cadence_window, check_token, meta_ads
 from omw.sources.meta_ads.settings import BREAKDOWNS, LEVEL_REPORT
 from omw.sources.meta_ads.token import TokenExpiredError
-from omw.sources.windows import intraday_today
+from omw.sources.windows import Window, account_today, intraday_today
 
 log = logging.getLogger(__name__)
 
 PIPELINE_NAME = "meta_ads"
+LIVE_STATUSES = ("ACTIVE",)
+"""Campaign, ad set and ad ``effective_status`` values that may deliver. Meta has no ended value: one past its
+schedule still reads ``ACTIVE``, so the schedule is read as well."""
 OPS_SQL = SQL_DIR / "20_meta_ads_ops.sql"
 
 
@@ -72,10 +89,88 @@ class RunResult:
     counts: dict[str, int] = field(default_factory=dict)
     stopped: PacerStop | None = None
     events: list[PacingEvent] = field(default_factory=list)
+    empty: list[str] = field(default_factory=list)
+    """Accounts whose window loaded no insights row (daily and weekly runs only)."""
 
     @property
     def ok(self) -> bool:
-        return True  # a pacer stop is a clean end, not a failure
+        return not self.empty  # a pacer stop is a clean end, not a failure; an empty window is a failure
+
+
+def _day(value: Any) -> date | None:
+    """The calendar day of a Meta timestamp in the offset it carries; ``None`` when absent or unreadable."""
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value)).date()
+    except ValueError:
+        return None
+
+
+def _live_in(row: Mapping[str, Any], window: Window, start_field: str, end_field: str) -> bool:
+    if str(row.get("effective_status") or "") not in LIVE_STATUSES:
+        return False
+    start, end = _day(row.get(start_field)), _day(row.get(end_field))
+    return not (end is not None and end < window.start) and not (start is not None and start > window.end)
+
+
+def is_live_campaign(campaign: Mapping[str, Any], window: Window) -> bool:
+    """``ACTIVE``, and not stopped before ``window`` nor starting after it."""
+    return _live_in(campaign, window, "start_time", "stop_time")
+
+
+def is_live_ad_set(ad_set: Mapping[str, Any], window: Window) -> bool:
+    """``ACTIVE``, and not ended before ``window`` nor starting after it."""
+    return _live_in(ad_set, window, "start_time", "end_time")
+
+
+def is_live_ad(ad: Mapping[str, Any]) -> bool:
+    """``ACTIVE``: an ad paused, disapproved, in review or held by a paused parent does not deliver. An ad has
+    no schedule of its own; its ad set's is read by ``is_live_ad_set``."""
+    return str(ad.get("effective_status") or "") in LIVE_STATUSES
+
+
+def live_tests(pulled: Collection[str], window: Window) -> dict[str, Callable[[Mapping[str, Any]], bool]]:
+    """The ``live`` resources of ``run_then_log``: the campaigns, and the ad sets and the ads each when the
+    run pulls it beside the campaigns. Without the campaigns nothing is gated, and every account must load
+    insights."""
+    tests: dict[str, Callable[[Mapping[str, Any]], bool]] = {
+        "campaigns": lambda row: is_live_campaign(row, window)
+    }
+    if "campaigns" in pulled and "ad_sets" in pulled:
+        tests["ad_sets"] = lambda row: is_live_ad_set(row, window)
+    if "campaigns" in pulled and "ads" in pulled:
+        tests["ads"] = is_live_ad
+    return tests
+
+
+def live_gate(window: Window) -> LiveGate:
+    """The accounts with something that can deliver: a live campaign (``live_tests``) holding a live ad set
+    holding a live ad, each level when the run pulled it. The levels are joined: ``effective_status``
+    follows the parents, but a schedule does not, so an ad set in schedule under an ended campaign, beside a
+    campaign in schedule holding only ended ad sets, cannot deliver."""
+
+    def live(rows: Mapping[str, list[Mapping[str, Any]]]) -> set[Any]:
+        tests = live_tests(set(rows), window)
+        campaigns = {str(row.get("id")): row for row in rows["campaigns"] if tests["campaigns"](row)}
+        leaves: list[Mapping[str, Any]] = list(campaigns.values())
+        if "ad_sets" in tests:
+            leaves = [
+                row
+                for row in rows["ad_sets"]
+                if tests["ad_sets"](row) and str(row.get("campaign_id")) in campaigns
+            ]
+        if "ads" in tests:
+            parents = {str(row.get("id")) for row in leaves}
+            parent = "adset_id" if "ad_sets" in tests else "campaign_id"
+            leaves = [row for row in rows["ads"] if tests["ads"](row) and str(row.get(parent)) in parents]
+        return {row.get("account_id") for row in leaves}
+
+    return LiveGate("campaigns", ("campaigns", "ad_sets", "ads"), live)
 
 
 def pacing_events(
@@ -128,7 +223,7 @@ def run(
     record_ops: bool = True,
     **source_kwargs: Any,
 ) -> RunResult:
-    today = today or date.today()
+    today = today or account_today()
     pacer = pacer or MetaPacer()
     result = RunResult(mode)
 
@@ -160,12 +255,32 @@ def run(
         )
         # The sync log row is written only by a run that reached the end of its window: a stopped run
         # loads its complete days and stays out of the log, so freshness counts from the last full one.
-        run_then_log(pipeline, source, synced=lambda: pacer.stopped is None)
-        result.counts = row_counts(pipeline)
+        # A daily or weekly window must load insights for every live account; the hourly one may be quiet.
+        window = source_kwargs.get("window") or cadence_window(mode, today)
+        sync = run_then_log(
+            pipeline,
+            source,
+            require_rows=None if mode == "today" else f"insights_{LEVEL_REPORT[levels[0]]}",
+            synced=lambda: pacer.stopped is None,
+            per="account_id",
+            live=live_gate(window),
+        )
+        result.counts = sync.counts
+        if pacer.stopped is None:  # a stopped run explains its own missing days
+            result.empty = sync.empty
     except PacerStop as stop:  # raised before any resource ran (for example on the currency lookup)
         log.warning("meta_ads %s ended before loading: %s", mode, stop.detail)
     result.stopped = pacer.stopped
     result.events.extend(pacing_events(mode, account_ids, pacer, pacer.stopped))
+    if result.empty:
+        detail = (
+            f"no insights row in the {mode} window for account(s) {', '.join(result.empty)}, "
+            "which run a live campaign"
+        )
+        log.error("meta_ads %s: %s; no sync logged", mode, detail)
+        result.events.append(
+            PacingEvent(SOURCE_NAME, ",".join(result.empty), mode, "empty_window", "no_rows", detail=detail)
+        )
 
     if apply_sql:
         for level in levels:
@@ -236,7 +351,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-    account_ids = [str(a) for a in dlt.config["sources.meta_ads.account_ids"]]
+    account_ids = id_list(dlt.config["sources.meta_ads.account_ids"])
     intraday = args.mode == "today"
     # The hourly run keeps to ``today_levels`` (campaign unless set) and leaves breakdowns and leads to the
     # daily one unless asked on the command line: each level or breakdown is one more report job per day of
@@ -264,7 +379,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     log.info("%s sync loaded %s", args.mode, result.counts)
     if result.stopped is not None:
         log.warning("run ended early by the pacer: %s", result.stopped.detail)
-    return 0
+    return 0 if result.ok else 1
 
 
 if __name__ == "__main__":

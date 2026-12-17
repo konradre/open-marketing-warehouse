@@ -57,10 +57,27 @@ def _capped(name: str, cap: int) -> Any:
     return answer
 
 
-def register_api(mock: Any, analytics: str = "ad_analytics", cap: int | None = None) -> None:
+def restated_body(analytics: str, restated: str) -> str:
+    """The ``analytics`` answer with the days ``restated`` holds replaced by its rows: a re-pull of the whole
+    window in which LinkedIn revised those days and kept the others."""
+    revised = fixture(restated)["elements"]
+
+    def day(element: dict[str, Any]) -> tuple[int, ...]:
+        return tuple(element["dateRange"]["start"][k] for k in ("year", "month", "day"))
+
+    days = {day(e) for e in revised}
+    answer = fixture(analytics)
+    answer["elements"] = [e for e in answer["elements"] if day(e) not in days] + revised
+    return json.dumps(answer)
+
+
+def register_api(
+    mock: Any, analytics: str = "ad_analytics", cap: int | None = None, restated: str | None = None
+) -> None:
     """The whole API surface the source touches, served from fixtures. The creative pivot is registered
     before the catch-all campaign analytics mock. With ``cap``, adAnalytics answers by date range and
-    cuts every response off at that many elements."""
+    cuts every response off at that many elements. With ``restated``, the campaign pivot answers the
+    ``analytics`` fixture with the days of the ``restated`` fixture replaced (``restated_body``)."""
     analytics_url = re.compile(re.escape(f"{API_BASE}adAnalytics") + r".*")
     # Exactly one registration matches each request: `responses` drops the first of several that match,
     # and a split window asks the same pivot more than once.
@@ -114,7 +131,7 @@ def register_api(mock: Any, analytics: str = "ad_analytics", cap: int | None = N
         mock.add(
             responses.GET,
             analytics_url,
-            body=body(analytics),
+            body=restated_body(analytics, restated) if restated else body(analytics),
             content_type="application/json",
             match=[_campaign_pivot],
         )

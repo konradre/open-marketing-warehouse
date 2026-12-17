@@ -18,6 +18,7 @@ use this source".
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -47,7 +48,15 @@ class Job:
     daily re-pull would)."""
     intraday: bool = False
     """An hourly job: it re-fetches yesterday and today (or, for Twenty, what changed), alerts only on news
-    (a sync that starts failing, a check that newly fails) and is not retried; its next slot is the retry."""
+    (a sync that starts failing, a process that starts crashing, a check that newly fails) and is not
+    retried; its next slot is the retry. On a daily schedule it is retried, and still alerts on news only."""
+
+    @property
+    def news_only(self) -> bool:
+        """Whether a failure or crash that repeats an earlier slot's is old news. The hourly ``checks`` sweep
+        is hourly by its schedule, not by ``intraday``, and a fault it cannot get past (no grant on
+        ``ops.check_verdicts``) would otherwise alert every hour."""
+        return self.intraday or self.kind == "checks"
 
 
 JOBS: tuple[Job, ...] = (
@@ -164,6 +173,7 @@ JOBS: tuple[Job, ...] = (
     ),
 )
 JOB_NAMES = tuple(job.name for job in JOBS)
+ENV_PREFIX = "SCHEDULE__"
 SOURCES = tuple(dict.fromkeys(job.source for job in JOBS if job.source))
 INTRADAY_SOURCES = tuple(dict.fromkeys(job.source for job in JOBS if job.argv == ("today",)))
 """Sources with a ``today`` job: their sync log carries ``mode = 'today'`` rows, which the per-source
@@ -209,14 +219,23 @@ def build_plan(configured: Mapping[str, Any] | None = None) -> list[Planned]:
 
 
 def configured_schedule() -> dict[str, Any]:
-    """The ``[schedule]`` table of ``.dlt/config.toml`` (or ``SCHEDULE__<JOB>`` in the environment)."""
+    """The ``[schedule]`` table of ``.dlt/config.toml``, with ``SCHEDULE__<JOB>`` in the environment winning.
+
+    The table is read whole only to find the names it carries (a misspelt job is refused by ``build_plan``);
+    each job's value is then looked up on its own key, which dlt resolves from the environment before TOML.
+    Every ``SCHEDULE__<NAME>`` in the environment is also passed on, so a misspelt one is refused as well.
+    """
     table = dlt.config.get("schedule", dict) or {}
     found = {str(name): value for name, value in dict(table).items()}
-    for name in JOB_NAMES:  # a table read from TOML misses jobs set through the environment only
-        if name not in found:
-            value = dlt.config.get(f"schedule.{name}", str)
-            if value is not None:
-                found[name] = value
+    for name in JOB_NAMES:
+        value = dlt.config.get(f"schedule.{name}", str)
+        if value is not None:
+            found[name] = value
+    for key, value in os.environ.items():
+        if key.upper().startswith(ENV_PREFIX):
+            name = key[len(ENV_PREFIX) :].lower()
+            if name not in JOB_NAMES:
+                found.setdefault(name, value)
     return found
 
 

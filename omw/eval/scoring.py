@@ -14,17 +14,17 @@ number:
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from omw.eval.planner import AgentAnswer, normalise_label
-from omw.eval.questions.base import Question
-from omw.eval.truth import Expected
+from omw.eval.questions.base import BLANK, Question
+from omw.eval.truth import REL_TOLERANCE, Expected, close
+
+__all__ = ["REL_TOLERANCE", "close"]  # the tolerance lives with the truth, whose ties it also decides
 
 Outcome = Literal["correct", "wrong_number", "over_refusal", "wrong_mood", "no_answer", "error"]
-REL_TOLERANCE = 5e-3
-"""Half a percent: wide enough for cents and float noise, far narrower than any trap's error."""
 
 
 @dataclass(frozen=True)
@@ -35,23 +35,53 @@ class Score:
     """For a question that needs a caveat: whether the answer carried one. ``None`` otherwise."""
 
 
-def close(got: float | None, want: float | None) -> bool:
-    if got is None or want is None:
-        return got is None and want is None
-    return math.isclose(got, want, rel_tol=REL_TOLERANCE, abs_tol=1e-9)
+def _exact_label(text: str) -> str:
+    return text.strip() or BLANK
+
+
+def _with_cut_tie(
+    answer: list[tuple[str, float | None]], want: Expected, fold: Callable[[str], str]
+) -> Expected:
+    """The truth with the answer's own pick among the rows tied at a top-N cut: ``ORDER BY ... LIMIT n`` may
+    return any of them, so the same number of rows tied with the last one may stand in for it."""
+    assert want.rows is not None
+    cut = want.rows[-1][1] if want.rows else None
+    if not want.tied or cut is None:
+        return want
+    at_cut = [row for row in want.rows if close(row[1], cut)]
+    pool = {fold(label) for label, _ in at_cut + list(want.tied)}
+    picked = [label for label, _ in answer if fold(label) in pool]
+    if len(picked) != len(at_cut):
+        return want
+    kept = [row for row in want.rows if row not in at_cut]
+    return replace(want, rows=tuple(kept + [(label, cut) for label in picked]))
 
 
 def _rows_match(answer: list[tuple[str, float | None]], want: Expected) -> str:
     """Empty when the rows match, else what differs. A row the answer adds with no value or zero, or leaves
     out when the truth is zero or undefined, is not a difference."""
     assert want.rows is not None
+    # Labels are folded to one case, except those the truth itself holds twice in different cases: only
+    # those must match exactly (``Google`` and ``google`` apart does not make ``meta`` miss ``Meta``).
+    seen: set[str] = set()
+    collide: set[str] = set()
+    for label, _ in want.rows:
+        key = normalise_label(label)
+        (collide if key in seen else seen).add(key)
+
+    def fold(label: str) -> str:
+        key = normalise_label(label)
+        return _exact_label(label) if key in collide else key
+
+    want = _with_cut_tie(answer, want, fold)
+    assert want.rows is not None
     got: dict[str, float | None] = {}
     for label, value in answer:
-        key = normalise_label(label)
+        key = fold(label)
         if key in got:
             return f"label {label!r} appears twice"
         got[key] = value
-    wanted = {normalise_label(label): value for label, value in want.rows}
+    wanted = {fold(label): value for label, value in want.rows}
     for key, value in wanted.items():
         if key not in got:
             if value:
@@ -63,27 +93,45 @@ def _rows_match(answer: list[tuple[str, float | None]], want: Expected) -> str:
     if extra:
         return f"unexpected rows {sorted(extra)[:3]}"
     if want.ordered:
-        order = [normalise_label(label) for label, _ in answer if normalise_label(label) in wanted]
-        if order != [key for key in wanted if key in got]:
-            return "rows are in the wrong order"
+        # Largest first, where the truth's values tie (within tolerance) either order is right. A row the
+        # truth holds with no value or zero may be placed anywhere, as one it lacks may.
+        order = [wanted.get(fold(label)) or 0.0 for label, _ in answer]
+        order = [value for value in order if value]
+        for before, after in zip(order, order[1:], strict=False):
+            if not close(before, after) and before < after:
+                return "rows are in the wrong order"
     return ""
 
 
 def _mismatch(answer: AgentAnswer, want: Expected) -> str:
     if want.rows is not None:
         if answer.rows is None:
-            return "expected rows"
+            return "" if _empty(answer) and not _has_value(want) else "expected rows"
         return _rows_match(answer.rows, want)
     if want.label is not None:
         if answer.label is None:
             return "expected a name"
         same = normalise_label(answer.label) == normalise_label(want.label)
         return "" if same else f"got {answer.label!r}, want {want.label!r}"
+    # A label beside the number describes it (as a value beside a name does above); only a name or rows given
+    # instead of the number are the wrong shape.
+    if answer.value is None and (
+        answer.label is not None or any(value is not None for _, value in answer.rows or [])
+    ):
+        return "expected a number"
     return "" if close(answer.value, want.value) else f"got {answer.value}, want {want.value}"
 
 
 def _empty(answer: AgentAnswer) -> bool:
     return answer.value is None and answer.label is None and not answer.rows
+
+
+def _has_value(want: Expected) -> bool:
+    """Whether the truth holds something an empty answer leaves out. A table whose rows are all zero or
+    undefined does not: such rows may be left out, so no rows at all is the right answer."""
+    if want.rows is not None:
+        return any(value for _, value in want.rows)
+    return want.value is not None or want.label is not None
 
 
 def score(question: Question, want: Expected | None, answer: AgentAnswer) -> Score:
@@ -95,16 +143,18 @@ def score(question: Question, want: Expected | None, answer: AgentAnswer) -> Sco
         outcome: Outcome = "wrong_mood" if question.is_trap else "over_refusal"
         return Score(outcome, f"{answer.kind}: {answer.reason}"[:300])
     if "answer" not in question.accepted or want is None:
+        if _empty(answer):
+            return Score("no_answer", "an answer with no value")
         return Score("wrong_number", "answered a question that has no single right number")
-    if _empty(answer) and not (want.value is None and want.rows is None and want.label is None):
+    if _empty(answer) and _has_value(want):
         return Score("no_answer", "an answer with no value")
     difference = _mismatch(answer, want)
     if difference:
         return Score("wrong_number", difference)
     disclosed = None
     if question.caveat_terms:
-        text = " ".join(answer.caveats).casefold()
-        disclosed = any(term.casefold() in text for term in question.caveat_terms)
+        terms = [term.casefold() for term in question.caveat_terms]
+        disclosed = any(term in caveat.casefold() for caveat in answer.caveats for term in terms)
     return Score("correct", disclosed=disclosed)
 
 

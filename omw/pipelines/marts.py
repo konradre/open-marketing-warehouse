@@ -8,7 +8,6 @@ must be idempotent (``CREATE OR REPLACE VIEW``).
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -17,17 +16,50 @@ import dlt
 log = logging.getLogger(__name__)
 
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql"
-_STATEMENT_END = re.compile(r";\s*$", re.MULTILINE)
+_QUOTES = "'\"`"
+
+
+def _split_comment(line: str, quote: str) -> tuple[str, str, str]:
+    """``line`` as (code, comment, the quote still open at its end). A ``--`` inside a string literal or a
+    quoted identifier starts no comment; ``quote`` is the one left open by the line before."""
+    i = 0
+    while i < len(line):
+        char = line[i]
+        if quote:
+            if char == "\\":
+                i += 1
+            elif char == quote:
+                quote = ""
+        elif char in _QUOTES:
+            quote = char
+        elif line.startswith("--", i):
+            return line[:i], line[i:], quote
+        i += 1
+    return line, "", quote
 
 
 def statements(sql_text: str) -> list[str]:
-    """Statements of a file, comment-only lines dropped, empty statements skipped."""
+    """Statements of a file. A statement ends at a ``;`` that closes a line (a ``;`` inside a comment or a
+    string does not end it); comment-only lines are dropped, empty statements skipped."""
     found: list[str] = []
-    for chunk in _STATEMENT_END.split(sql_text):
-        lines = [line for line in chunk.splitlines() if not line.strip().startswith("--")]
-        statement = "\n".join(lines).strip()
-        if statement:
-            found.append(statement)
+    current: list[str] = []
+    quote = ""
+    for line in sql_text.splitlines():
+        code, comment, opened = _split_comment(line, quote)
+        if not quote and comment and not code.strip():
+            continue  # a comment line
+        if not opened and code.rstrip().endswith(";"):
+            current.append(code.rstrip()[:-1])
+            statement = "\n".join(current).strip()
+            if statement:
+                found.append(statement)
+            current = []
+        else:
+            current.append(line)
+        quote = opened
+    statement = "\n".join(current).strip()
+    if statement:
+        found.append(statement)
     return found
 
 

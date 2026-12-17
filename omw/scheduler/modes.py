@@ -24,6 +24,7 @@ from omw.demo.load import LOADERS, Run
 from omw.demo.replay import Replay
 from omw.eval import connect
 from omw.pipelines.client import pipeline_client
+from omw.pipelines.sync_log import data_row_counts
 from omw.scheduler.jobs import Job, intraday_budgets
 
 log = logging.getLogger(__name__)
@@ -60,15 +61,14 @@ def configured_budgets() -> dict[str, float] | None:
 
 
 def last_row_counts(pipeline_name: str) -> dict[str, int]:
-    """Rows per table in the last normalize step of a pipeline that just ran in this process."""
+    """Rows per table in the last normalize step of a pipeline that just ran in this process, without the
+    clearing rows of its re-pulled slices (they delete an empty day and load nothing)."""
     try:
         trace = dlt.attach(pipeline_name).last_trace
     except Exception as exc:  # noqa: BLE001 - the counts are a courtesy; never fail a finished sync on them
         log.debug("no trace for %s: %s", pipeline_name, exc)
         return {}
-    if trace is None or trace.last_normalize_info is None:
-        return {}
-    return dict(trace.last_normalize_info.row_counts)
+    return data_row_counts(pipeline_name, trace)
 
 
 class SyncFailedError(RuntimeError):
@@ -109,7 +109,9 @@ class LiveMode:
 
 class FixtureMode:
     """A directory written by ``omw demo generate``: every job (a ``today`` one too) is an ordinary daily sync
-    against its ``restated`` snapshot. Refuses a warehouse that holds anything the demo did not load."""
+    against its ``restated`` snapshot. Refuses a warehouse that holds anything the demo did not load; a daily
+    sync that failed part-way (here or in ``omw demo load --snapshot restated``) is the demo's own, recorded
+    as partial, and the next job resumes it."""
 
     name = "fixtures"
 
@@ -123,7 +125,8 @@ class FixtureMode:
 
     def sync(self, job: Job) -> dict[str, int]:
         client = self.client()
-        if warehouse.source_tables(client) and not warehouse.owned(client):
+        own = warehouse.owned(client) or warehouse.interrupted(client, ("restated",))
+        if warehouse.source_tables(client) and not own:
             raise warehouse.DemoRefusedError(
                 "fixture mode would load synthetic data over source data the demo did not load; "
                 "point OMW_CLICKHOUSE_* at another stack, or run `omw demo drop --force` if it may go"
@@ -139,7 +142,14 @@ class FixtureMode:
                 first=False,
                 meta_mode="weekly" if job.name == "meta_ads_weekly" else None,
             )
-            counts = LOADERS[job.source](run)
+            try:
+                counts = LOADERS[job.source](run)
+            except BaseException:
+                try:
+                    warehouse.mark(client, self.manifest, partial="restated")
+                except Exception:  # noqa: BLE001 - the pipeline's error is the one to raise
+                    log.warning("could not record the partial load: the next fixture job will refuse it")
+                raise
         warehouse.mark(client, self.manifest)
         return counts
 

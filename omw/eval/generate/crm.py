@@ -15,7 +15,7 @@ from omw.eval.generate.campaigns import CAMPAIGNS, LINKEDIN_ACCOUNT, META_ACCOUN
 from omw.eval.generate.linkedin import linkedin_creatives
 from omw.eval.generate.rng import Rng
 from omw.eval.generate.stripe import EPOCH, FIELDS, NONE, attribution, resolve
-from omw.eval.world import END, Row, World, days
+from omw.eval.world import END, NOW, Row, World, days
 
 ADJECTIVES = (
     "Amber",
@@ -55,12 +55,30 @@ def _attribution(rng: Rng, probability: float, *keys: object) -> tuple[str, str,
     return ("", "webinar", "event", "q3_webinar") if key == "webinar" else attribution(key)
 
 
-def _stamps(created: datetime, deleted: bool = False) -> Row:
+def _stamps(created: datetime, deleted: bool = False, last: datetime | None = None) -> Row:
+    """A record is touched a day after it was created and again at ``last`` (its last change), so its
+    ``updated_at`` is never earlier than a change the feed records. A deleted record goes three days after
+    it was created, or an hour after its last change when that comes later: Twenty records no change on a
+    trashed record. Nothing is stamped after the sync (``NOW``): a touch or a deletion still to come has not
+    happened yet when the pipelines last ran."""
+    touched = max(created + timedelta(days=1), last or created)
+    gone = created + timedelta(days=3)
+    if last:
+        gone = max(gone, last + timedelta(hours=1))
     return {
         "created_at": created,
-        "updated_at": created + timedelta(days=1),
-        "deleted_at": created + timedelta(days=3) if deleted else EPOCH,
+        "updated_at": min(touched, NOW),
+        "deleted_at": gone if deleted and gone <= NOW else EPOCH,
     }
+
+
+def _moved(rng: Rng, created: datetime, key: tuple[object, ...]) -> datetime:
+    """When an opportunity moves out of NEW: one to thirty days after it was created, never after the last
+    day of the calendar. A deal created after the cap (the last evening) moves a minute after it was
+    created, still on the last day."""
+    last = datetime(END.year, END.month, END.day, 18, 0)
+    moved = min(created + timedelta(days=rng.integer(1, 30, *key, "moved_after")), last)
+    return moved if moved > created else created + timedelta(minutes=1)
 
 
 def build_twenty(rng: Rng, world: World) -> None:
@@ -106,24 +124,36 @@ def build_twenty(rng: Rng, world: World) -> None:
     for day in days():
         for slot in range(int(rng.between(0, 3.4, "twenty", day, "opportunities"))):
             key = ("opportunity", number)
+            created = datetime(day.year, day.month, day.day, rng.integer(8, 18, *key, "hour"), slot)
             company = companies[_uuid(1, rng.integer(0, 49, *key, "company"))]
+            if company["created_at"] > created:  # a deal names only a company that exists by then
+                company = rng.pick(
+                    [c for c in companies.values() if c["created_at"] <= created], *key, "early"
+                )
             contacts = [p for p in people.values() if p["company_id"] == company["id"]]
             person = rng.pick(contacts, *key, "person") if rng.chance(0.75, *key, "has_person") else None
+            if person and person["created_at"] > created:  # ... and a person who does
+                ready = [p for p in contacts if p["created_at"] <= created]
+                person = rng.pick(ready, *key, "person_early") if ready else None
             currency = rng.weighted((("USD", 0.8), ("EUR", 0.15), ("", 0.05)), *key, "currency")
             amount = rng.integer(4, 120, *key, "amount") * 500 if currency else 0
-            created = datetime(day.year, day.month, day.day, rng.integer(8, 18, *key, "hour"), slot)
             own = _attribution(rng, 0.35, *key)
+            stage = rng.weighted(STAGES, *key, "stage")
             row = {
                 "source": "twenty",
                 "id": _uuid(3, number),
                 "name": f"{company['name']} - deal {number}",
-                "stage": rng.weighted(STAGES, *key, "stage"),
+                "stage": stage,
                 "amount": Decimal(amount),
                 "currency": currency,
                 "close_date": created + timedelta(days=45),
                 "company_id": company["id"],
                 "person_id": person["id"] if person else "",
-                **_stamps(created, deleted=rng.chance(0.05, *key, "deleted")),
+                **_stamps(
+                    created,
+                    deleted=rng.chance(0.05, *key, "deleted"),
+                    last=None if stage == "NEW" else _moved(rng, created, key),
+                ),
                 **dict(zip(FIELDS, own, strict=True)),
             }
             opportunities[row["id"]] = row
@@ -165,20 +195,19 @@ def _timeline(
     """Twenty's change feed for one opportunity: the creation, and the move out of NEW into the stage it
     holds today, one to thirty days later (never after the last day of the calendar).
 
-    The feed keeps the events of an opportunity that was deleted afterwards, as Twenty does; a few events
-    are themselves soft-deleted and must not show.
+    The feed keeps the events of an opportunity that was deleted afterwards, as Twenty does (``_stamps``
+    deletes it after its last event); a few events are themselves soft-deleted and must not show.
     """
     created: datetime = deal["created_at"]
-    last = datetime(END.year, END.month, END.day, 18, 0)
-    moved = min(created + timedelta(days=rng.integer(1, 30, *key, "moved_after")), last)
+    moved = _moved(rng, created, key)
     events = [("opportunity.created", "created", created, "", "")]
     if deal["stage"] != "NEW":
         events.append(("opportunity.updated", "updated", moved, "NEW", deal["stage"]))
     for index, (event, action, at, before, after) in enumerate(events):
         member = rng.pick(MEMBERS, *key, "member", index)
-        deleted = rng.chance(0.03, *key, "event_deleted", index)
         event_id = _uuid(7, int(str(deal["id"])[-12:]) * 10 + index)
         diff = {"diff": {"stage": {"before": before, "after": after}}} if after else {}
+        stamps = _stamps(at, rng.chance(0.03, *key, "event_deleted", index))
         world.add_raw(
             "twenty___timeline_activities",
             [
@@ -196,11 +225,11 @@ def _timeline(
                     "member_id": member,
                     "opportunity_id": deal["id"],
                     "properties": json.dumps(diff, sort_keys=True) if diff else "",
-                    **_stamps(at, deleted),
+                    **stamps,
                 }
             ],
         )
-        if deleted:
+        if stamps["deleted_at"] != EPOCH:
             continue
         world.add(
             "twenty_timeline",
@@ -248,12 +277,12 @@ def _activity(
             key = ("activity", number)
             kind = "task" if rng.chance(0.5, *key, "kind") else "note"
             created = datetime(day.year, day.month, day.day, rng.integer(8, 18, *key, "hour"), 30 + slot)
-            deleted = rng.chance(0.05, *key, "deleted")
+            stamps = _stamps(created, rng.chance(0.05, *key, "deleted"))
             activity_id = _uuid(4 if kind == "note" else 5, number)
             status = rng.weighted((("TODO", 0.4), ("IN_PROGRESS", 0.2), ("DONE", 0.4)), *key, "status")
             author = rng.pick(MEMBERS, *key, "author")
             base = {"source": "twenty", "id": activity_id, "title": f"{kind} {number}", "body": ""}
-            base |= {"created_by": author, **_stamps(created, deleted)}
+            base |= {"created_by": author, **stamps}
             if kind == "note":
                 world.add_raw("twenty___notes", [base])
             else:
@@ -268,16 +297,26 @@ def _activity(
                 deal = rng.pick(earlier, *key, "deal")
                 targets.append(("", "", deal["id"]))
                 if shape == "deal+person":
-                    targets.append((deal["person_id"] or rng.pick(contacts, *key, "person")["id"], "", ""))
+                    person_id = deal["person_id"] or rng.pick(contacts, *key, "person")["id"]
+                    if people[person_id]["created_at"] > created:  # a target names only a person who exists
+                        ready = [p for p in contacts if p["created_at"] <= created]
+                        person_id = rng.pick(ready, *key, "person_early")["id"] if ready else ""
+                    if person_id:
+                        targets.append((person_id, "", ""))
             elif shape == "company":
-                targets.append(("", _uuid(1, rng.integer(0, 49, *key, "company")), ""))
+                company: Row | None = companies[_uuid(1, rng.integer(0, 49, *key, "company"))]
+                if company and company["created_at"] > created:  # ... and only a company that exists by then
+                    ready_companies = [c for c in companies.values() if c["created_at"] <= created]
+                    company = rng.pick(ready_companies, *key, "company_early") if ready_companies else None
+                if company:
+                    targets.append(("", company["id"], ""))
             for index, (person_id, company_id, opportunity_id) in enumerate(targets):
                 target = {"source": "twenty", "id": _uuid(6, number * 10 + index), **_stamps(created)}
                 target |= {"person_id": person_id, "company_id": company_id, "opportunity_id": opportunity_id}
                 target["note_id" if kind == "note" else "task_id"] = activity_id
                 world.add_raw(f"twenty___{kind}_targets", [target])
             number += 1
-            if deleted:
+            if stamps["deleted_at"] != EPOCH:
                 continue
             for person_id, company_id, opportunity_id in targets or [("", "", "")]:
                 deal_row = opportunities.get(opportunity_id)

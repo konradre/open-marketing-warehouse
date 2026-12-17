@@ -1,17 +1,19 @@
 """The pacer: sleep in proportion above ``slow_at``, stop cleanly at ``stop_at`` or on a rate-limit error.
 
-Install it on the ``requests`` session the Meta SDK uses (``MetaPacer.install``). It wraps ``session.send``:
-every response is read for usage headers; above ``slow_at`` the next request is delayed in proportion to
-the excess; at ``stop_at``, when Meta says access is blocked, or when the body carries a rate-limit error
-code (4 and its relatives), it raises ``PacerStop`` and keeps raising it for every later request, so the
-run ends instead of hammering the limit. The source catches ``PacerStop`` at resource level and ends the
-run with the complete days it has; the pipeline writes the reason to ``ops``.
+Install it on the ``requests`` session the Meta SDK uses: ``MetaPacer.install`` wraps ``session.send``,
+and ``PacedAdapter`` paces each attempt under a retrying session's retries. Every response is read for
+usage headers; above ``slow_at`` the next request is delayed in proportion to the excess; at ``stop_at``,
+when Meta says access is blocked, or when the body carries a rate-limit error code (4 and its relatives),
+it raises ``PacerStop`` and keeps raising it for every later request, so the run ends instead of hammering
+the limit. The source catches ``PacerStop`` at resource level and ends the run with the complete days it
+has; the pipeline writes the reason to ``ops``.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -19,6 +21,7 @@ from enum import StrEnum
 from typing import Any
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from omw.pacing.headers import Usage, read_usage
 
@@ -56,8 +59,8 @@ class PacerConfig:
     def __post_init__(self) -> None:
         if not 0 <= self.slow_at < self.stop_at <= 100:
             raise ValueError(f"need 0 <= slow_at < stop_at <= 100, got {self.slow_at}, {self.stop_at}")
-        if self.max_sleep_seconds < 0:
-            raise ValueError("max_sleep_seconds must not be negative")
+        if not math.isfinite(self.max_sleep_seconds) or self.max_sleep_seconds < 0:
+            raise ValueError("max_sleep_seconds must be a finite number that is not negative")
 
 
 @dataclass(frozen=True)
@@ -89,7 +92,7 @@ def rate_limit_error(status_code: int, body: str) -> tuple[int, str] | None:
         return None
     try:
         payload = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     error = payload.get("error") if isinstance(payload, dict) else None
     if not isinstance(error, dict):
@@ -171,18 +174,50 @@ class MetaPacer:
             )
             self._sleep(decision.sleep_seconds)
 
+    def paced(self, send: Callable[[], requests.Response]) -> requests.Response:
+        """One request through the pacer: fail fast once stopped, else send it and pace its response."""
+        if self.stopped is not None:
+            raise self.stopped
+        response = send()
+        body = response.text if response.status_code >= 400 else ""
+        self.apply(self.check(response.status_code, response.headers, body))
+        return response
+
     def install(self, session: requests.Session) -> requests.Session:
-        """Wrap ``session.send`` so every response is paced and a stopped pacer fails fast."""
+        """Wrap ``session.send`` so every response is paced and a stopped pacer fails fast.
+
+        Use it on a session without retries. Under a retrying session, mount a ``PacedAdapter`` instead:
+        wrapped around the retries, the pacer would see a rate-limit error only after they ran out."""
         original_send = session.send
         pacer = self
 
         def paced_send(request: requests.PreparedRequest, **kwargs: Any) -> requests.Response:
-            if pacer.stopped is not None:
-                raise pacer.stopped
-            response = original_send(request, **kwargs)
-            body = response.text if response.status_code >= 400 else ""
-            pacer.apply(pacer.check(response.status_code, response.headers, body))
-            return response
+            return pacer.paced(lambda: original_send(request, **kwargs))
 
         session.send = paced_send  # type: ignore[method-assign]
         return session
+
+
+class PacedAdapter(HTTPAdapter):
+    """A transport adapter that paces every single attempt, under a session's retries.
+
+    Mounted on a retrying session, each attempt reaches the network through the pacer: the usage headers
+    of every response are read, and a rate-limit error raises ``PacerStop`` on the first response, which
+    the retries do not catch, so it is a stop, never a retry storm (DESIGN.md §5)."""
+
+    def __init__(self, pacer: MetaPacer, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.pacer = pacer
+
+    def send(
+        self,
+        request: requests.PreparedRequest,
+        stream: bool = False,
+        timeout: float | tuple[float, float] | tuple[float, None] | None = None,
+        verify: bool | str = True,
+        cert: bytes | str | tuple[bytes | str, bytes | str] | None = None,
+        proxies: Mapping[str, str] | None = None,
+    ) -> requests.Response:
+        return self.pacer.paced(
+            lambda: super(PacedAdapter, self).send(request, stream, timeout, verify, cert, proxies)
+        )

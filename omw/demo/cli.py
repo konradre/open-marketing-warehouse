@@ -27,7 +27,7 @@ from omw.demo.keys import shared_keys
 from omw.demo.load import Run, load_snapshot
 from omw.demo.replay import Replay
 from omw.demo.restatement import Change, as_rows, compare, observe_all
-from omw.demo.world import DEFAULT_DAYS, SEED, Snapshot
+from omw.demo.world import DEFAULT_DAYS, MIN_DAYS, SEED, Snapshot
 from omw.eval.connect import client, mcp_endpoint
 from omw.metrics.campaign_keys import set_campaign_key
 from omw.metrics.runner import clickhouse_executor
@@ -35,6 +35,17 @@ from omw.metrics.schema import load_catalog
 
 log = logging.getLogger("omw.demo")
 DEFAULT_OUT = Path("data/demo")
+
+
+def history_days(text: str) -> int:
+    """``--days``: a whole number of at least ``MIN_DAYS`` (the calendar's own floor), as a usage error."""
+    try:
+        days = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid int value: {text!r}") from None
+    if days < MIN_DAYS:
+        raise argparse.ArgumentTypeError(f"the demo needs at least {MIN_DAYS} days of history, got {days}")
+    return days
 
 
 def say(text: str = "") -> None:
@@ -48,6 +59,19 @@ def heading(text: str) -> None:
 def _run(out: Path, manifest: Manifest, snapshot: Snapshot, pipelines_dir: str, first: bool) -> Run:
     replay = Replay(out / snapshot, manifest.data["accounts"])
     return Run(manifest, snapshot, replay, warehouse.destination(), pipelines_dir, first)
+
+
+def _load(pipeline: Any, manifest: Manifest, run: Run) -> None:
+    """Run the pipelines. When one fails, record what had landed as the demo's own partial load, so that
+    running the same command again replaces it without ``--force``."""
+    try:
+        load_snapshot(run)
+    except BaseException:
+        try:
+            warehouse.mark(pipeline, manifest, partial=run.snapshot)
+        except Exception:  # noqa: BLE001 - the pipeline's error is the one to raise
+            log.warning("could not record the partial load: the next run needs --force")
+        raise
 
 
 def write_fixtures(out: Path, today: date | None, days: int, seed: int, fault: str | None = None) -> Manifest:
@@ -68,7 +92,7 @@ def first_load(out: Path, manifest: Manifest, pipelines_dir: str, force: bool) -
     pipeline = client("pipeline")
     warehouse.reset(pipeline, force)
     run = _run(out, manifest, "initial", pipelines_dir, first=True)
-    load_snapshot(run)
+    _load(pipeline, manifest, run)
     for source, (tables, rows) in warehouse.row_counts(pipeline).items():
         say(f"  {source:<15} {rows:>6,} rows in {tables} tables")
     if run.pacing is not None:
@@ -92,12 +116,12 @@ def first_load(out: Path, manifest: Manifest, pipelines_dir: str, force: bool) -
 def daily_sync(out: Path, manifest: Manifest, pipelines_dir: str, force: bool = False) -> list[Change]:
     """One ordinary daily sync against the ``restated`` snapshot, with what it changed."""
     pipeline = client("pipeline")
-    if not warehouse.owned(pipeline) and not force:
+    if not (warehouse.owned(pipeline) or warehouse.interrupted(pipeline, ("restated",))) and not force:
         raise warehouse.DemoRefusedError(
             "the warehouse does not hold the demo's first load: run `omw demo load --snapshot initial` first"
         )
     before = observe_all(pipeline)
-    load_snapshot(_run(out, manifest, "restated", pipelines_dir, first=False))
+    _load(pipeline, manifest, _run(out, manifest, "restated", pipelines_dir, first=False))
     warehouse.mark(pipeline, manifest)
     return compare(before, observe_all(pipeline))
 
@@ -249,7 +273,10 @@ def add_parser(commands: Any) -> None:
 
     def with_world(sub: Any) -> None:
         sub.add_argument(
-            "--days", type=int, default=DEFAULT_DAYS, help=f"days of history (default {DEFAULT_DAYS})"
+            "--days",
+            type=history_days,
+            default=DEFAULT_DAYS,
+            help=f"days of history (default {DEFAULT_DAYS})",
         )
         sub.add_argument("--seed", type=int, default=SEED, help="every number is a function of it")
         sub.add_argument(

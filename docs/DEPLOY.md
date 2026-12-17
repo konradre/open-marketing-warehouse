@@ -106,7 +106,7 @@ whatever the host's time zone.
 | `meta_ads_weekly` | `sun 03:15` | The 28-day reconcile (`DESIGN.md` §5). |
 | `meta_ads_daily` | `03:15`, not on the weekly's day | The 7-day re-pull. |
 | `meta_ads_today` | `*:05` (every hour) | Yesterday and today, campaign level (`today_levels` adds `ad`). |
-| `google_ads` | `04:00` | Re-fetches the last 30 days. |
+| `google_ads` | `04:00` | Re-fetches the last 31 days (30-day conversion lag plus the click day). |
 | `google_ads_today` | `*:10` (every hour) | Yesterday and today. |
 | `ga4` | `04:15` | Re-fetches the last 7 days. |
 | `ga4_today` | `*:20` (every hour) | Yesterday and today; GA4 marks today as still processing. |
@@ -131,7 +131,11 @@ hour, beside it, and the daily and weekly windows keep correcting the restated d
 two days per hour: for Meta, two report jobs per account per hour, 48 a day on top of the daily seven (an
 hourly re-pull of the 7-day window would be 168). On a new app's lowest tier, watch `ops.pacing_events`. Set
 `[intraday] timezone` to the ad accounts' timezone (Meta and Google Ads report days in it), or the hourly
-jobs miss the live day for as many hours as the accounts are ahead of UTC. `"off"` turns any of them off.
+jobs miss the live day for as many hours as the accounts are ahead of UTC. The daily Meta, Google Ads and GA4
+windows end on the last day that is over in `[daily] timezone` (default: the intraday one; accounts in several
+zones: set it to the westernmost);
+LinkedIn's end on the last UTC day and Search Console's on the last Pacific day, the days those APIs book.
+`"off"` turns any of them off.
 The Stripe key needs read access to events (Stripe keeps them 30 days).
 
 How the loop behaves:
@@ -139,8 +143,12 @@ How the loop behaves:
 - **One job at a time**, in the order of the table. A job that runs long delays the next one; it never
   overlaps it.
 - **An hourly job is not retried** (its next slot is the retry) and **alerts only on news**: a sync that
-  starts failing, a post-sync check that newly fails. A dead token alerts once, not 24 times a day. Twenty,
-  whose only sync is hourly, sends its expiry warning once a day.
+  starts failing, a process that starts crashing, a post-sync check that newly fails. A dead token alerts
+  once, not 24 times a day; a job killed every hour for memory alerts once too, and a crash after a failed
+  sync (or the reverse) is news. Twenty, whose only sync is hourly, sends its expiry warning once a day. Put
+  on a daily schedule, an hourly job is retried like a daily one and still alerts on news: on the first day
+  a slot fails or crashes, not every day after. A daily job set to `*:MM` is not an hourly job: it alerts
+  every time.
 - **Freshness counts the daily and weekly runs only**, so a re-pull that keeps failing still turns its source
   stale while the hourly job succeeds. `intraday_freshness` judges the hourly runs on their own budget
   (`[checks.intraday_freshness_hours]`, 3 hours): a long, paced Meta reconcile holds them back, since jobs
@@ -164,7 +172,9 @@ How the loop behaves:
 
 `omw sync <job>` is the unit everything else is built from. Its exit code is `0`, `1` when the job itself
 failed, or `3` when it loaded but a post-sync check failed; in both failure cases it has already fired the
-hook and written the run. `omw schedule run --once` runs whatever is due and exits non-zero when any of it
+hook and written the run. `2` means it could not run at all (an unknown job, a broken setting such as a
+malformed `[alerts] smtp_port`): nothing is written, and the loop records the attempt as crashed and alerts.
+`omw schedule run --once` runs whatever is due and exits non-zero when any of it
 failed, for a host that prefers one cron line. It fires the hook on every failure (nobody promises it a
 later attempt), and the next invocation retries a failed slot if the pause has passed. systemd timers do
 not retry: a failed unit waits for its next slot.
@@ -237,7 +247,7 @@ webhooks display as it is; the other fields are for anything that wants to route
 | `check_failed` | The sync loaded, a post-sync check failed (stale, over-count, a collapse to zero rows, an expired credential). Exit 3. Also from the hourly `checks` job, once, when a check starts failing between syncs. |
 | `expiry_warning` | A credential or LinkedIn's API version is inside its warning window. The job still succeeds. |
 | `backup_failed` | The backup or the restore drill failed. |
-| `job_crashed` | A job's process died or ran out of time before it could report itself, on its last attempt. |
+| `job_crashed` | A job's process died or ran out of time before it could report itself, on its last attempt. An hourly (`*_today`, `twenty`) job alerts when it starts crashing, not on every crash after. |
 | `scheduler_error` | The loop cannot read its run log (the warehouse is down). Sent once per outage. |
 
 A hook that cannot be reached is logged and never changes a job's exit code. Nothing alerts when the
@@ -336,7 +346,7 @@ from the restored cursors rather than from a position the warehouse no longer ho
 1 to 4 of [VPS](#vps), `make scheduler-build`, copy the file into the backup directory as in the drill, then
 `make restore` without `FORCE`.
 
-After a restore the next syncs re-fetch their rolling windows (7 to 30 days), and Stripe and Twenty resume
+After a restore the next syncs re-fetch their rolling windows (7 to 31 days), and Stripe and Twenty resume
 from the restored cursor, so the days since the backup fill in by themselves. Anything older than a
 source's window that was loaded after the backup needs that source's first-load command again.
 

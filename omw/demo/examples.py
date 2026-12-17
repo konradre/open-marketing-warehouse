@@ -146,7 +146,7 @@ def _cell(value: Any) -> str:
 def table(columns: list[str], rows: list[list[Any]], indent: str = "  ") -> list[str]:
     """Rows as aligned text columns."""
     cells = [[_cell(value) for value in row] for row in rows]
-    widths = [max(len(str(name)), *(len(row[n]) for row in cells)) for n, name in enumerate(columns)]
+    widths = [max([len(str(name)), *(len(row[n]) for row in cells)]) for n, name in enumerate(columns)]
     lines = [indent + "  ".join(str(name).ljust(width) for name, width in zip(columns, widths, strict=True))]
     lines += [
         indent + "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True))

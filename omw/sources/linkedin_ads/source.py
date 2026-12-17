@@ -19,6 +19,7 @@ from dlt.sources.rest_api import rest_api_resources
 from dlt.sources.rest_api.typing import RESTAPIConfig
 
 from omw.sources.columns import column
+from omw.sources.ids import id_list
 from omw.sources.linkedin_ads.analytics import (
     ANALYTICS_MERGE_KEY,
     MERGE_DISPOSITION,
@@ -40,7 +41,7 @@ from omw.sources.linkedin_ads.shapes import (
     shape_creative,
 )
 from omw.sources.linkedin_ads.version import LINKEDIN_VERSION
-from omw.sources.windows import Window, trailing_window
+from omw.sources.windows import Window, trailing_window, utc_today
 
 log = logging.getLogger(__name__)
 
@@ -182,9 +183,11 @@ def linkedin_ads(
     OAuth refresh-token flow from the secrets. ``analytics_cap`` is LinkedIn's limit on the elements of one
     ``adAnalytics`` response; a response that long is split and asked again (tests lower it).
     """
-    if not account_ids:
+    # One account written bare is one account; an account listed twice (or with a stray space) would be
+    # fetched twice into one load, and delete-insert keeps both copies of every row: each one is read once.
+    accounts = id_list(account_ids)
+    if not accounts:
         raise ValueError("linkedin_ads needs at least one account id (sources.linkedin_ads.account_ids)")
-    accounts = [str(a) for a in account_ids]
     if auth is None:
         if not (client_id and client_secret and refresh_token):
             raise ValueError(
@@ -193,7 +196,7 @@ def linkedin_ads(
         auth = LinkedInAuth(
             version, client_id=client_id, client_secret=client_secret, refresh_token=refresh_token
         )
-    window = window or trailing_window(today or date.today(), days)
+    window = window or trailing_window(today or utc_today(), days)
     session = session or default_session(auth)
     client = RESTClient(base_url=API_BASE, session=session, paginator=paginator())
 

@@ -112,6 +112,11 @@ def load_meta_ads(run: Run) -> dict[str, int]:
     )
     if result.stopped is not None:
         raise RuntimeError(f"the pacer ended the Meta run early: {result.stopped.detail}")
+    if not result.ok:  # live mode's main() exits 1 on the same result
+        raise RuntimeError(
+            f"the Meta {result.mode} window loaded no insights for account(s) {', '.join(result.empty)}, "
+            "which run a live campaign; no sync was logged"
+        )
     log.info(
         "meta_ads: %d Graph API requests, peak utilisation %.0f%% (%s), %d pacer sleeps",
         pacer.summary.requests,

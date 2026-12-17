@@ -24,6 +24,10 @@ def stripe(fixtures: Fixtures) -> Handler:
         resource = call.path.removeprefix("/v1/")
         if call.method != "GET" or resource not in STRIPE_RESOURCES:
             return not_found(call)
+        limit = int(call.query.get("limit", 10))
+        if not 1 <= limit <= 100:  # as Stripe: a page of no object has no cursor to continue from
+            message = f"Invalid limit {limit}: it must be between 1 and 100"
+            return 400, {"error": {"type": "invalid_request_error", "param": "limit", "message": message}}
         listing = fixtures.load("stripe", resource)
         data: list[dict[str, Any]] = listing["data"]
         since = call.query.get("created[gte]")
@@ -37,7 +41,6 @@ def stripe(fixtures: Fixtures) -> Handler:
                     "error": {"type": "invalid_request_error", "message": f"No such object: {after}"}
                 }
             data = data[position + 1 :]
-        limit = int(call.query.get("limit", 10))
         return 200, {**listing, "data": data[:limit], "has_more": len(data) > limit}
 
     return handle

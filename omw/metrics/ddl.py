@@ -20,14 +20,60 @@ from pathlib import Path
 from omw.metrics.schema import CAMPAIGN_KEY, TIME_DIMENSION, Catalog
 
 _VIEW = re.compile(
-    r"CREATE OR REPLACE VIEW\s+(?P<name>[\w.]+)\s*\((?P<columns>.*?)\)\s*DEFINER\b(?P<body>.*?);\s*$",
-    re.DOTALL | re.MULTILINE,
+    r"CREATE OR REPLACE VIEW\s+(?P<name>[\w.]+)\s*\((?P<columns>.*?)\)\s*DEFINER\b(?P<body>.*?);",
+    re.DOTALL,
 )
 _COLUMN = re.compile(r"^\s*(?P<name>\w+)\s+[^\n]*?COMMENT\s+'(?P<comment>(?:[^'\\]|\\.)*)'", re.MULTILINE)
 _STRING = re.compile(r"'(?:[^'\\]|\\.)*'")
 _WORD = re.compile(r"\b[A-Za-z_]\w*\b(?!\s*\()")
 _KEYWORDS = {"and", "or", "not", "in", "is", "null", "distinct", "as", "true", "false"}
 NOT_ADDITIVE = "not additive"
+
+
+def _blank(text: str) -> str:
+    """``text`` with every string literal and comment replaced by spaces of the same length (newlines kept),
+    so an apostrophe, a bracket, a semicolon or ``GROUP BY`` written inside one of them cannot be mistaken
+    for real SQL. ``/* */`` comments nest, as ClickHouse reads them."""
+    out = list(text)
+    i, n = 0, len(text)
+    while i < n:
+        if text[i] == "'":
+            j = i + 1
+            while j < n:
+                if text[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                j += 1
+                if text[j - 1] == "'":
+                    break
+            for k in range(i, j):
+                if text[k] != "\n":
+                    out[k] = " "
+            i = j
+        elif text.startswith("--", i):
+            j = text.find("\n", i)
+            j = n if j == -1 else j
+            for k in range(i, j):
+                out[k] = " "
+            i = j
+        elif text.startswith("/*", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if text.startswith("/*", j):
+                    depth += 1
+                    j += 2
+                elif text.startswith("*/", j):
+                    depth -= 1
+                    j += 2
+                else:
+                    j += 1
+            for k in range(i, j):
+                if text[k] != "\n":
+                    out[k] = " "
+            i = j
+        else:
+            i += 1
+    return "".join(out)
 
 
 @dataclass(frozen=True)
@@ -39,10 +85,11 @@ class View:
 
     @property
     def aggregates(self) -> bool:
-        """True when the view's own SELECT groups its rows (a GROUP BY inside a joined subquery does not)."""
+        """True when the view's own SELECT groups its rows (a GROUP BY inside a joined subquery, a string or
+        a comment does not)."""
         depth = 0
         outer: list[str] = []
-        for char in _STRING.sub("''", self.body):
+        for char in _blank(self.body):
             depth += char == "("
             depth -= char == ")"
             outer.append(char if depth == 0 else " ")
@@ -50,12 +97,22 @@ class View:
 
 
 def read_views(sql_dir: Path) -> dict[str, View]:
-    """Every view created in ``sql_dir``, by qualified name."""
+    """Every view created in ``sql_dir``, by qualified name.
+
+    ``_VIEW`` is matched against a blanked copy of the file (same length, comments and strings turned to
+    spaces), so a ``;`` inside a comment can never end the statement early; the matched spans then slice
+    the original text, so the columns and the body keep their real comments.
+    """
     views: dict[str, View] = {}
     for path in sorted(sql_dir.glob("*.sql")):
-        for match in _VIEW.finditer(path.read_text()):
-            columns = {c["name"]: c["comment"] for c in _COLUMN.finditer(match["columns"])}
-            views[match["name"]] = View(match["name"], columns, match["body"])
+        text = path.read_text()
+        blanked = _blank(text)
+        for match in _VIEW.finditer(blanked):
+            name = text[match.start("name") : match.end("name")]
+            columns_text = text[match.start("columns") : match.end("columns")]
+            body = text[match.start("body") : match.end("body")]
+            columns = {c["name"]: c["comment"] for c in _COLUMN.finditer(columns_text)}
+            views[name] = View(name, columns, body)
     return views
 
 

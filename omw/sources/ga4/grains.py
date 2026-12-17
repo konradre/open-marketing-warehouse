@@ -71,6 +71,15 @@ def _ga4_date(value: str) -> date:
     return date(int(value[:4]), int(value[4:6]), int(value[6:8]))
 
 
+def _integer(value: str) -> int:
+    """A count exactly: GA4 sends metric values as text so a count above 2**53 survives, which float()
+    would round. Forms like ``1e9`` or ``12.0`` still read through float."""
+    try:
+        return int(value)
+    except ValueError:
+        return int(float(value))
+
+
 def shape_row(grain: Grain, property_id: str, api_row: dict[str, Any]) -> dict[str, Any]:
     dims = [v["value"] for v in api_row["dimensionValues"]]
     metrics = [v["value"] for v in api_row["metricValues"]]
@@ -86,7 +95,7 @@ def shape_row(grain: Grain, property_id: str, api_row: dict[str, Any]) -> dict[s
     row["is_other"] = any(v == OTHER for v in dims[1:])
     for name, value in zip(METRICS, metrics, strict=True):
         col = METRIC_COLUMNS[name]
-        row[col] = int(float(value)) if col in INTEGER_METRICS else float(value)
+        row[col] = _integer(value) if col in INTEGER_METRICS else float(value)
     return row
 
 

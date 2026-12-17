@@ -1,6 +1,6 @@
 """``omw sync``, ``omw schedule`` and ``omw notify``.
 
-omw sync <job>                 one job now: the pipeline, its checks, the run log, the hook; exit 0, 1 or 3
+omw sync <job>                 one job: pipeline, checks, run log, hook; exit 0, 1 or 3 (2: could not run)
 omw schedule run               the scheduler loop (what the scheduler container runs)
 omw schedule run --once        run whatever is due and exit; non-zero when any of it failed
 omw schedule list              every job, its schedule, its next slot and how its last run ended
@@ -15,10 +15,13 @@ written by ``omw demo generate`` instead of the platforms.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import logging
 import os
 import signal
 import time
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -73,6 +76,28 @@ def _stop(signum: int, _frame: Any) -> None:
     raise KeyboardInterrupt(f"signal {signum}")
 
 
+@contextlib.contextmanager
+def _one_scheduler(heartbeat: Path) -> Iterator[bool]:
+    """Hold the scheduler's lock for the life of the process (the kernel drops it when the process ends).
+    A slot's row is written only when its job ends, so a second ``schedule run`` (the next cron line, or a
+    loop beside ``--once``) would start the slot a running one holds. Yields whether the lock was taken."""
+    lock = heartbeat.with_name(heartbeat.name + ".lock")
+    try:
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        handle = lock.open("a")
+    except OSError:
+        log.warning("cannot open %s: running without the one-scheduler lock", lock, exc_info=True)
+        yield True
+        return
+    with handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     mode = mode_of(args)
     if mode.name == "live" and SECRETS.exists() and not os.access(SECRETS, os.R_OK):
@@ -85,8 +110,25 @@ def cmd_run(args: argparse.Namespace) -> int:
     plan = _selected(read_plan(), args.job)
     timeout = float(dlt.config.get("scheduler.timeout_minutes", float) or DEFAULT_TIMEOUT_MINUTES)
     retries = dlt.config.get("scheduler.retries", int)
-    pause = float(dlt.config.get("scheduler.retry_minutes", float) or DEFAULT_RETRY_MINUTES)
+    configured_pause = dlt.config.get("scheduler.retry_minutes", float)
+    pause = DEFAULT_RETRY_MINUTES if configured_pause is None else max(float(configured_pause), 0.0)
     heartbeat = heartbeat_path()
+    with _one_scheduler(heartbeat) as taken:
+        if not taken:
+            log.warning("another `omw schedule run` holds the scheduler lock: not starting a second one")
+            return 0 if args.once else 1
+        return _run(args, mode, plan, heartbeat, timeout, retries, pause)
+
+
+def _run(
+    args: argparse.Namespace,
+    mode: Mode,
+    plan: list[Planned],
+    heartbeat: Path,
+    timeout: float,
+    retries: int | None,
+    pause: float,
+) -> int:
     scheduler = Scheduler(
         plan,
         subprocess_launcher(mode.child_args(), timeout, heartbeat),
@@ -166,12 +208,20 @@ def cmd_notify(args: argparse.Namespace) -> int:
     return 1 if failures else 0
 
 
+EXIT_USAGE = 2
+"""Not in ``HANDLED_EXITS``: the command could not run, and ``omw sync`` has neither recorded the run nor
+fired the hook, so the loop records a crash and alerts."""
+
+
 def handle(args: argparse.Namespace) -> int:
     try:
         return int(args.scheduler_handler(args))
     except (ScheduleError, FileNotFoundError) as exc:
         log.error("%s", exc)
-        return 2
+        return EXIT_USAGE
+    except Exception:  # noqa: BLE001 - an uncaught exception would exit 1, which the loop reads as handled
+        log.exception("omw %s could not run", args.command)
+        return EXIT_USAGE
 
 
 def add_parsers(commands: Any) -> None:

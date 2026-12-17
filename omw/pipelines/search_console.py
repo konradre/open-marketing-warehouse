@@ -26,6 +26,7 @@ from omw.pipelines.marts import SQL_DIR, apply_marts
 from omw.pipelines.sync_log import run_then_log
 from omw.sources.search_console import SOURCE_NAME, Window, backfill_chunks, backfill_progress, search_console
 from omw.sources.search_console.client import SearchConsoleClient
+from omw.sources.search_console.windows import search_console_today
 
 log = logging.getLogger(__name__)
 
@@ -34,9 +35,9 @@ MARTS_SQL = SQL_DIR / "10_search_console_marts.sql"
 
 
 class EmptyWindowError(RuntimeError):
-    """The daily window loaded no ``core`` rows: a dead token, a wrong property or an empty API answer.
-    Treated as a failed sync, never as a quiet success: it writes no row to the sync log, so the freshness
-    check keeps counting from the last run that did load."""
+    """A property's daily window loaded no ``core`` rows: a dead token, a wrong property or an empty API
+    answer. Treated as a failed sync, never as a quiet success, even when the other properties loaded: it
+    writes no row to the sync log, so the freshness check keeps counting from the last run that did load."""
 
 
 def build_pipeline(pipelines_dir: str | None = None, destination: Any = "clickhouse") -> dlt.Pipeline:
@@ -66,14 +67,18 @@ def run_daily(
     if pipeline.has_pending_data:
         log.warning("loading a pending package from an earlier run first")
         pipeline.load()
-    run_then_log(
+    sync = run_then_log(
         pipeline,
         search_console(mode="daily", today=today, **source_kwargs),
         require_rows="core" if fail_on_empty else None,
+        per="site_url",
     )
-    counts = row_counts(pipeline)
-    if fail_on_empty and counts.get("core", 0) == 0:
-        raise EmptyWindowError("daily window returned no core rows; check the token and the property access")
+    counts = sync.counts
+    if sync.empty:
+        raise EmptyWindowError(
+            f"daily window returned no core rows for {', '.join(sync.empty)}; "
+            "check the token and the property access"
+        )
     if marts_sql is not None:
         apply_marts(pipeline, marts_sql)
     return counts
@@ -106,8 +111,14 @@ def run_backfill(
     client: SearchConsoleClient | None = None,
     **source_kwargs: Any,
 ) -> BackfillResult:
-    """Load chunks oldest first until done, ``max_chunks`` is reached, or a chunk fails."""
-    today = today or date.today()
+    """Load chunks oldest first until done, ``max_chunks`` is reached, or a chunk fails (a failed chunk is
+    in the result; the completed ones are kept).
+
+    A package an earlier run left pending is loaded first. When that load fails again, the load error is
+    raised before any chunk is fetched, and the package stays pending for the next healthy run."""
+    if max_chunks is not None and max_chunks < 0:
+        raise ValueError(f"max_chunks must be 0 or more, got {max_chunks}")
+    today = today or search_console_today()
     result = BackfillResult()
     if pipeline.has_pending_data:
         log.warning("loading a pending package from an earlier run first")
@@ -136,12 +147,18 @@ def run_backfill(
             result.failed = (site_url, search_type, chunk)
             result.error = exc
             result.remaining = len(plan) - index
-            return result
+            break
         result.completed.append((site_url, search_type, chunk))
-    result.remaining = len(plan) - budget
+    else:
+        result.remaining = len(plan) - budget
     if result.completed and marts_sql is not None:
         apply_marts(pipeline, marts_sql)
     return result
+
+
+def as_list(configured: Any) -> list[str]:
+    """A configured list, where a single value written as a bare string is one entry, not its characters."""
+    return [configured] if isinstance(configured, str) else list(configured)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -151,6 +168,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     backfill = commands.add_parser("backfill", help="load the 16 months Google keeps, oldest first")
     backfill.add_argument("--max-chunks", type=int, default=None, help="stop after this many 90-day chunks")
     args = parser.parse_args(argv)
+    if args.command == "backfill" and args.max_chunks is not None and args.max_chunks < 0:
+        parser.error("--max-chunks must be 0 or more")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     pipeline = build_pipeline()
@@ -158,8 +177,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         counts = run_daily(pipeline)
         log.info("daily sync loaded %s", counts)
         return 0
-    site_urls = list(dlt.config["sources.search_console.site_urls"])
-    search_types = list(dlt.config.get("sources.search_console.search_types", list) or ["web"])
+    site_urls = as_list(dlt.config["sources.search_console.site_urls"])
+    search_types = as_list(dlt.config.get("sources.search_console.search_types", list) or ["web"])
     result = run_backfill(pipeline, site_urls, search_types, max_chunks=args.max_chunks)
     log.info("backfill: %s chunks completed, %s remaining", len(result.completed), result.remaining)
     if not result.ok:

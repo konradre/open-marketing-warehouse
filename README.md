@@ -42,7 +42,7 @@ each one:
 [2/5] What did each Meta campaign spend over the last 7 days, in dollars?
   query_metrics({"metrics": ["meta_spend", "meta_clicks"], "dimensions": ["campaign_key"], "filters": {"currency": "USD"}, "time_range": "last_7_days"})
   mood: disclose
-  caveat: meta_ads.campaigns: days after 2026-10-21 are inside the source's 28-day restatement window and may still change
+  caveat: meta_ads.campaigns: days from 2026-10-21 on are inside the source's 28-day restatement window and may still change
     campaign_key         meta_spend  meta_clicks
     gadgets_launch       1,772.10    2,493
     lead_gen_ebook       1,322.65    1,462
@@ -194,7 +194,8 @@ performance (impressions, clicks, cost, conversions, conversion value) plus the 
 `marts.google_ads_campaigns`, `marts.google_ads_ad_groups`, `marts.google_ads_search_terms` (the search term grain,
 which undercounts campaigns because Google withholds low-volume terms), `marts.google_ads_asset_groups` (Performance
 Max asset groups) and `marts.google_ads_campaign_list`. Google
-attributes conversions for up to 30 days, so the daily run re-fetches the last 30 days and replaces them.
+attributes conversions for up to 30 days after the click, so the daily run re-fetches the last 31 days (the
+lag plus the click day) and replaces them.
 `cost_micros` is kept as Google reports it; the views divide it into a `Decimal` amount in the account
 currency.
 
@@ -210,7 +211,7 @@ currency.
    `authorizationError` in the message.
 
 ```bash
-uv run python -m omw.pipelines.google_ads daily    # re-fetch the last 30 days and replace them
+uv run python -m omw.pipelines.google_ads daily    # re-fetch the last 31 days and replace them
 ```
 
 The API version is pinned in `omw/sources/google_ads/client.py` (`api_version` in config overrides it);
@@ -248,7 +249,7 @@ day, currency and campaign key; `marts.stripe_subscriptions` lists subscriptions
 revenue after refunds and fees.
 
 Access: create a restricted API key (Developers > API keys) with read access to customers, subscriptions,
-invoices and balance transactions, and put it in `.dlt/secrets.toml` under `[sources.stripe]`.
+invoices, balance transactions and events (the hourly `stripe_today` reads the events), and put it in `.dlt/secrets.toml` under `[sources.stripe]`.
 
 ```bash
 uv run python -m omw.pipelines.stripe daily
@@ -344,7 +345,9 @@ make backup && make backup-verify   # BACKUP ... TO Disk, then the restore drill
   day. `"off"` takes a source out of the schedule and out of the checks.
 - **Hourly:** every rolling window ends yesterday, so `meta_ads_today`, `google_ads_today`, `ga4_today` and
   `stripe_today` re-fetch yesterday and today once an hour (Stripe through its events), and Twenty's
-  incremental sync runs hourly. Set `[intraday] timezone` to the ad accounts' timezone. An answer whose
+  incremental sync runs hourly. Set `[intraday] timezone` to the ad accounts' timezone; the daily windows end on
+  the last day that is over in `[daily] timezone` (default the same; with accounts in several zones, the
+  westernmost). An answer whose
   window reaches today says the day is not over.
 - **A job that fails is retried** twice, half an hour apart (`[scheduler] retries`, `retry_minutes`); the
   hook fires when the last attempt has failed too. An hourly job is not retried (its next slot is) and
@@ -374,7 +377,8 @@ make backup && make backup-verify   # BACKUP ... TO Disk, then the restore drill
   `.dlt/secrets.toml`) warns 14 days ahead and fails after the day; LinkedIn's pinned API version warns
   three months before it leaves support.
 
-A source whose jobs are all `"off"` in `[schedule]` is left out of the checks.
+A source whose jobs are all `"off"` in `[schedule]` is left out of the freshness and expiry checks; its
+over-count and row-count rules still run, as they do for a source named with `omw check --source`.
 
 Results go to `ops.check_results`; `ops.freshness` is the view the agent can read (one row per source
 with the latest verdict).
@@ -424,8 +428,15 @@ uv run python -m omw.metrics.server    # the MCP server on stdio; OMW_CLICKHOUSE
 **Campaign keys.** `marts.campaign_keys` maps each platform's campaign id to one cross-platform key. Every
 Meta, Google Ads and LinkedIn Ads sync derives a key for each campaign it loaded: the slug of the campaign
 name (`Widgets - Prospecting` → `widgets_prospecting`), so campaigns named alike on two platforms share a key
-and Stripe or Twenty attribution metadata only has to carry that slug. Rows set by hand outrank derived ones
-and survive every sync:
+and Stripe or Twenty attribution metadata only has to carry that slug. The slug keeps letters of any script
+(`Café Promo` → `café_promo`, `Распродажа` → `распродажа`). Before T19 it kept ASCII letters only
+(`caf_promo`; a name with no ASCII letter or digit had no key): a key stored under that rule is kept while the
+campaign keeps its name (up to case, spacing or Unicode form), and a new campaign of the same name on another
+platform gets the stored key too, so metadata tagged with the older form keeps joining. An older form that two
+different names shared (`Promo ü` and `Promo` were both `promo`) stays with the rows that hold it and goes to
+no new campaign. A rename derives today's form; to move a campaign to it
+without a rename, retag its Stripe and Twenty metadata, then `omw campaign-keys set` the new key. Rows set by
+hand outrank derived ones and survive every sync:
 
 ```bash
 uv run omw campaign-keys sync                                   # derive keys now (each ad sync does this too)

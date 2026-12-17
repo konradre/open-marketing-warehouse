@@ -43,6 +43,8 @@ GAQL_RESOURCES = {
     "search_term_view": "search_terms_stream",
     "asset_group": "asset_groups_stream",
 }
+GAQL_ENTITIES = {"campaign": "campaign_entities"}
+"""Fixtures for a GAQL query without a ``segments.date`` window, by its ``FROM`` resource."""
 
 
 def _forbidden(what: str) -> Answer:
@@ -59,7 +61,9 @@ def search_console(fixtures: Fixtures, site_urls: Sequence[str]) -> Handler:
         if found["site"] not in site_urls:
             return _forbidden(f"site {found['site']}")
         body: dict[str, Any] = call.body or {}
-        grain = SEARCH_GRAINS.get(tuple(body.get("dimensions", ["date"])[1:]))
+        dimensions = tuple(body.get("dimensions", ["date"]))
+        # every fixture grain is keyed by date first; anything else is a report the fixtures do not hold
+        grain = SEARCH_GRAINS.get(dimensions[1:]) if dimensions[:1] == ("date",) else None
         if grain is None:
             return 400, {
                 "error": {"code": 400, "message": f"unsupported dimensions {body.get('dimensions')}"}
@@ -116,7 +120,7 @@ def google_ads(fixtures: Fixtures, customer_ids: Sequence[str]) -> Handler:
         if customer not in customer_ids:
             return _forbidden(f"customer {customer}")
         window = _BETWEEN.search(query)
-        name = GAQL_RESOURCES.get(resource[1]) if window else "campaign_entities"
+        name = (GAQL_RESOURCES if window else GAQL_ENTITIES).get(resource[1])
         if name is None:
             return 400, {"error": {"code": 400, "message": f"unsupported GAQL resource {resource[1]}"}}
         chunks = []

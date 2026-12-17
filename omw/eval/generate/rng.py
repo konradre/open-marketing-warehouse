@@ -6,7 +6,13 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Sequence
+from fractions import Fraction
 from typing import Any
+
+
+def _token(key: Any) -> str:
+    """A key as text that cannot hold the ``|`` the keys are joined with, so two key tuples never alias."""
+    return str(key).replace("\\", "\\\\").replace("|", "\\|")
 
 
 class Rng:
@@ -15,7 +21,7 @@ class Rng:
 
     def unit(self, *keys: Any) -> float:
         """A float in [0, 1) for these keys."""
-        text = "|".join(str(key) for key in (self.seed, *keys))
+        text = "|".join(_token(key) for key in (self.seed, *keys))
         return int.from_bytes(hashlib.sha256(text.encode()).digest()[:8], "big") / 2**64
 
     def between(self, low: float, high: float, *keys: Any) -> float:
@@ -51,9 +57,11 @@ def split(total: int, weights: Sequence[float]) -> list[int]:
     if total < 0:
         raise ValueError("cannot split a negative total")
     scale = sum(weights)
-    if not weights or scale <= 0:
+    if not weights or scale <= 0 or min(weights) < 0:
         raise ValueError("weights must be positive")
-    exact = [total * weight / scale for weight in weights]
+    exact: list[Any] = [total * weight / scale for weight in weights]
+    if total >= 2**53:  # a float no longer holds every whole unit: share out in exact rationals
+        exact = [Fraction(total) * Fraction(weight) / sum(map(Fraction, weights)) for weight in weights]
     parts = [int(value) for value in exact]
     order = sorted(range(len(weights)), key=lambda i: (exact[i] - parts[i], -i), reverse=True)
     for i in order[: total - sum(parts)]:

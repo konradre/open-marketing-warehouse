@@ -212,6 +212,20 @@ truth shows up as a failing test, not as a ground truth that agrees with itself.
 `eval/questions.json` publishes every question with its computed answer. A unit test fails when that file
 no longer matches the seed.
 
+#### Corrections to the ground truth
+
+| Question | Was | Now | Why |
+|---|---|---|---|
+| `active_subscriptions` | 130 | 135 | The generator loaded five subscriptions as `canceled` although their churn day (19 October to 26 December 2026) comes after the world's today. A cancellation that is only scheduled is not one yet: Stripe keeps the subscription `active`, with `canceled_at` (when it was asked for) and `cancel_at` (when it takes effect) set, and `ended_at` empty. The five are now generated that way (thread T22). |
+| `active_subscription_prices_usd` | 9005 | 9451 | The same five: four of them are dollar subscriptions, at 49, 249, 49 and 99 USD a month. |
+| `opportunities_by_campaign_q3` | (none) 39, abm_tier_1 11, brand_search 7, gadgets_launch 11, lead_gen_ebook 11, widgets_prospecting 14 | (none) 45, abm_tier_1 10, brand_search 5, gadgets_launch 8, lead_gen_ebook 12, widgets_prospecting 13 | The generator let a deal name a company or contact created after it, and so inherit that record's campaign key. A deal now names only records that exist when it is created (thread T23, round-2 bug #99). |
+| `unattributed_pipeline_usd_q3` | 1,100,000 | 1,178,500 | The same deals: those that lost a later record's key are now unattributed. |
+| `pipeline_cac_by_campaign_usd_q3` | brand_search 4043.75, gadgets_launch 7384.39, lead_gen_ebook 3695.73, widgets_prospecting 8468.04 | brand_search 8087.5, gadgets_launch 9845.85, lead_gen_ebook 3359.76, widgets_prospecting 9173.71 | The same deals: fewer or more opportunities per key, the same spend. |
+
+The T22 change touched no invoice, refund or balance transaction: the churn day still stops the renewals. `marts.stripe_subscriptions` now also exposes `cancel_at`,
+`cancel_at_period_end` and `ended_at`, and its comments say that `canceled_at` is set on an active
+subscription whose cancellation is scheduled.
+
 ### Questions
 
 | Category | Count | What it covers |
@@ -347,7 +361,7 @@ Three things are deliberate:
 - **Repeats.** A model is not deterministic. `--reps 3` asks every question three times. One pass over 106
   answerable questions has a 95% interval of roughly ±8 points, and 28 traps roughly ±17, so a smaller
   difference between two runs or two arms is noise.
-- **Another model.** `omw/eval/model_planner.py` is under 200 lines over one interface. A planner for
+- **Another model.** `omw/eval/model_planner.py` is under 250 lines over one interface. A planner for
   another provider is a class with `name` and `solve(task, toolbox)`.
 
 ## Limits

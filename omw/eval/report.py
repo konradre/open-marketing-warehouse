@@ -64,6 +64,12 @@ def write_json(path: Path, payload: Any) -> None:
     path.write_text(json.dumps(payload, indent=1) + "\n")
 
 
+def read_runs(path: Path) -> list[Payload]:
+    """The runs a file written by ``write_runs`` holds (one run or a list of them)."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return data if isinstance(data, list) else [data]
+
+
 def write_runs(path: Path, runs: list[Payload]) -> None:
     """Recorded runs as JSON with one question row per line: small, and a diff shows which answers moved."""
     blocks = []

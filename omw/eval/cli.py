@@ -21,12 +21,23 @@ from omw.eval.generate import build_world
 from omw.eval.planner import Planner, RefuserPlanner, ScriptedPlanner
 from omw.eval.questions import all_questions
 from omw.eval.questions.base import Question
-from omw.eval.runner import Run, run_eval
+from omw.eval.runner import Run, rescore, run_eval
 from omw.eval.tools import ARMS, SqlToolbox, Toolbox, cached, direct_runner, mcp_runner, metrics_toolbox
 from omw.eval.world import SEED
 
 log = logging.getLogger("omw.eval")
 SCRIPTED = ("reference", "literal", "refuser")
+
+
+def positive_int(text: str) -> int:
+    """An argparse type: a whole number of at least one (``--reps 0`` would record a run with no rows)."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is below 1")
+    return value
 
 
 def toolboxes(arms: list[str], transport: str) -> list[Toolbox]:
@@ -68,10 +79,14 @@ def cmd_seed(args: argparse.Namespace) -> int:
     except seeding.SeedRefusedError as exc:
         log.error("%s (omw eval seed --force)", exc)
         return 1
-    log.info(
-        "seeded %d rows into %d raw tables; checks: %s", result.rows, result.tables, result.checks.summary()
-    )
     unexpected = seeding.unexpected_verdicts(result.checks)
+    log.info(
+        "seeded %d rows into %d raw tables; checks: %s%s",
+        result.rows,
+        result.tables,
+        result.checks.summary(),
+        "" if unexpected else f" (as built: {seeding.STALE_SOURCE} freshness fails, the stale-data trap)",
+    )
     for line in unexpected:
         log.error("unexpected check verdict: %s", line)
     return 1 if unexpected else 0
@@ -110,6 +125,23 @@ def cmd_run(args: argparse.Namespace) -> int:
     if errors:
         log.error("%d rows are errors (no scorable answer); the rates leave them out", errors)
     return 2 if errors else 0
+
+
+def cmd_rescore(args: argparse.Namespace) -> int:
+    questions, world = all_questions(), build_world()
+    runs = []
+    for recorded in reporting.read_runs(Path(args.run)):
+        run, dropped = rescore(recorded, questions, world)
+        if dropped:
+            log.warning(
+                "%s: %d recorded questions no longer exist: %s", run.planner, len(dropped), ", ".join(dropped)
+            )
+        _print(run)
+        runs.append(reporting.slim(run))
+    out = Path(args.out) if args.out else Path(args.run)
+    reporting.write_runs(out, runs)
+    log.info("wrote %s", out)
+    return 0
 
 
 def scripted_runs(transport: str = "mcp") -> list[Run]:
@@ -169,13 +201,18 @@ def add_parser(commands: Any) -> None:
         "--transport", choices=["mcp", "direct"], default="mcp", help="how the SQL arm runs queries"
     )
     run.add_argument("--only", default="", help="a category, or part of a question id")
-    run.add_argument("--reps", type=int, default=1, help="repeats per question, for model planners")
+    run.add_argument("--reps", type=positive_int, default=1, help="repeats per question, for model planners")
     run.add_argument("--model", default="claude-opus-5-5")
     run.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"])
     run.add_argument("--max-steps", type=int, default=12)
     run.add_argument("--out", help="where to write the run (default eval/results/<planner>.json)")
     run.add_argument("--full", action="store_true", help="keep every tool result in the recorded run")
     run.set_defaults(handler=cmd_run)
+
+    again = actions.add_parser("rescore", help="score a recorded run again against today's ground truth")
+    again.add_argument("run", help="a run file written by `omw eval run`")
+    again.add_argument("--out", help="where to write the re-scored run (default: overwrite the input)")
+    again.set_defaults(handler=cmd_rescore)
 
     report = actions.add_parser("report", help="run the scripted planners and rewrite eval/README.md results")
     report.add_argument("--transport", choices=["mcp", "direct"], default="mcp")

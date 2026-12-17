@@ -8,13 +8,18 @@ records every call, so a run keeps the full trajectory behind each answer.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
+import re
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Protocol
+
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from omw.eval.world import TODAY
 from omw.metrics.guard import SqlGuardError, assert_single_select
@@ -43,10 +48,28 @@ class InfraError(ToolError):
 INFRA_MARKERS = ("QUOTA_EXCEEDED", "unreachable", "Connection refused", "Max retries exceeded")
 
 
-def raise_for(message: str) -> ToolError:
-    """The error to raise for a failed call: ``InfraError`` when the failure is the plumbing's."""
-    kind = InfraError if any(marker in message for marker in INFRA_MARKERS) else ToolError
-    return kind(message)
+_SERVER_ERROR = re.compile(r"Code: (\d+)\. DB::Exception")
+QUOTA_EXCEEDED_CODE = "201"
+
+
+def is_infra(message: str) -> bool:
+    """Whether a failure's text is the plumbing's. When the warehouse itself answered (``DB::Exception``),
+    its error code decides, since it echoes the agent's own query and identifiers back and those must never
+    read as an outage; a failure with no server answer (transport, quota text from a proxy) is read for the
+    markers."""
+    server = _SERVER_ERROR.search(message)
+    if server:
+        return server.group(1) == QUOTA_EXCEEDED_CODE
+    if "DB::Exception" in message:
+        return "(QUOTA_EXCEEDED)" in message
+    return any(marker in message for marker in INFRA_MARKERS)
+
+
+def raise_for(message: str, shown: int | None = None) -> ToolError:
+    """The error to raise for a failed call: ``InfraError`` when the failure is the plumbing's. The whole
+    message decides which; only its first ``shown`` characters are kept for the agent to read."""
+    kind = InfraError if is_infra(message) else ToolError
+    return kind(message if shown is None else message[:shown])
 
 
 @dataclass
@@ -85,12 +108,23 @@ SqlRunner = Callable[[str], dict[str, Any]]
 
 
 def _plain(value: Any) -> Any:
-    """A cell as mcp-clickhouse serialises it: decimals and dates as text."""
-    if isinstance(value, Decimal):
+    """A cell as mcp-clickhouse serialises it: decimals, dates, UUIDs and addresses as text, at any depth
+    of an Array, Tuple or Map."""
+    if isinstance(value, Decimal | uuid.UUID | ipaddress.IPv4Address | ipaddress.IPv6Address):
         return str(value)
     if isinstance(value, date | datetime):
         return value.isoformat()
+    if isinstance(value, list | tuple):
+        return [_plain(item) for item in value]
+    if isinstance(value, dict):
+        return {_key(key): _plain(item) for key, item in value.items()}
     return value
+
+
+def _key(key: Any) -> Any:
+    """A Map key JSON can hold: its own text when it is a date, a number or the like."""
+    plain = _plain(key)
+    return plain if plain is None or isinstance(plain, str | int | float | bool) else str(plain)
 
 
 def direct_runner(client: Any) -> SqlRunner:
@@ -103,7 +137,8 @@ def direct_runner(client: Any) -> SqlRunner:
         except SqlGuardError as exc:
             raise ToolError(f"rejected: {exc}") from exc
         except Exception as exc:  # noqa: BLE001 - any warehouse error is the agent's to read
-            raise raise_for(f"Query execution failed: {str(exc)[:400]}") from exc
+            prefix = "Query execution failed: "
+            raise raise_for(f"{prefix}{exc}", shown=len(prefix) + 400) from exc
         rows = [[_plain(cell) for cell in row] for row in result.result_rows]
         return {"columns": list(result.column_names), "rows": rows}
 
@@ -126,7 +161,7 @@ def mcp_runner(url: str, token: str) -> SqlRunner:
             result = await session.call_tool("run_query", {"query": query})
         text = "\n".join(getattr(block, "text", "") for block in result.content)
         if result.is_error:
-            raise raise_for(text[:600])
+            raise raise_for(text, shown=600)
         try:
             payload = json.loads(text)
         except json.JSONDecodeError as exc:
@@ -302,21 +337,50 @@ class MetricsToolbox:
             raise ToolError(f"unknown tool {name!r}")
         if "metrics" not in arguments:
             raise ToolError("query_metrics needs metrics")
+        outages: list[str] = []
+
+        def watched(sql: str) -> tuple[list[str], list[list[Any]]]:
+            """The executor, noting a warehouse failure that is the plumbing's, judged on its whole text
+            before the answer cuts it: the refusal's own words can echo the agent's names."""
+            try:
+                return self.execute(sql)
+            except DatabaseError as exc:
+                if is_infra(str(exc)):
+                    outages.append(str(exc))
+                raise
+
         answer = query_metrics_payload(
             self.catalog,
-            self.execute,
+            watched,
             arguments["metrics"],
             arguments.get("time_range"),
             arguments.get("dimensions"),
             arguments.get("filters"),
             arguments.get("compare"),
-            int(arguments.get("limit", 1000)),
+            _limit(arguments.get("limit", 1000)),
             today=self.today,
         )
-        if answer["mood"] == "refuse" and any(marker in answer["reason"] for marker in INFRA_MARKERS):
-            raise InfraError(answer["reason"])
+        if answer["mood"] == "refuse" and outages:
+            raise InfraError(outages[0][:400])
         answer["rows"] = [[_plain(cell) for cell in row] for row in answer["rows"]]
         return answer
+
+
+def _limit(value: Any) -> int:
+    """The row limit as the ``query_metrics`` server reads it: a whole number, or the agent's error to read
+    (the server's request validation refuses anything else)."""
+    if isinstance(value, bool):
+        raise ToolError(f"invalid request: limit must be an integer, got {value!r}")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and re.fullmatch(r"[+-]?[0-9]+", value.strip()):
+        try:
+            return int(value)
+        except ValueError:  # more digits than int() reads (4300): far beyond the server's bound anyway
+            pass
+    raise ToolError(f"invalid request: limit must be an integer, got {value!r}")
 
 
 def metrics_toolbox(agent_client: Any) -> MetricsToolbox:

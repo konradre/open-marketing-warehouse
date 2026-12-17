@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 import requests
+from dlt.sources.helpers.requests import Client as RetryingClient
 from requests import PreparedRequest
 from requests.auth import AuthBase
 
@@ -14,11 +15,26 @@ TOKEN_URL = "https://www.linkedin.com/oauth/v2/accessToken"
 RESTLI_PROTOCOL = "2.0.0"
 
 
+def token_session(max_attempts: int = 5, backoff_factor: float = 1.0) -> requests.Session:
+    """A session for the token endpoint: bounded retries with backoff on 429/5xx and dropped connections.
+
+    A 400/401 is not retried: ``refresh_access_token`` turns it into a ``PermissionError``. The API session
+    cannot be reused here, because its auth is the ``LinkedInAuth`` that asks for this token."""
+    return RetryingClient(
+        request_timeout=30,
+        request_max_attempts=max_attempts,
+        request_backoff_factor=backoff_factor,
+        raise_for_status=False,
+    ).session
+
+
 def refresh_access_token(
     client_id: str, client_secret: str, refresh_token: str, session: requests.Session | None = None
 ) -> tuple[str, float]:
-    """A fresh access token and its expiry (epoch seconds) from a refresh token."""
-    response = (session or requests.Session()).post(
+    """A fresh access token and its expiry (epoch seconds) from a refresh token.
+
+    Without ``session``, the request goes through ``token_session`` so a transient 5xx is retried."""
+    response = (session or token_session()).post(
         TOKEN_URL,
         data={
             "grant_type": "refresh_token",

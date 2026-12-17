@@ -4,7 +4,7 @@ The Meta source reaches the Marketing API through the SDK, and the SDK through a
 pacer wraps. Fixture mode answers at that session, so the SDK's cursors, the async report runs and the
 pacer all run as in production:
 
-- ``GET /act_<id>``: the account (the source reads its currency).
+- ``GET /act_<id>``: the account (the source reads its currency, and its time zone for leads).
 - ``GET /act_<id>/campaigns|adsets|ads``: entity lists, with ``fields``, ``effective_status`` and cursors.
 - ``POST /act_<id>/insights``: starts an async report run for the day, level and breakdowns asked for.
   ``GET /<run>`` reports it running once, then complete; ``GET /<run>/insights`` pages its rows.
@@ -100,10 +100,15 @@ def graph(fixtures: Fixtures, account_ids: list[str]) -> Handler:
         found: list[dict[str, Any]] = fixtures.load(SOURCE, name)["data"]
         return [row for row in found if row.get("account_id", account_id) == account_id]
 
-    def start_run(account_id: str, params: dict[str, Any]) -> dict[str, Any]:
+    def start_run(account_id: str, params: dict[str, Any]) -> dict[str, Any] | None:
+        """The run for the request, or ``None`` for breakdowns the fixtures hold no report for."""
         breakdowns = params.get("breakdowns")
         if breakdowns:
-            report = next(name for name, fields in BREAKDOWNS.items() if list(fields) == list(breakdowns))
+            report = next(
+                (name for name, fields in BREAKDOWNS.items() if list(fields) == list(breakdowns)), None
+            )
+            if report is None:
+                return None
             name = f"insights_{report}"
         else:
             name = LEVEL_FILES[str(params.get("level", "campaign"))]
@@ -142,7 +147,17 @@ def graph(fixtures: Fixtures, account_ids: list[str]) -> Handler:
         account_id = node.removeprefix("act_")
         if node.startswith("act_") and account_id in account_ids:
             if call.method == "POST" and edge == "insights":
-                return 200, start_run(account_id, params)
+                window = params.get("time_range") or {}
+                if window.get("until", window.get("since")) != window.get("since"):
+                    # The fixtures hold one report per day, as the source asks (one day per run): a run over
+                    # several days is refused, never answered with its first day only.
+                    message = f"(#100) fixture mode answers one day per report run, not {window}"
+                    return 400, {"error": {"message": message, "type": "OAuthException", "code": 100}}
+                run = start_run(account_id, params)
+                if run is None:
+                    message = f"(#100) fixture mode has no report for breakdowns {params.get('breakdowns')}"
+                    return 400, {"error": {"message": message, "type": "OAuthException", "code": 100}}
+                return 200, run
             if call.method == "GET" and edge is None:
                 return 200, _project(fixtures.load(SOURCE, "account"), params.get("fields"))
             if call.method == "GET" and edge in EDGES:

@@ -4,11 +4,18 @@ sync then writes, and planning leaves the warehouse exactly as it was."""
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import datetime
 
 import pytest
 from clickhouse_connect.driver.client import Client
 
-from omw.metrics.campaign_keys import Action, plan_campaign_keys, set_campaign_key, sync_campaign_keys
+from omw.metrics.campaign_keys import (
+    Action,
+    ensure_table,
+    plan_campaign_keys,
+    set_campaign_key,
+    sync_campaign_keys,
+)
 from tests.integration.conftest import connect, setting
 
 pytestmark = pytest.mark.integration
@@ -99,3 +106,43 @@ def test_the_dry_run_matches_the_sync_and_writes_nothing(
         Action.MANUAL,
         Action.NO_KEY,
     ]
+
+
+def _keys_in_force(admin_client: Client) -> dict[str, str]:
+    """The key per campaign the metric compiler joins: the latest mapping row per native id."""
+    rows = admin_client.query(
+        "SELECT native_id, argMax(campaign_key, updated_at) FROM marts.campaign_keys "
+        "WHERE source = 'linkedin_ads' GROUP BY native_id"
+    ).result_rows
+    return {str(native_id): str(key) for native_id, key in rows}
+
+
+def test_a_key_stored_under_the_ascii_slug_survives_a_sync(
+    pipeline_client: Client, admin_client: Client
+) -> None:
+    """Before T19 ``Café Promo`` was stored as ``caf_promo`` and Stripe or Twenty metadata carries that form;
+    a sync under today's slug (``café_promo``) keeps it, so that revenue still joins the spend."""
+    ensure_table(pipeline_client)
+    admin_client.insert(
+        "marts.campaign_keys",
+        [["linkedin_ads", "800001", "caf_promo", "Café Promo", "derived", datetime(2026, 1, 1)]],
+        column_names=["source", "native_id", "campaign_key", "campaign_name", "origin", "updated_at"],
+    )
+    _campaigns(admin_client, [["800001", "Café Promo"], ["800002", "Café Promo"], ["800003", "Распродажа"]])
+    assert _actions(pipeline_client) == {
+        "800001": (Action.UNCHANGED, "caf_promo", "caf_promo"),
+        "800002": (Action.ADD, "", "caf_promo"),
+        "800003": (Action.ADD, "", "распродажа"),
+    }
+    # Explicit instants: the table keeps whole seconds, and two syncs in one second would tie.
+    synced = sync_campaign_keys(pipeline_client, sources={"linkedin_ads"}, now=datetime(2026, 2, 1))
+    assert synced == {"linkedin_ads": 3}
+    assert _keys_in_force(admin_client) == {
+        "800001": "caf_promo",
+        "800002": "caf_promo",
+        "800003": "распродажа",
+    }
+    # A rename is the one change that derives a new key, in today's form.
+    _campaigns(admin_client, [["800001", "Café Promo Été"]])
+    sync_campaign_keys(pipeline_client, sources={"linkedin_ads"}, now=datetime(2026, 3, 1))
+    assert _keys_in_force(admin_client)["800001"] == "café_promo_été"
