@@ -302,6 +302,12 @@ The operator accepted the recommended answer to each §6 question:
    the other accounts load and log as usual. The run still exits non-zero after loading the others. This
    also softens O2 (a day still settling fails one account, not the whole source). *Built on `t27-ruling`:
    each LinkedIn account syncs in its own run; any other failure still stops the run at that account.*
+   **Refinement (built, for the operator to confirm):** when only the account-total sums of the run's LAST
+   day differ (every row came back once), that day is withheld for this run (none of its rows load, none are
+   deleted) instead of failing the account, because LinkedIn may still be revising yesterday and a big
+   account would otherwise fail every daily run. The next run, where it is no longer the last day, fails the
+   account if the sums still differ. Cost: r2 and r3 (a short batch at the count; a campaign the pivot leaves
+   out) look the same as settling, so on the last day their alarm comes one run later; no row is lost.
 4. **Impressions, clicks and cost only.** Conversions and engagement settle later and would fail more runs.
 5. **Keep the ads/creatives gate** (58eff24 plus T25's F3/F4 joins). Without it a live campaign whose every
    ad or creative is paused comes back empty and fails every run, the "healthy account fails every run"

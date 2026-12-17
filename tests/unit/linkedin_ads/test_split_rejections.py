@@ -132,16 +132,21 @@ def test_r2_a_short_batch_that_still_reaches_the_cut_off_count_fails_on_the_acco
     """Campaign 810001 answers all 3 creatives, 810002 one of its 3: 4 rows, as many as the cut-off
     response held, and every creative that response named is there. Only the account's own total for the
     day (6 creatives' worth) shows the day is short."""
-    account = CappedAnalytics({"810001": 3, "810002": 3}, START, days=1, cap=4)
-    window = Window(START, START)
+    account = CappedAnalytics({"810001": 3, "810002": 3}, START, days=2, cap=4)
+    window = Window(START, START + timedelta(days=1))
     table = _healthy(account, window)
 
     def short(path: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return rows[:1] if "810002" in path and "810001" not in path else rows
 
+    # START is not the run's last day: its totals mismatch fails the run.
     with pytest.raises(SplitDayError, match="do not add up to the account's total"):
         _load(table, _faulty(account, short), window, cap=4)
-    assert len(_keys(table)) == 6
+    assert len(_keys(table)) == 12
+    # As the run's last day (LinkedIn may still be settling it, slices ruling Q3) the day is withheld whole:
+    # nothing of it loads and nothing of it is deleted; the next run, where it is no longer last, fails.
+    last = Window(START + timedelta(days=1), START + timedelta(days=1))
+    assert sorted(_keys(_load(table, _faulty(account, short), last, cap=4))) == sorted(_keys(table))
 
 
 # --- t19r3-fix-slices (285d1e9), fourth review: the count guard is only a lower bound ---
@@ -152,8 +157,8 @@ def test_r3_a_campaign_the_pivot_omits_fails_on_the_account_total_even_above_the
     than the 4 the cut-off response held, and that response named creatives of 810001 and 810002 only, so
     the r3 count guard passed and the day was replaced without 810003's 2 creatives. The account's total
     (8 creatives' worth) fails the day instead."""
-    account = CappedAnalytics({"810001": 3, "810002": 3, "810003": 2}, START, days=1, cap=4)
-    window = Window(START, START)
+    account = CappedAnalytics({"810001": 3, "810002": 3, "810003": 2}, START, days=2, cap=4)
+    window = Window(START, START + timedelta(days=1))
     table = _healthy(account, window)
 
     def fetch(path: str) -> list[dict[str, Any]]:
@@ -165,7 +170,9 @@ def test_r3_a_campaign_the_pivot_omits_fails_on_the_account_total_even_above_the
     with pytest.raises(SplitDayError) as failure:
         _load(table, fetch, window, cap=4)
     assert "impressions 600 of 800" in str(failure.value)
-    assert len(_keys(table)) == 8
+    assert len(_keys(table)) == 16
+    last = Window(START + timedelta(days=1), START + timedelta(days=1))
+    assert sorted(_keys(_load(table, fetch, last, cap=4))) == sorted(_keys(table))  # withheld, as in r2
 
 
 def test_r3_a_campaign_the_pivot_omits_fails_on_the_cut_off_rows_when_it_shows_there() -> None:

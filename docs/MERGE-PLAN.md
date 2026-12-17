@@ -1,4 +1,4 @@
-# Merge plan: from `main` to `t26-final-merge`
+# Merge plan: from `main` to `t27-ruling`
 
 Status: local branches only, nothing pushed. This page says what each branch on the way from `main` adds,
 how far its tests went, which commits wait for the operator's slices ruling, and what that ruling must
@@ -16,7 +16,11 @@ main
              └─ t24-slices-design       (9 commits)                 │
                  └─ t25-slices-review   (13 commits)  ──────────────┤
                                                                     └─ t26-final-merge (merge + fixes)
+                                                                        └─ t27-ruling (the slices ruling)
 ```
+
+**Land `t27-ruling`, not `t26-final-merge`:** t26 still carries a scoring bug from `t23-round2-fixes`
+(18e6dea scored a right number sent with a label as the wrong shape), fixed on t27 in b33a10d.
 
 Every branch is a fast-forward of the one above it, except the fork at `t23-round2-fixes`: `t24-review` and
 `t24-slices-design` both start there, and this branch joins them with one `--no-ff` merge.
@@ -30,11 +34,16 @@ Every branch is a fast-forward of the one above it, except the fork at `t23-roun
 | `t24-review` | edc89cf | independent review of T21-T23: fixes in eval truth/scoring, metrics (pinned today, shared slugs), backup restore, scheduler fixture resume, demo partial records, checks expiry window, `omw.sources.ids.id_list` for every source's id list; two removed tests restored | 4429 passed, 6 skipped, 27 xfailed |
 | `t24-slices-design` | 58eff24 | **slices candidate** (option A): clearing rows for re-pulled days that came back empty, per-account empty-slice failure, LinkedIn split-day cross-check against the account total, `slices-options.md`, and the droppable paused ads/creatives gate as its last commit | 4519 passed, 6 skipped, 12 xfailed |
 | `t25-slices-review` | 993c033 | adversarial review of the candidate: findings F1-F8 fixed (Google Ads live gate, LinkedIn run schedule and joined live gate, Meta joined live gate, duplicate LinkedIn ids and answers, capped-window halves, GA4 short paging), O1 and O2 as strict xfails, the verdict | 4543 passed, 6 skipped, 14 xfailed |
-| `t26-final-merge` | this branch | the merge of `t25-slices-review` into `t24-review`, conflicts resolved keeping both sides; LinkedIn ids read through `id_list`; this page | see "Gate on this branch" below |
+| `t26-final-merge` | f1c0bfa | the merge of `t25-slices-review` into `t24-review`, conflicts resolved keeping both sides; LinkedIn ids read through `id_list`; this page | 4580 passed, 6 skipped, 14 xfailed |
+| `t27-ruling` | this branch | the operator's slices ruling built (§ "The ruling" below); the eval scoring fix b33a10d; `omw eval rescore`; the seed log names its planned failure | see "Gate on this branch" below |
 
 ## Gate on this branch
 
-At ee246c2 (merge plus the LinkedIn id fix): `uv sync --all-groups`, `ruff check`, `ruff format --check`,
+At the tip of t27-ruling: `uv sync --all-groups`, `ruff check`, `ruff format --check`, `mypy omw` green;
+`pytest` **4599 passed, 6 skipped, 9 xfailed** with the integration tests, on a private ClickHouse stack. The
+9 strict xfails are T25's O1 (non-atomic ClickHouse merge) and round-1 bugs outside the slices work.
+
+On t26, at ee246c2 (merge plus the LinkedIn id fix): `uv sync --all-groups`, `ruff check`, `ruff format --check`,
 `mypy omw` green; `pytest` **4580 passed, 6 skipped, 14 xfailed** with the integration tests, run against a
 private ClickHouse stack. The 14 strict xfails are T25's O1 (non-atomic ClickHouse merge) and O2 (a LinkedIn
 day still settling), #10 (three cases) and #12, and the round-1 tests still open.
@@ -96,7 +105,16 @@ this branch, remove the `creatives` entry from `live_tests` in `omw/pipelines/li
 58eff24 added to `tests/unit/linkedin_ads/test_edge_analytics.py` and `tests/unit/meta_ads/test_edge_run.py`,
 and the sentence it added to DESIGN.md §7.
 
-## Open questions for the ruling (`docs/design/slices-options.md` §6 and the T25 review)
+## The ruling (2026-12-17, built on `t27-ruling`)
+
+`docs/design/slices-options.md` §7 holds it. In short: option A; the account total as reference; a split day
+that does not add up fails only its account (7b98e6d), and a totals-only mismatch on the run's last day is
+withheld for one run instead (a refinement for the operator to confirm, see §7 Q3); impressions, clicks and cost; the ads/creatives gate
+kept; Google Ads re-pulls 31 days (fb482f1); every daily window ends on the last day that is over where the
+platform books it, `[daily] timezone` for Google Ads, Meta and GA4, UTC for LinkedIn, Pacific for Search
+Console (fe109ae). O2 is settled by the per-account failure. Still open: O1, O3 and O4 below.
+
+## The questions the ruling answered (kept for the record)
 
 1. Option A (implemented: cross-check a split LinkedIn day, fail the run when it does not add up) or
    option B (replace split days at creative grain; trades silent loss for silent staleness).
