@@ -79,10 +79,14 @@ def cmd_seed(args: argparse.Namespace) -> int:
     except seeding.SeedRefusedError as exc:
         log.error("%s (omw eval seed --force)", exc)
         return 1
-    log.info(
-        "seeded %d rows into %d raw tables; checks: %s", result.rows, result.tables, result.checks.summary()
-    )
     unexpected = seeding.unexpected_verdicts(result.checks)
+    log.info(
+        "seeded %d rows into %d raw tables; checks: %s%s",
+        result.rows,
+        result.tables,
+        result.checks.summary(),
+        "" if unexpected else f" (as built: {seeding.STALE_SOURCE} freshness fails, the stale-data trap)",
+    )
     for line in unexpected:
         log.error("unexpected check verdict: %s", line)
     return 1 if unexpected else 0
