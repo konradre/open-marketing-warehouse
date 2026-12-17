@@ -290,3 +290,25 @@ The remaining loss path (O1) predates it and belongs to dlt's merge job. Option 
 (O2, O4), and it is loud: a failing run deletes nothing and writes no sync log row. Without this branch's
 fixes I would not approve: F1 reintroduces a rejected finding on a source the candidate did not gate, and
 F7 is r2's short-batch finding on the window split.
+
+## 7. Operator ruling (2026-12-17)
+
+The operator accepted the recommended answer to each §6 question:
+
+1. **Option A** for the LinkedIn capped day.
+2. **The account total (`pivot=ACCOUNT`) is the reference**, with one extra request per split day.
+3. **A split day that does not add up fails only that account:** its creative rows for the day are not loaded
+   (the earlier rows stay), its sync log row is withheld so the freshness check raises if it persists, and
+   the other accounts load and log as usual. The run still exits non-zero after loading the others. This
+   also softens O2 (a day still settling fails one account, not the whole source). *To build.*
+4. **Impressions, clicks and cost only.** Conversions and engagement settle later and would fail more runs.
+5. **Keep the ads/creatives gate** (58eff24 plus T25's F3/F4 joins). Without it a live campaign whose every
+   ad or creative is paused comes back empty and fails every run, the "healthy account fails every run"
+   finding the earlier reviews rejected.
+6. **#10:** split the constant. `CONVERSION_LAG_DAYS = 30` stays the lag; the Google Ads re-pull covers the
+   lag plus the click day, `RE_PULL_DAYS = CONVERSION_LAG_DAYS + 1`. **#12:** every source's daily window ends
+   on the last complete day in the account's (or property's) own time zone, fixed for GA4, Google Ads, Meta
+   and LinkedIn at once. *To build.*
+
+Still open after the ruling: O1 (dlt's merge is not atomic on ClickHouse; a fix replaces the merge job with
+insert-then-delete-older-loads), O3 and O4 (need one real Meta and one real LinkedIn response).
