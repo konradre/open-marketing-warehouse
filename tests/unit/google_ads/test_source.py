@@ -54,12 +54,12 @@ def test_rows_cover_the_window_per_customer(fake_client: FakeGoogleAdsClient) ->
     )
 
 
-def test_default_window_is_thirty_days_ending_yesterday(fake_client: FakeGoogleAdsClient) -> None:
+def test_default_window_is_thirty_one_days_ending_yesterday(fake_client: FakeGoogleAdsClient) -> None:
     source = google_ads(customer_ids=[CUSTOMER], client=fake_client, today=TODAY)
     list(source.resources["performance_campaigns"])
-    assert RE_PULL_DAYS == 30
-    assert trailing_window(TODAY, 30) == Window(date(2026, 9, 5), date(2026, 10, 4))
-    assert "BETWEEN '2026-09-05' AND '2026-10-04'" in fake_client.queries[0][1]
+    assert RE_PULL_DAYS == 31
+    assert trailing_window(TODAY, 31) == Window(date(2026, 9, 4), date(2026, 10, 4))
+    assert "BETWEEN '2026-09-04' AND '2026-10-04'" in fake_client.queries[0][1]
 
 
 def test_validation(fake_client: FakeGoogleAdsClient) -> None:

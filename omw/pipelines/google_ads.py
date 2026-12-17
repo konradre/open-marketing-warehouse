@@ -1,4 +1,4 @@
-"""Google Ads sync entry points: ``daily`` re-fetches the last 30 days and replaces them; ``today`` re-fetches
+"""Google Ads sync entry points: ``daily`` re-fetches the last 31 days and replaces them; ``today`` re-fetches
 yesterday and today, for the hourly job.
 
 uv run python -m omw.pipelines.google_ads daily

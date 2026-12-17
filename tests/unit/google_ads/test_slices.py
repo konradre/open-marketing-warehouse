@@ -118,5 +118,5 @@ def test_daily_fails_when_one_customer_returns_no_campaign_rows(tmp_path: Path) 
             marts_sql=None,
             campaign_keys=False,
         )
-    counts = row_counts(pipeline)  # what went to staging: 9 rows, and 27 clearing rows for the empty days
-    assert counts["performance_campaigns"] == 9 + 27 and counts.get("sync_windows", 0) == 0
+    counts = row_counts(pipeline)  # what went to staging: 9 rows, and 28 clearing rows for the empty days
+    assert counts["performance_campaigns"] == 9 + 28 and counts.get("sync_windows", 0) == 0

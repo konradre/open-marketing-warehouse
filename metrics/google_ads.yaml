@@ -10,7 +10,7 @@ reports:
       campaign_name: Campaign name at pull time
       channel_type: SEARCH, DISPLAY, SHOPPING, VIDEO, PERFORMANCE_MAX, ...
     campaign_key: "concat('google_ads:', campaign_id)"
-    restatement_days: 30
+    restatement_days: 31
     traps:
       - Google attributes conversions for up to 30 days after the click; recent conversions grow.
   - name: ad_groups
@@ -24,7 +24,7 @@ reports:
       ad_group_id: Google Ads ad group id
       ad_group_name: Ad group name at pull time
     campaign_key: "concat('google_ads:', campaign_id)"
-    restatement_days: 30
+    restatement_days: 31
   - name: search_terms
     view: marts.google_ads_search_terms
     description: Google Ads search term daily performance, one row per ad group, search term and day.
@@ -38,7 +38,7 @@ reports:
       search_term: The query a user typed that triggered the ad
       search_term_status: ADDED (a keyword), EXCLUDED (a negative), ADDED_EXCLUDED or NONE
     campaign_key: "concat('google_ads:', campaign_id)"
-    restatement_days: 30
+    restatement_days: 31
     traps:
       - Search terms undercount the campaigns grain; Google withholds low-volume terms.
   - name: asset_groups
@@ -53,7 +53,7 @@ reports:
       asset_group_name: Asset group name at pull time
       asset_group_status: ENABLED, PAUSED or REMOVED at pull time
     campaign_key: "concat('google_ads:', campaign_id)"
-    restatement_days: 30
+    restatement_days: 31
     traps:
       - Only PERFORMANCE_MAX campaigns have asset groups; the grain sums to those campaigns only.
   - name: campaign_list

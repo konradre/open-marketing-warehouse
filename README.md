@@ -194,7 +194,8 @@ performance (impressions, clicks, cost, conversions, conversion value) plus the 
 `marts.google_ads_campaigns`, `marts.google_ads_ad_groups`, `marts.google_ads_search_terms` (the search term grain,
 which undercounts campaigns because Google withholds low-volume terms), `marts.google_ads_asset_groups` (Performance
 Max asset groups) and `marts.google_ads_campaign_list`. Google
-attributes conversions for up to 30 days, so the daily run re-fetches the last 30 days and replaces them.
+attributes conversions for up to 30 days after the click, so the daily run re-fetches the last 31 days (the
+lag plus the click day) and replaces them.
 `cost_micros` is kept as Google reports it; the views divide it into a `Decimal` amount in the account
 currency.
 
@@ -210,7 +211,7 @@ currency.
    `authorizationError` in the message.
 
 ```bash
-uv run python -m omw.pipelines.google_ads daily    # re-fetch the last 30 days and replace them
+uv run python -m omw.pipelines.google_ads daily    # re-fetch the last 31 days and replace them
 ```
 
 The API version is pinned in `omw/sources/google_ads/client.py` (`api_version` in config overrides it);

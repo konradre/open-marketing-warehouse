@@ -26,8 +26,11 @@ from omw.sources.slices import Fetched, replace_slices, sliced_columns
 from omw.sources.windows import Window, trailing_window
 
 SOURCE_NAME = "google_ads"
-RE_PULL_DAYS = 30
-"""Google attributes conversions for up to 30 days after the click; the daily run re-pulls that much."""
+CONVERSION_LAG_DAYS = 30
+"""Google attributes conversions for up to 30 days after the click, booked on the click's day."""
+RE_PULL_DAYS = CONVERSION_LAG_DAYS + 1
+"""A conversion on the lag's last day is whole only once that day is over, so the first daily run that sees
+it starts its window on the click's day: the lag plus that one day (slices ruling #10)."""
 
 MERGE_DISPOSITION: TMergeDispositionDict = {"disposition": "merge", "strategy": "delete-insert"}
 

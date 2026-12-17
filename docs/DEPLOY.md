@@ -106,7 +106,7 @@ whatever the host's time zone.
 | `meta_ads_weekly` | `sun 03:15` | The 28-day reconcile (`DESIGN.md` §5). |
 | `meta_ads_daily` | `03:15`, not on the weekly's day | The 7-day re-pull. |
 | `meta_ads_today` | `*:05` (every hour) | Yesterday and today, campaign level (`today_levels` adds `ad`). |
-| `google_ads` | `04:00` | Re-fetches the last 30 days. |
+| `google_ads` | `04:00` | Re-fetches the last 31 days (30-day conversion lag plus the click day). |
 | `google_ads_today` | `*:10` (every hour) | Yesterday and today. |
 | `ga4` | `04:15` | Re-fetches the last 7 days. |
 | `ga4_today` | `*:20` (every hour) | Yesterday and today; GA4 marks today as still processing. |
@@ -342,7 +342,7 @@ from the restored cursors rather than from a position the warehouse no longer ho
 1 to 4 of [VPS](#vps), `make scheduler-build`, copy the file into the backup directory as in the drill, then
 `make restore` without `FORCE`.
 
-After a restore the next syncs re-fetch their rolling windows (7 to 30 days), and Stripe and Twenty resume
+After a restore the next syncs re-fetch their rolling windows (7 to 31 days), and Stripe and Twenty resume
 from the restored cursor, so the days since the backup fill in by themselves. Anything older than a
 source's window that was loaded after the backup needs that source's first-load command again.
 

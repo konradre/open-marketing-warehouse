@@ -14,7 +14,7 @@ import pytest
 import omw.pipelines.google_ads as pipeline_module
 import omw.sources.google_ads.source as source_module
 import omw.sources.windows as windows_module
-from omw.sources.google_ads import RE_PULL_DAYS, google_ads
+from omw.sources.google_ads import CONVERSION_LAG_DAYS, RE_PULL_DAYS, google_ads
 from omw.sources.windows import Window
 from tests.unit.google_ads.conftest import CUSTOMER, FakeGoogleAdsClient
 
@@ -53,32 +53,22 @@ def _frozen_clock(monkeypatch: pytest.MonkeyPatch, now: datetime) -> None:
 # --- the conversion-lag edge -----------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: RE_PULL_DAYS=30 ending yesterday drops the click day of a conversion made on the 30th day "
-        "after "
-        "the click; the first run that sees that day whole starts one day later; awaits the operator's "
-        "slices design ruling"
-    ),
-)
 @pytest.mark.parametrize("click_day", [date(2026, 10, 1), date(2028, 2, 29), date(2026, 12, 31)])
 def test_a_conversion_on_the_last_attributed_day_reaches_its_click_day(click_day: date) -> None:
-    """Google attributes conversions for up to 30 days after the click (``RE_PULL_DAYS``) and books them on
-    the
-    click's day. A conversion made on day 30 is complete only once that day is over: the first daily run that
-    can see it runs the day after. That run must still re-pull the click's day, or the conversion never
-    reaches the warehouse and the day keeps its old count for good."""
-    last_attributed_day = click_day + timedelta(days=RE_PULL_DAYS)
+    """Google attributes conversions for up to 30 days after the click (``CONVERSION_LAG_DAYS``) and books
+    them on the click's day. A conversion made on day 30 is complete only once that day is over: the first
+    daily run that can see it runs the day after. That run must still re-pull the click's day, or the
+    conversion never reaches the warehouse and the day keeps its old count for good."""
+    last_attributed_day = click_day + timedelta(days=CONVERSION_LAG_DAYS)
     first_run_that_sees_it = last_attributed_day + timedelta(days=1)
     window = _queried_window(first_run_that_sees_it)
     assert window.start <= click_day <= window.end, (click_day, window)
 
 
-def test_the_window_holds_every_day_up_to_29_days_after_the_click() -> None:
-    """The edge test above fails by exactly one day: a conversion on day 29 is still caught."""
+def test_the_window_starts_on_the_click_day_the_day_after_the_lag_ends() -> None:
+    """The window is the lag plus the click day: the run the day after day 30 still starts on the click."""
     click_day = date(2026, 10, 1)
-    run = click_day + timedelta(days=RE_PULL_DAYS - 1) + timedelta(days=1)
+    run = click_day + timedelta(days=CONVERSION_LAG_DAYS) + timedelta(days=1)
     window = _queried_window(run)
     assert window.start == click_day and window.days == RE_PULL_DAYS
 
@@ -89,15 +79,15 @@ def test_the_window_holds_every_day_up_to_29_days_after_the_click() -> None:
 @pytest.mark.parametrize(
     ("today", "expected"),
     [
-        (date(2028, 3, 1), Window(date(2028, 1, 31), date(2028, 2, 29))),  # ends on the leap day
-        (date(2028, 3, 30), Window(date(2028, 2, 29), date(2028, 3, 29))),  # starts on the leap day
-        (date(2027, 3, 1), Window(date(2027, 1, 30), date(2027, 2, 28))),  # no leap day
-        (date(2027, 1, 1), Window(date(2026, 12, 2), date(2026, 12, 31))),  # ends on new year's eve
-        (date(2027, 1, 15), Window(date(2026, 12, 16), date(2027, 1, 14))),  # spans the year end
-        (date(2026, 11, 1), Window(date(2026, 10, 2), date(2026, 10, 31))),  # month end, DST weekend
+        (date(2028, 3, 1), Window(date(2028, 1, 30), date(2028, 2, 29))),  # ends on the leap day
+        (date(2028, 3, 30), Window(date(2028, 2, 28), date(2028, 3, 29))),  # holds the leap day
+        (date(2027, 3, 1), Window(date(2027, 1, 29), date(2027, 2, 28))),  # no leap day
+        (date(2027, 1, 1), Window(date(2026, 12, 1), date(2026, 12, 31))),  # ends on new year's eve
+        (date(2027, 1, 15), Window(date(2026, 12, 15), date(2027, 1, 14))),  # spans the year end
+        (date(2026, 11, 1), Window(date(2026, 10, 1), date(2026, 10, 31))),  # month end, DST weekend
     ],
 )
-def test_the_default_window_is_thirty_whole_days_ending_yesterday_across_calendar_edges(
+def test_the_default_window_is_thirty_one_whole_days_ending_yesterday_across_calendar_edges(
     today: date, expected: Window
 ) -> None:
     window = _queried_window(today)
@@ -112,7 +102,7 @@ def test_the_sync_log_records_the_window_that_was_queried() -> None:
     today = date(2028, 3, 1)
     source = google_ads(customer_ids=[CUSTOMER], client=client, today=today)
     (log,) = list(source.resources["sync_windows"])
-    assert (log["window_start"], log["window_end"]) == (date(2028, 1, 31), date(2028, 2, 29))
+    assert (log["window_start"], log["window_end"]) == (date(2028, 1, 30), date(2028, 2, 29))
     assert log["mode"] == "daily"
 
 
@@ -148,7 +138,7 @@ def test_the_default_daily_window_in_utc_ends_on_the_host_yesterday(monkeypatch:
     _frozen_clock(monkeypatch, datetime(2026, 12, 2, 4, 0, tzinfo=UTC))
     source = google_ads(customer_ids=[CUSTOMER], client=FakeGoogleAdsClient(), entities=False)
     (log,) = list(source.resources["sync_windows"])
-    assert (log["window_start"], log["window_end"]) == (date(2026, 11, 2), date(2026, 12, 1))
+    assert (log["window_start"], log["window_end"]) == (date(2026, 11, 1), date(2026, 12, 1))
 
 
 # --- the hourly job around DST and UTC day edges ---------------------------------------------------------
