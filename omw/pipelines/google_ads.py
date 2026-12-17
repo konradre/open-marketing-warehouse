@@ -27,7 +27,7 @@ from omw.metrics.campaign_keys import sync_after_load
 from omw.pipelines.marts import SQL_DIR, apply_marts
 from omw.pipelines.sync_log import run_then_log
 from omw.sources.google_ads import RE_PULL_DAYS, SOURCE_NAME, google_ads
-from omw.sources.windows import Window, intraday_today, intraday_window, trailing_window
+from omw.sources.windows import Window, account_today, intraday_today, intraday_window, trailing_window
 
 log = logging.getLogger(__name__)
 
@@ -91,7 +91,7 @@ def run_daily(
         log.warning("loading a pending package from an earlier run first")
         pipeline.load()
     source = google_ads(today=today, **source_kwargs)
-    window = source_kwargs.get("window") or trailing_window(today or date.today(), RE_PULL_DAYS)
+    window = source_kwargs.get("window") or trailing_window(today or account_today(), RE_PULL_DAYS)
     sync = run_then_log(
         pipeline,
         source,

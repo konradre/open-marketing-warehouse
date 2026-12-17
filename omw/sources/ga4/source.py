@@ -16,7 +16,7 @@ from omw.sources.ga4.client import GA4Client, service_account_token_provider
 from omw.sources.ga4.grains import GRAINS, MERGE_KEY, METRICS, Grain, column_hints, shape_row
 from omw.sources.ids import id_list
 from omw.sources.slices import Fetched, replace_slices, sliced_columns
-from omw.sources.windows import Window, trailing_window
+from omw.sources.windows import Window, account_today, trailing_window
 
 SOURCE_NAME = "ga4"
 RE_PULL_DAYS = 7
@@ -102,7 +102,7 @@ def ga4(
         client = GA4Client(service_account_token_provider(credentials_path))
     # Normalise, then de-duplicate (order kept): "123" and "properties/123" are one property, pulled once.
     properties = list(dict.fromkeys(str(p).removeprefix("properties/") for p in property_ids))
-    window = window or trailing_window(today or date.today(), days)
+    window = window or trailing_window(today or account_today(), days)
 
     for name in grains:
         yield _grain_resource(GRAINS[name], client, properties, window)

@@ -23,7 +23,7 @@ from omw.sources.google_ads.rows import (
 from omw.sources.ids import id_list
 from omw.sources.search_console.grains import column
 from omw.sources.slices import Fetched, replace_slices, sliced_columns
-from omw.sources.windows import Window, trailing_window
+from omw.sources.windows import Window, account_today, trailing_window
 
 SOURCE_NAME = "google_ads"
 CONVERSION_LAG_DAYS = 30
@@ -138,7 +138,7 @@ def google_ads(
     customers = list(dict.fromkeys(c.replace("-", "").strip() for c in customer_ids))
     if not all(customers):
         raise ValueError("google_ads customer_ids has a blank id (a trailing comma?)")
-    window = window or trailing_window(today or date.today(), RE_PULL_DAYS)
+    window = window or trailing_window(today or account_today(), RE_PULL_DAYS)
 
     if entities:
         yield _entities_resource(client, customers)

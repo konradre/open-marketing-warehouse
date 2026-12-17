@@ -131,7 +131,11 @@ hour, beside it, and the daily and weekly windows keep correcting the restated d
 two days per hour: for Meta, two report jobs per account per hour, 48 a day on top of the daily seven (an
 hourly re-pull of the 7-day window would be 168). On a new app's lowest tier, watch `ops.pacing_events`. Set
 `[intraday] timezone` to the ad accounts' timezone (Meta and Google Ads report days in it), or the hourly
-jobs miss the live day for as many hours as the accounts are ahead of UTC. `"off"` turns any of them off.
+jobs miss the live day for as many hours as the accounts are ahead of UTC. The daily Meta, Google Ads and GA4
+windows end on the last day that is over in `[daily] timezone` (default: the intraday one; accounts in several
+zones: set it to the westernmost);
+LinkedIn's end on the last UTC day and Search Console's on the last Pacific day, the days those APIs book.
+`"off"` turns any of them off.
 The Stripe key needs read access to events (Stripe keeps them 30 days).
 
 How the loop behaves:

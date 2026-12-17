@@ -41,7 +41,7 @@ from omw.sources.linkedin_ads.shapes import (
     shape_creative,
 )
 from omw.sources.linkedin_ads.version import LINKEDIN_VERSION
-from omw.sources.windows import Window, trailing_window
+from omw.sources.windows import Window, trailing_window, utc_today
 
 log = logging.getLogger(__name__)
 
@@ -196,7 +196,7 @@ def linkedin_ads(
         auth = LinkedInAuth(
             version, client_id=client_id, client_secret=client_secret, refresh_token=refresh_token
         )
-    window = window or trailing_window(today or date.today(), days)
+    window = window or trailing_window(today or utc_today(), days)
     session = session or default_session(auth)
     client = RESTClient(base_url=API_BASE, session=session, paginator=paginator())
 

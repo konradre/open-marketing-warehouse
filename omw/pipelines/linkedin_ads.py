@@ -31,7 +31,7 @@ from omw.pipelines.marts import SQL_DIR, apply_marts, raw_table_exists
 from omw.pipelines.sync_log import LiveGate, run_then_log
 from omw.sources.linkedin_ads import LINKEDIN_VERSION, RE_PULL_DAYS, SOURCE_NAME, check_version, linkedin_ads
 from omw.sources.linkedin_ads.version import VersionExpiredError
-from omw.sources.windows import Window, trailing_window
+from omw.sources.windows import Window, trailing_window, utc_today
 
 log = logging.getLogger(__name__)
 
@@ -150,7 +150,7 @@ def run_daily(
         log.warning("loading a pending package from an earlier run first")
         pipeline.load()
     source = linkedin_ads(today=today, days=days, version=version, leads=leads, **source_kwargs)
-    window = source_kwargs.get("window") or trailing_window(today or date.today(), days)
+    window = source_kwargs.get("window") or trailing_window(today or utc_today(), days)
     sync = run_then_log(
         pipeline,
         source,

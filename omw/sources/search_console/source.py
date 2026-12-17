@@ -14,7 +14,7 @@ from dlt.extract import DltResource
 from omw.sources.ids import id_list
 from omw.sources.search_console.client import SearchConsoleClient, service_account_token_provider
 from omw.sources.search_console.grains import GRAINS, MERGE_KEY, Grain, column, column_hints, shape_row
-from omw.sources.search_console.windows import Window, daily_window
+from omw.sources.search_console.windows import Window, daily_window, search_console_today
 from omw.sources.slices import Fetched, replace_slices, sliced_columns
 
 SOURCE_NAME = "search_console"
@@ -140,7 +140,7 @@ def search_console(
     unknown = set(grains) - set(GRAINS)
     if unknown:
         raise ValueError(f"unknown grains {sorted(unknown)}; choose from {sorted(GRAINS)}")
-    window = window or daily_window(today or date.today())
+    window = window or daily_window(today or search_console_today())
 
     for name in grains:
         yield _grain_resource(GRAINS[name], client, site_urls, search_types, data_state, window)

@@ -345,7 +345,9 @@ make backup && make backup-verify   # BACKUP ... TO Disk, then the restore drill
   day. `"off"` takes a source out of the schedule and out of the checks.
 - **Hourly:** every rolling window ends yesterday, so `meta_ads_today`, `google_ads_today`, `ga4_today` and
   `stripe_today` re-fetch yesterday and today once an hour (Stripe through its events), and Twenty's
-  incremental sync runs hourly. Set `[intraday] timezone` to the ad accounts' timezone. An answer whose
+  incremental sync runs hourly. Set `[intraday] timezone` to the ad accounts' timezone; the daily windows end on
+  the last day that is over in `[daily] timezone` (default the same; with accounts in several zones, the
+  westernmost). An answer whose
   window reaches today says the day is not over.
 - **A job that fails is retried** twice, half an hour apart (`[scheduler] retries`, `retry_minutes`); the
   hook fires when the last attempt has failed too. An hourly job is not retried (its next slot is) and

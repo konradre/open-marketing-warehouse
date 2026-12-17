@@ -38,6 +38,21 @@ def trailing_window(today: date, days: int) -> Window:
     return Window(end - timedelta(days=days - 1), end)
 
 
+def account_today(now: datetime | None = None) -> date:
+    """Today where Google Ads, Meta and GA4 book their days: ``[daily] timezone``, else ``[intraday]
+    timezone``, else UTC. The daily windows end on the day before it, so a day is loaded as complete only
+    once it is over there (slices ruling #12), never on the host's calendar. With accounts in several zones
+    ``[daily] timezone`` is the westernmost, without moving the hourly jobs' live day."""
+    name = dlt.config.get("daily.timezone", str) or dlt.config.get("intraday.timezone", str) or "UTC"
+    return (now or datetime.now(UTC)).astimezone(ZoneInfo(name)).date()
+
+
+def utc_today(now: datetime | None = None) -> date:
+    """Today in UTC, for a platform that books its days in UTC whatever the account's zone (LinkedIn's
+    adAnalytics does), never the host's calendar."""
+    return (now or datetime.now(UTC)).astimezone(UTC).date()
+
+
 def intraday_window(today: date) -> Window:
     """Yesterday and today, ending today: what the hourly ``today`` jobs re-fetch. Yesterday is in it because
     the platforms keep adding to a day for a while after it ends, and the daily window starts loading it only

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from omw.sources.windows import Window, trailing_window
 
@@ -15,7 +16,22 @@ RETENTION_MONTHS = 16
 CHUNK_DAYS = 90
 
 
-__all__ = ["Window", "backfill_chunks", "daily_window", "retention_start"]
+REPORTING_ZONE = ZoneInfo("America/Los_Angeles")
+"""Search Console books every day in Pacific time, whatever the property (slices ruling #12)."""
+
+__all__ = [
+    "REPORTING_ZONE",
+    "Window",
+    "backfill_chunks",
+    "daily_window",
+    "retention_start",
+    "search_console_today",
+]
+
+
+def search_console_today(now: datetime | None = None) -> date:
+    """Today in Pacific time: a daily window ends on the day before it, the last one that is over."""
+    return (now or datetime.now(UTC)).astimezone(REPORTING_ZONE).date()
 
 
 def daily_window(today: date, days: int = DAILY_WINDOW_DAYS) -> Window:

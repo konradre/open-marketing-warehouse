@@ -45,7 +45,7 @@ from omw.sources.ids import id_list
 from omw.sources.meta_ads import SOURCE_NAME, InsightsLevel, SyncMode, cadence_window, check_token, meta_ads
 from omw.sources.meta_ads.settings import BREAKDOWNS, LEVEL_REPORT
 from omw.sources.meta_ads.token import TokenExpiredError
-from omw.sources.windows import Window, intraday_today
+from omw.sources.windows import Window, account_today, intraday_today
 
 log = logging.getLogger(__name__)
 
@@ -223,7 +223,7 @@ def run(
     record_ops: bool = True,
     **source_kwargs: Any,
 ) -> RunResult:
-    today = today or date.today()
+    today = today or account_today()
     pacer = pacer or MetaPacer()
     result = RunResult(mode)
 

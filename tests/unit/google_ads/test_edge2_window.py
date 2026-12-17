@@ -109,15 +109,6 @@ def test_the_sync_log_records_the_window_that_was_queried() -> None:
 # --- a "complete" day is a day in the account time zone -------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "BUG: the daily default window ends on the host's yesterday (date.today()), not the last complete "
-        "day "
-        "in the configured account timezone; at the 04:00 UTC default a US account's live day is loaded as "
-        "complete; awaits the operator's slices design ruling"
-    ),
-)
 def test_the_default_daily_window_ends_on_the_last_complete_day_of_the_account(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -26,6 +26,7 @@ from omw.pipelines.marts import SQL_DIR, apply_marts
 from omw.pipelines.sync_log import run_then_log
 from omw.sources.search_console import SOURCE_NAME, Window, backfill_chunks, backfill_progress, search_console
 from omw.sources.search_console.client import SearchConsoleClient
+from omw.sources.search_console.windows import search_console_today
 
 log = logging.getLogger(__name__)
 
@@ -117,7 +118,7 @@ def run_backfill(
     raised before any chunk is fetched, and the package stays pending for the next healthy run."""
     if max_chunks is not None and max_chunks < 0:
         raise ValueError(f"max_chunks must be 0 or more, got {max_chunks}")
-    today = today or date.today()
+    today = today or search_console_today()
     result = BackfillResult()
     if pipeline.has_pending_data:
         log.warning("loading a pending package from an earlier run first")

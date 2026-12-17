@@ -307,8 +307,10 @@ The operator accepted the recommended answer to each §6 question:
    finding the earlier reviews rejected.
 6. **#10:** split the constant. `CONVERSION_LAG_DAYS = 30` stays the lag; the Google Ads re-pull covers the
    lag plus the click day, `RE_PULL_DAYS = CONVERSION_LAG_DAYS + 1`. **#12:** every source's daily window ends
-   on the last complete day in the account's (or property's) own time zone, fixed for GA4, Google Ads, Meta
-   and LinkedIn at once. *To build.*
+   on the last complete day in the zone the platform books days in: `[daily] timezone` (default `[intraday]
+   timezone`) for Google Ads, Meta and GA4 (with accounts in several zones, the westernmost, so every
+   account's day is over, without moving the hourly jobs' live day); UTC for LinkedIn, whose adAnalytics books days in UTC whatever the account's zone; Pacific for
+   Search Console. *Built on `t27-ruling`.*
 
 Still open after the ruling: O1 (dlt's merge is not atomic on ClickHouse; a fix replaces the merge job with
 insert-then-delete-older-loads), O3 and O4 (need one real Meta and one real LinkedIn response).
