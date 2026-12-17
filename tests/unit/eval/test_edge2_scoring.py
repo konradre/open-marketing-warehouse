@@ -301,3 +301,17 @@ def test_the_wilson_interval_stays_finite_and_bounded_over_a_million_questions()
     for k in (0, 1, 500_000, 999_999, 1_000_000):
         low, high = wilson(k, 1_000_000)
         assert math.isfinite(low) and math.isfinite(high) and 0.0 <= low <= high <= 1.0
+
+
+def test_a_label_beside_the_number_describes_it_and_the_number_is_judged() -> None:
+    # Models often send a description with a total ("Meta Ads spend, Sep 2026"); it must not turn a right
+    # number into a wrong shape, just as a value beside a name does not (above).
+    assert (
+        score(SCALAR, Expected(value=28946.52), answer(value=28946.52, label="Meta spend, Sep")).outcome
+        == "correct"
+    )
+    assert (
+        score(SCALAR, Expected(value=28946.52), answer(value=1.0, label="Meta spend, Sep")).outcome
+        == "wrong_number"
+    )
+    assert score(SCALAR, Expected(value=28946.52), answer(label="28946.52")).detail == "expected a number"

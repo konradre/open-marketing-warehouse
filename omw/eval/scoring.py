@@ -113,7 +113,11 @@ def _mismatch(answer: AgentAnswer, want: Expected) -> str:
             return "expected a name"
         same = normalise_label(answer.label) == normalise_label(want.label)
         return "" if same else f"got {answer.label!r}, want {want.label!r}"
-    if answer.label is not None or any(value is not None for _, value in answer.rows or []):
+    # A label beside the number describes it (as a value beside a name does above); only a name or rows given
+    # instead of the number are the wrong shape.
+    if answer.value is None and (
+        answer.label is not None or any(value is not None for _, value in answer.rows or [])
+    ):
         return "expected a number"
     return "" if close(answer.value, want.value) else f"got {answer.value}, want {want.value}"
 

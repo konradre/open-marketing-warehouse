@@ -21,7 +21,7 @@ from omw.eval.generate import build_world
 from omw.eval.planner import Planner, RefuserPlanner, ScriptedPlanner
 from omw.eval.questions import all_questions
 from omw.eval.questions.base import Question
-from omw.eval.runner import Run, run_eval
+from omw.eval.runner import Run, rescore, run_eval
 from omw.eval.tools import ARMS, SqlToolbox, Toolbox, cached, direct_runner, mcp_runner, metrics_toolbox
 from omw.eval.world import SEED
 
@@ -123,6 +123,23 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 2 if errors else 0
 
 
+def cmd_rescore(args: argparse.Namespace) -> int:
+    questions, world = all_questions(), build_world()
+    runs = []
+    for recorded in reporting.read_runs(Path(args.run)):
+        run, dropped = rescore(recorded, questions, world)
+        if dropped:
+            log.warning(
+                "%s: %d recorded questions no longer exist: %s", run.planner, len(dropped), ", ".join(dropped)
+            )
+        _print(run)
+        runs.append(reporting.slim(run))
+    out = Path(args.out) if args.out else Path(args.run)
+    reporting.write_runs(out, runs)
+    log.info("wrote %s", out)
+    return 0
+
+
 def scripted_runs(transport: str = "mcp") -> list[Run]:
     """The three offline planners over both arms, sharing one set of tools."""
     questions = all_questions()
@@ -187,6 +204,11 @@ def add_parser(commands: Any) -> None:
     run.add_argument("--out", help="where to write the run (default eval/results/<planner>.json)")
     run.add_argument("--full", action="store_true", help="keep every tool result in the recorded run")
     run.set_defaults(handler=cmd_run)
+
+    again = actions.add_parser("rescore", help="score a recorded run again against today's ground truth")
+    again.add_argument("run", help="a run file written by `omw eval run`")
+    again.add_argument("--out", help="where to write the re-scored run (default: overwrite the input)")
+    again.set_defaults(handler=cmd_rescore)
 
     report = actions.add_parser("report", help="run the scripted planners and rewrite eval/README.md results")
     report.add_argument("--transport", choices=["mcp", "direct"], default="mcp")
