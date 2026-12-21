@@ -12,6 +12,7 @@ import pytest
 from clickhouse_connect.driver.client import Client
 from clickhouse_connect.driver.exceptions import DatabaseError
 
+from omw.pipelines.destination import clickhouse
 from omw.pipelines.google_ads import run_daily
 from tests.integration.conftest import setting
 from tests.unit.google_ads.conftest import CUSTOMER, FakeGoogleAdsClient, fixture_results
@@ -23,7 +24,7 @@ TODAY = date(2026, 10, 5)  # 30-day window ends 2026-10-04 and covers the fixtur
 
 
 def _destination() -> Any:
-    return dlt.destinations.clickhouse(
+    return clickhouse(
         credentials={
             "host": setting("OMW_CLICKHOUSE_HOST"),
             "port": int(setting("OMW_CLICKHOUSE_NATIVE_PORT")),

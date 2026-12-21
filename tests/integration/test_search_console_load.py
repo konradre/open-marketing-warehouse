@@ -12,6 +12,7 @@ import pytest
 from clickhouse_connect.driver.client import Client
 from clickhouse_connect.driver.exceptions import DatabaseError
 
+from omw.pipelines.destination import clickhouse
 from omw.pipelines.search_console import run_backfill, run_daily, source_state
 from omw.sources.search_console import GRAINS, backfill_progress
 from omw.sources.search_console.windows import backfill_chunks
@@ -25,7 +26,7 @@ TODAY = date(2026, 10, 5)  # daily window 2026-09-25..10-04 covers the fixture d
 
 
 def _destination() -> Any:
-    return dlt.destinations.clickhouse(
+    return clickhouse(
         credentials={
             "host": setting("OMW_CLICKHOUSE_HOST"),
             "port": int(setting("OMW_CLICKHOUSE_NATIVE_PORT")),

@@ -21,6 +21,7 @@ from omw.pipelines import linkedin_ads as linkedin_pipeline
 from omw.pipelines import meta_ads as meta_pipeline
 from omw.pipelines import stripe as stripe_pipeline
 from omw.pipelines import twenty as twenty_pipeline
+from omw.pipelines.destination import clickhouse
 from omw.pipelines.marts import SQL_DIR, statements
 from omw.sources.linkedin_ads import LinkedInAuth
 from omw.sources.twenty.source import default_session as twenty_session
@@ -37,7 +38,7 @@ DATASETS = ("meta_ads", "google_ads", "stripe", "linkedin_ads", "twenty")
 
 
 def _destination() -> Any:
-    return dlt.destinations.clickhouse(
+    return clickhouse(
         credentials={
             "host": setting("OMW_CLICKHOUSE_HOST"),
             "port": int(setting("OMW_CLICKHOUSE_NATIVE_PORT")),
