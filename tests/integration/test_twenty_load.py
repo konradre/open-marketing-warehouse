@@ -15,6 +15,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from omw.metrics import MetricRequest, Mood, TimeRange, load_catalog
 from omw.metrics.runner import answer_request, clickhouse_executor
+from omw.pipelines.destination import clickhouse
 from omw.pipelines.twenty import run_daily
 from omw.sources.twenty.source import default_session
 from tests.integration.conftest import setting
@@ -26,7 +27,7 @@ DATASET = "twenty"
 
 
 def _destination() -> Any:
-    return dlt.destinations.clickhouse(
+    return clickhouse(
         credentials={
             "host": setting("OMW_CLICKHOUSE_HOST"),
             "port": int(setting("OMW_CLICKHOUSE_NATIVE_PORT")),

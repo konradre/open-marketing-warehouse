@@ -7,10 +7,10 @@ load, so its earlier rows would stay: spend the platform no longer reports.
 ``replace_slices`` closes that gap. It passes the fetched rows through, then yields one *clearing row* for
 every (slice, day) the run fetched and found empty. A clearing row carries the merge key and sets ``CLEARED``,
 the table's ``hard_delete`` column: dlt deletes by its key like any other row of the load and never inserts
-it. On ClickHouse the merge stays what it was: one lightweight
-``DELETE ... WHERE (key) IN (SELECT key FROM <staging>)`` and one ``INSERT ... SELECT`` from staging that
-skips the clearing rows. No ``ALTER TABLE ... DELETE`` mutation, no extra statement, and the whole slice
-changes in one load, as the clickhouse-agent-query-safety skill asks.
+it. On ClickHouse the merge (``omw.pipelines.destination``, docs/design/atomic-merge.md) inserts the load
+from staging without the clearing rows, then deletes with lightweight ``DELETE``s the older loads' rows whose
+key is in staging, the clearing rows' keys among them. No ``ALTER TABLE ... DELETE`` mutation, and the whole
+slice changes in one load, as the clickhouse-agent-query-safety skill asks.
 
 A slice that loaded no row at all in its window is left as it is. Zero rows for a window that should have data
 is a failed pull (the dlt-custom-source skill), and a failed pull must not erase the last good one: the sync

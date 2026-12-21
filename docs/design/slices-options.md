@@ -254,6 +254,8 @@ ones are strict xfails or are written down below with what is missing to test th
   on the next run, while a terminal error abandons it. Reproduced with a `CHECK` constraint that fails the
   insert: all 9 rows of the window are gone. Not specific to the candidate (plain `delete-insert` did the
   same). A fix replaces dlt's merge job: insert first, then delete the older `_dlt_load_id`s of the same keys.
+  *Fixed on `t28-fix-o1-atomic-merge`: `omw.pipelines.destination` replaces the merge job with an
+  insert-first one (`docs/design/atomic-merge.md`); the xfail is removed.*
 - **O2 (strict xfail): option A on a day LinkedIn is still settling.** The batches and the account total of a
   split day are read moments apart. While LinkedIn still revises the day (yesterday, at the default run
   hour), they differ and the whole LinkedIn run fails, for every account. So an account big enough to split
@@ -321,3 +323,4 @@ The operator accepted the recommended answer to each §6 question:
 
 Still open after the ruling: O1 (dlt's merge is not atomic on ClickHouse; a fix replaces the merge job with
 insert-then-delete-older-loads), O3 and O4 (need one real Meta and one real LinkedIn response).
+O1 is fixed on `t28-fix-o1-atomic-merge` (`docs/design/atomic-merge.md`).

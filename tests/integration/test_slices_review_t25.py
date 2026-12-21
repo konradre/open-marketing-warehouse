@@ -70,16 +70,6 @@ def test_a_table_loaded_before_the_candidate_takes_the_clearing_column_and_keeps
     assert _stored(admin_client) == [row for row in old if row[0] != second_day]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "T25 open: dlt's ClickHouse merge is not atomic (ClickHouse has no transactions): the DELETE of the "
-        "re-pulled slices runs, then the INSERT from staging fails, and the window's rows read as gone "
-        "until the package loads (dlt keeps it pending and the next run loads it first; a terminal error "
-        "abandons it). Not specific to the slices candidate: delete-insert did the same before it. A fix "
-        "replaces dlt's merge job (insert, then delete the older load ids of the same keys)."
-    ),
-)
 def test_a_merge_whose_insert_fails_keeps_the_rows_it_would_have_replaced(
     pipeline: dlt.Pipeline, admin_client: Client
 ) -> None:
@@ -97,3 +87,25 @@ def test_a_merge_whose_insert_fails_keeps_the_rows_it_would_have_replaced(
     with pytest.raises(Exception):  # noqa: B017 - dlt wraps the ClickHouse error in its own
         _run(pipeline, large, cap=10**6)
     assert _stored(admin_client) == old
+
+
+def test_the_run_after_a_failed_insert_replaces_the_window_once(
+    pipeline: dlt.Pipeline, admin_client: Client
+) -> None:
+    """The failed merge leaves the old rows; once the cause is gone, the next run (which loads the pending
+    package first, if dlt kept it) leaves the new rows, each once, and no row of the earlier load."""
+    account = CappedAnalytics({"810001": 2, "810002": 1}, START, days=3, cap=10**6)
+    _run(pipeline, account, cap=10**6)
+    old = _stored(admin_client)
+    admin_client.command(f"ALTER TABLE {TABLE} ADD CONSTRAINT t25_small CHECK impressions < 1000")
+
+    def large(path: str) -> list[dict[str, Any]]:
+        return [{**row, "impressions": 5000} for row in account(path)]
+
+    with pytest.raises(Exception):  # noqa: B017 - dlt wraps the ClickHouse error in its own
+        _run(pipeline, large, cap=10**6)
+    admin_client.command(f"ALTER TABLE {TABLE} DROP CONSTRAINT t25_small")
+    _run(pipeline, large, cap=10**6)
+    assert _stored(admin_client) == [(day, creative, 5000) for day, creative, _ in old]
+    loads = admin_client.query(f"SELECT uniqExact(_dlt_load_id) FROM {TABLE}").result_rows[0][0]
+    assert loads == 1

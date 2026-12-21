@@ -13,6 +13,7 @@ import responses
 from clickhouse_connect.driver.client import Client
 from clickhouse_connect.driver.exceptions import DatabaseError
 
+from omw.pipelines.destination import clickhouse
 from omw.pipelines.linkedin_ads import run_daily
 from omw.sources.linkedin_ads import LinkedInAuth
 from tests.integration.conftest import setting
@@ -25,7 +26,7 @@ TODAY = date(2026, 10, 5)
 
 
 def _destination() -> Any:
-    return dlt.destinations.clickhouse(
+    return clickhouse(
         credentials={
             "host": setting("OMW_CLICKHOUSE_HOST"),
             "port": int(setting("OMW_CLICKHOUSE_NATIVE_PORT")),

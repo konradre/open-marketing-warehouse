@@ -14,6 +14,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from omw.pipelines import ga4 as ga4_pipeline
 from omw.pipelines import stripe as stripe_pipeline
+from omw.pipelines.destination import clickhouse
 from tests.integration.conftest import setting
 from tests.unit.ga4.conftest import PROPERTY, FakeGA4Client, fixture_rows
 from tests.unit.stripe.conftest import FakeStripeClient
@@ -24,7 +25,7 @@ TODAY = date(2026, 10, 5)
 
 
 def _destination() -> Any:
-    return dlt.destinations.clickhouse(
+    return clickhouse(
         credentials={
             "host": setting("OMW_CLICKHOUSE_HOST"),
             "port": int(setting("OMW_CLICKHOUSE_NATIVE_PORT")),
