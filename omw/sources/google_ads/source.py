@@ -112,7 +112,8 @@ def google_ads(
     today: date | None = None,
     mode: str = "daily",
 ) -> Iterator[DltResource]:
-    """Google Ads performance and campaign entities for ``window`` (default: the last 30 complete days).
+    """Google Ads performance and campaign entities for ``window`` (default: the last ``RE_PULL_DAYS`` = 31
+    complete days).
 
     ``customer_ids`` and ``login_customer_id`` (the manager account) without dashes. ``client`` is
     injectable for tests; otherwise an OAuth refresh-token client is built from the secrets.
