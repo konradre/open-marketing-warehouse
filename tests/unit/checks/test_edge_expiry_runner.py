@@ -23,14 +23,40 @@ GA4_LOG = "raw.ga4___sync_windows"
 # --- expiry ---------------------------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: a datetime expiry (a date subclass) is subtracted from a date and raises TypeError",
-)
 def test_an_expiry_given_as_a_datetime_is_judged_by_its_day() -> None:
     (result,) = expiry_checks({"ga4": datetime(2026, 12, 1, 9, 30)}, TODAY)
     assert (result.status, result.observed) == (Status.WARN, 13.0)
     assert "expires on 2026-12-01 (in 13 days)" in result.detail
+
+
+def test_a_datetime_expiry_late_on_its_last_day_still_warns_and_the_day_after_fails() -> None:
+    (last_day,) = expiry_checks({"ga4": datetime(2026, 11, 18, 23, 59)}, TODAY)
+    (gone,) = expiry_checks({"ga4": datetime(2026, 11, 17, 23, 59)}, TODAY)
+    assert (last_day.status, last_day.observed) == (Status.WARN, 0.0)
+    assert (gone.status, gone.observed) == (Status.FAIL, -1.0)
+    assert "expired on 2026-11-17 (1 days ago)" in gone.detail
+
+
+def test_an_aware_datetime_expiry_is_judged_by_its_utc_day() -> None:
+    """01:00 in Perth on 2 December is 17:00 UTC on 1 December, the day the runner judges by."""
+    perth = timezone(timedelta(hours=8))
+    (result,) = expiry_checks({"ga4": datetime(2026, 12, 2, 1, 0, tzinfo=perth)}, TODAY)
+    assert (result.status, result.observed) == (Status.WARN, 13.0)
+    assert "expires on 2026-12-01 (in 13 days)" in result.detail
+
+
+def test_a_datetime_today_is_judged_by_its_day_for_tokens_and_the_linkedin_version() -> None:
+    def verdicts(results: list[CheckResult]) -> list[tuple[object, ...]]:
+        return [(r.report, r.status, r.observed, r.expected, r.detail) for r in results]
+
+    from_datetimes = expiry_checks(
+        {"linkedin_ads": datetime(2026, 12, 1, 9, 30)}, NOW, linkedin_version="202610"
+    )
+    from_days = expiry_checks({"linkedin_ads": date(2026, 12, 1)}, TODAY, linkedin_version="202610")
+    assert verdicts(from_datetimes) == verdicts(from_days)
+    assert [r.report for r in from_datetimes] == ["token", "api_version"] and from_datetimes[
+        0
+    ].observed == 13.0
 
 
 def test_a_padded_iso_date_is_read_and_an_iso_datetime_string_fails_loudly() -> None:
