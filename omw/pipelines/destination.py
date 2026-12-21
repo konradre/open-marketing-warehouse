@@ -23,8 +23,9 @@ A failure at step 2 leaves the older rows in place; a failure at step 3 leaves b
 The order holds only if each ``DELETE`` has finished when the next statement runs: step 2 counts the rows
 step 1 left. A lightweight ``DELETE`` waits for itself only under ``lightweight_deletes_sync`` > 0 (the
 server default is 2, but a profile or a user can set 0), so both deletes carry ``SETTINGS
-lightweight_deletes_sync = 2`` (``SYNC_DELETE``). Tables with nested tables, a merge source filter or a destination scope keep
-dlt's own merge job.
+lightweight_deletes_sync = 2`` (``SYNC_DELETE``).
+
+Tables with nested tables, a merge source filter or a destination scope keep dlt's own merge job.
 """
 
 from __future__ import annotations
@@ -119,7 +120,8 @@ def insert_first_sql(
             key_tuple = ", ".join(escape(name) for name in keys)
             key_conditions.append(f"({key_tuple}) IN (SELECT {key_tuple} FROM {staging})")
     sql.append(
-        f"DELETE FROM {root} WHERE ({' OR '.join(key_conditions)}) AND {load_id} NOT IN {this_load} {SYNC_DELETE}"
+        f"DELETE FROM {root} WHERE ({' OR '.join(key_conditions)}) AND {load_id} NOT IN {this_load}"
+        f" {SYNC_DELETE}"
     )
     return sql
 
