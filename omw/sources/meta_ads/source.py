@@ -39,7 +39,7 @@ from omw.sources.meta_ads.settings import (
 )
 from omw.sources.search_console.grains import column
 from omw.sources.slices import Fetched, replace_slices, sliced_columns
-from omw.sources.windows import Window, account_today
+from omw.sources.windows import Window, account_today, intraday_today
 
 log = logging.getLogger(__name__)
 
@@ -324,7 +324,10 @@ def meta_ads(
             )
             for account_id in account_ids
         }
-    window = window or cadence_window(mode, today or account_today())
+    # The hourly ``today`` cadence ends on the intraday live day; [daily] timezone moves only the daily and
+    # weekly windows (slices ruling #12).
+    today = today or (intraday_today() if mode == "today" else account_today())
+    window = window or cadence_window(mode, today)
     settings = {account_id: account_settings(account, leads) for account_id, account in accounts.items()}
     currencies = {account_id: currency for account_id, (currency, _) in settings.items()}
     timezones = {account_id: timezone for account_id, (_, timezone) in settings.items()}

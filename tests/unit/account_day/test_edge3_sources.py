@@ -256,14 +256,18 @@ def test_an_hourly_meta_run_without_a_day_keeps_the_intraday_live_day(
     assert _spy_meta_run(monkeypatch, "today")["today"] == date(2026, 12, 2)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG T28-2: meta_ads(mode='today') without today builds cadence_window('today', account_today()), "
-    "the [daily] timezone day, so the hourly window misses the live day; omw/sources/meta_ads/source.py",
-)
 def test_the_meta_source_hourly_cadence_without_a_day_ends_on_the_intraday_live_day(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _zones(monkeypatch, daily="America/Los_Angeles", intraday="Asia/Tokyo")
     _freeze(monkeypatch, TOKYO_MIDNIGHT)
     assert _logged(_meta_source(mode="today")) == (date(2026, 12, 1), date(2026, 12, 2))
+
+
+def test_an_hourly_meta_day_with_only_a_daily_zone_stays_on_utc(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With ``[daily] timezone`` set and ``[intraday] timezone`` unset, the hourly live day is UTC's (the
+    intraday default), not the daily zone's: Kiritimati's 2 December must not reach the hourly window."""
+    _zones(monkeypatch, daily="Pacific/Kiritimati")
+    _freeze(monkeypatch, TOKYO_MIDNIGHT)  # 05:00 on 2 December in Kiritimati, 15:00 on 1 December in UTC
+    assert _spy_meta_run(monkeypatch, "today")["today"] == date(2026, 12, 1)
+    assert _logged(_meta_source(mode="today")) == (date(2026, 11, 30), date(2026, 12, 1))
