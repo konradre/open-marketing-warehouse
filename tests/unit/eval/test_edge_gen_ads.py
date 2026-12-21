@@ -79,11 +79,6 @@ def test_a_day_is_loaded_once_per_grain_member_in_raw(world: World, table: str) 
     assert _duplicates(raw, GRAIN_KEYS[table]) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: Google ad group ids are built from the last four digits of the campaign id, so the USD and "
-    "EUR accounts' campaigns 20010001/20020001 (and ...02) share ad group ids",
-)
 def test_a_google_ad_group_id_belongs_to_one_campaign(world: World) -> None:
     """Google ad group ids are unique across accounts. Two campaigns in two currencies that share an id make
     a filter on ``ad_group_id`` add dollars to euros."""
@@ -92,6 +87,49 @@ def test_a_google_ad_group_id_belongs_to_one_campaign(world: World) -> None:
         owners[row["ad_group_id"]].add(row["campaign_id"])
     shared = {group: campaigns for group, campaigns in owners.items() if len(campaigns) > 1}
     assert shared == {}
+
+
+@pytest.mark.parametrize(
+    ("table", "column"),
+    [
+        ("google_ads_ad_groups", "ad_group_id"),
+        ("google_ads_search_terms", "ad_group_id"),
+        ("google_ads_asset_groups", "asset_group_id"),
+    ],
+)
+def test_a_google_child_id_belongs_to_one_campaign_account_and_currency_in_raw_too(
+    world: World, table: str, column: str
+) -> None:
+    """The raw tables carry the same ids as the agent's view, and no id spans two accounts or currencies."""
+    for rows in (world.tables[table], world.raw[_raw_of(table)]):
+        owners: dict[str, set[tuple[str, str, str]]] = defaultdict(set)
+        for row in rows:
+            owners[row[column]].add((row["campaign_id"], row["customer_id"], row["currency"]))
+        assert rows and {k: v for k, v in owners.items() if len(v) > 1} == {}
+
+
+def test_google_ad_group_and_asset_group_ids_never_collide(world: World) -> None:
+    """An ad group id is never also an asset group id: a join on either id reaches one kind of child."""
+    groups = {row["ad_group_id"] for row in world.tables["google_ads_ad_groups"]}
+    assets = {row["asset_group_id"] for row in world.tables["google_ads_asset_groups"]}
+    assert groups and assets and groups.isdisjoint(assets)
+
+
+def test_every_search_term_ad_group_is_a_reported_ad_group_of_its_campaign(world: World) -> None:
+    """A search term's ad group is one the ad group report carries, under the same campaign."""
+    known = {(row["campaign_id"], row["ad_group_id"]) for row in world.tables["google_ads_ad_groups"]}
+    terms = {(row["campaign_id"], row["ad_group_id"]) for row in world.tables["google_ads_search_terms"]}
+    assert terms and terms <= known
+
+
+def test_campaigns_sharing_trailing_digits_get_distinct_ad_group_ids(world: World) -> None:
+    """The USD and EUR accounts number their campaigns alike (20010001 / 20020001); their ad groups differ."""
+    by_campaign: dict[str, set[str]] = defaultdict(set)
+    for row in world.tables["google_ads_ad_groups"]:
+        by_campaign[row["campaign_id"]].add(row["ad_group_id"])
+    for usd, eur in (("20010001", "20020001"), ("20010002", "20020002")):
+        assert len(by_campaign[usd]) == 3 and len(by_campaign[eur]) == 3
+        assert by_campaign[usd].isdisjoint(by_campaign[eur])
 
 
 def test_meta_ad_set_and_ad_and_linkedin_creative_ids_belong_to_one_campaign(world: World) -> None:
