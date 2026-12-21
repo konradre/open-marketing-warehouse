@@ -8,14 +8,17 @@ rows rather than read from a stored total.
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import uuid
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 from omw.eval.questions.base import Question
-from omw.eval.runner import Run
-from omw.eval.scoring import Summary, summarise, wilson
+from omw.eval.runner import Row, Run, answer_of
+from omw.eval.scoring import Summary, score, summarise, wilson
 from omw.eval.truth import expected
 from omw.eval.world import SEED, TODAY, World
 
@@ -77,8 +80,28 @@ def write_runs(path: Path, runs: list[Payload]) -> None:
         head = {key: value for key, value in run.items() if key != "rows"}
         rows = ",\n".join("  " + json.dumps(row, separators=(",", ":")) for row in run["rows"])
         blocks.append(json.dumps(head, indent=1)[:-2] + ',\n "rows": [\n' + rows + "\n ]\n}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("[\n" + ",\n".join(blocks) + "\n]\n")
+    _replace(path, "[\n" + ",\n".join(blocks) + "\n]\n")
+
+
+def _replace(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` all at once: a sibling file is written first and renamed over the target,
+    so a write that fails part-way (a full disk, a crash) leaves the old file whole. ``omw eval rescore``
+    overwrites its input by default, and that input may be the only copy of a paid model run."""
+    target = Path(os.path.realpath(path))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        # Fails as an in-place write would (a directory, a read-only file) before anything is written:
+        # a rename alone would replace a read-only file without complaint.
+        with open(target, "r+b"):
+            pass
+    spare = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        spare.write_text(text)
+        if target.exists():
+            shutil.copymode(target, spare)
+        os.replace(spare, target)
+    finally:
+        spare.unlink(missing_ok=True)
 
 
 def _rounded(value: Any) -> Any:
@@ -92,16 +115,38 @@ def _rounded(value: Any) -> Any:
     return value
 
 
+def _kept(run: Run) -> Run:
+    """``run`` with each answer as it is kept (floats rounded, the server left out of a reason), scored again
+    where that changed it, so a kept row's outcome and detail describe the answer kept beside them and a
+    re-score of a fresh recording reproduces it."""
+    rows = []
+    for row in run.rows:
+        held = row.answer.to_dict()
+        kept = _rounded(held)
+        if "reason" in kept:
+            kept["reason"] = _SERVER.sub("", kept["reason"])
+        if kept != held:
+            answer = answer_of(kept)
+            row = Row(
+                row.question,
+                row.arm,
+                row.rep,
+                answer,
+                row.want,
+                score(row.question, row.want, answer),
+                row.calls,
+            )
+        rows.append(row)
+    return Run(run.planner, rows, run.model, run.started)
+
+
 def slim(run: Run) -> Payload:
     """A run small enough to keep in the repository: no tool results (each call's name and arguments stay,
     so any answer can be re-run) and no copy of the ground truth, which ``eval/questions.json`` holds."""
-    payload = run.to_dict()
+    payload = _kept(run).to_dict()
     for row in payload["rows"]:
         del row["expected"]
         row["detail"] = _SERVER.sub("", row["detail"])
-        row["answer"] = _rounded(row["answer"])
-        if "reason" in row["answer"]:
-            row["answer"]["reason"] = _SERVER.sub("", row["answer"]["reason"])
         row["calls"] = [
             {
                 "name": call["name"],
@@ -111,6 +156,18 @@ def slim(run: Run) -> Payload:
             for call in row["calls"]
         ]
     return payload
+
+
+def is_full(recorded: Payload) -> bool:
+    """Whether a recorded run was written by ``omw eval run --full`` (``Run.to_dict``, not ``slim``): its rows
+    keep the ground truth or its calls keep their tool results. A re-score writes such a run back in full, so
+    the tool results of a paid model run are never thrown away by re-scoring it."""
+    for row in recorded.get("rows", []):
+        if "expected" in row:
+            return True
+        if any(isinstance(call, dict) and "result" in call for call in row.get("calls", [])):
+            return True
+    return False
 
 
 def _summary(rows: Iterable[Payload]) -> Summary:
