@@ -4,6 +4,7 @@ it was, several runs in one file stay several runs, and re-scoring a re-scored f
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import logging
@@ -62,7 +63,7 @@ def _rescore(*argv: str) -> int:
     return cli.main(["eval", "rescore", *argv])
 
 
-# ---- read_runs ----------------------------------------------------------------------------------------------
+# ---- read_runs ---------------------------------------------------------------------------------------------
 
 
 def test_read_runs_reads_one_run_or_a_list_of_runs(tmp_path: Path) -> None:
@@ -251,7 +252,8 @@ def _writable_anyway(path: Path) -> bool:
 @pytest.mark.xfail(
     strict=True,
     reason="BUG T28-R1: write_runs writes the target in place (Path.write_text truncates first), so a write "
-    "that fails part-way through an in-place rescore leaves the input truncated (omw/eval/report.py write_runs)",
+    "that fails part-way through an in-place rescore leaves the input truncated "
+    "(omw/eval/report.py write_runs)",
 )
 def test_a_write_that_fails_part_way_never_leaves_the_input_truncated(
     tmp_path: Path, questions: list[Question], world: World, monkeypatch: pytest.MonkeyPatch
@@ -268,10 +270,8 @@ def test_a_write_that_fails_part_way_never_leaves_the_input_truncated(
         raise OSError(errno.ENOSPC, "No space left on device")
 
     monkeypatch.setattr(Path, "write_text", disk_full)
-    try:
+    with contextlib.suppress(OSError):
         _rescore(str(path))
-    except OSError:
-        pass
     monkeypatch.undo()
     after = json.loads(path.read_text())  # a truncated file does not even parse
     assert len(after) == len(before) and after[0]["planner"] == before[0]["planner"]
@@ -331,7 +331,7 @@ def test_rescoring_a_full_recording_keeps_its_tool_results(
     assert run["rows"][0]["calls"] == [call]
 
 
-# ---- the parser ---------------------------------------------------------------------------------------------
+# ---- the parser --------------------------------------------------------------------------------------------
 
 
 def test_rescore_without_a_run_file_is_a_usage_error() -> None:
