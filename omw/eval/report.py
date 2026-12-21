@@ -8,7 +8,10 @@ rows rather than read from a stored total.
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import uuid
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -77,8 +80,28 @@ def write_runs(path: Path, runs: list[Payload]) -> None:
         head = {key: value for key, value in run.items() if key != "rows"}
         rows = ",\n".join("  " + json.dumps(row, separators=(",", ":")) for row in run["rows"])
         blocks.append(json.dumps(head, indent=1)[:-2] + ',\n "rows": [\n' + rows + "\n ]\n}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("[\n" + ",\n".join(blocks) + "\n]\n")
+    _replace(path, "[\n" + ",\n".join(blocks) + "\n]\n")
+
+
+def _replace(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` all at once: a sibling file is written first and renamed over the target,
+    so a write that fails part-way (a full disk, a crash) leaves the old file whole. ``omw eval rescore``
+    overwrites its input by default, and that input may be the only copy of a paid model run."""
+    target = Path(os.path.realpath(path))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        # Fails as an in-place write would (a directory, a read-only file) before anything is written:
+        # a rename alone would replace a read-only file without complaint.
+        with open(target, "r+b"):
+            pass
+    spare = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        spare.write_text(text)
+        if target.exists():
+            shutil.copymode(target, spare)
+        os.replace(spare, target)
+    finally:
+        spare.unlink(missing_ok=True)
 
 
 def _rounded(value: Any) -> Any:

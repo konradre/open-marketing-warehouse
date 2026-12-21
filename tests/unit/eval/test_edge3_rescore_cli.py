@@ -249,12 +249,6 @@ def _writable_anyway(path: Path) -> bool:
     return os.access(path, os.W_OK)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG T28-R1: write_runs writes the target in place (Path.write_text truncates first), so a write "
-    "that fails part-way through an in-place rescore leaves the input truncated "
-    "(omw/eval/report.py write_runs)",
-)
 def test_a_write_that_fails_part_way_never_leaves_the_input_truncated(
     tmp_path: Path, questions: list[Question], world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -275,6 +269,30 @@ def test_a_write_that_fails_part_way_never_leaves_the_input_truncated(
     monkeypatch.undo()
     after = json.loads(path.read_text())  # a truncated file does not even parse
     assert len(after) == len(before) and after[0]["planner"] == before[0]["planner"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["model-a.json"]  # no half-written spare left
+
+
+def test_an_in_place_rewrite_keeps_the_file_mode_and_leaves_no_spare(
+    tmp_path: Path, questions: list[Question], world: World
+) -> None:
+    path = tmp_path / "model-a.json"
+    reporting.write_runs(path, [_sample(questions, world)])
+    path.chmod(0o640)
+    assert _rescore(str(path)) == 0
+    assert path.stat().st_mode & 0o777 == 0o640
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["model-a.json"]
+
+
+def test_an_in_place_rewrite_through_a_symlink_rewrites_the_file_it_points_at(
+    tmp_path: Path, questions: list[Question], world: World
+) -> None:
+    real, link = tmp_path / "real.json", tmp_path / "link.json"
+    reporting.write_runs(real, [_sample(questions, world)])
+    link.symlink_to(real)
+    assert _rescore(str(link)) == 0
+    assert link.is_symlink()
+    (run,) = json.loads(real.read_text())
+    assert [row["outcome"] for row in run["rows"]] == ["correct", "over_refusal"]
 
 
 # ---- idempotence ------------------------------------------------------------------------------------------
