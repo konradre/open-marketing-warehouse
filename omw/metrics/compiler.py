@@ -217,13 +217,14 @@ def compile_request(
     """``today`` is the ad accounts' day; ``utc_today`` the day Stripe and Twenty date by (SEMANTICS.md);
     ``re_pull_today`` the day each source's daily re-pull is dated by (``RE_PULL_CLOCKS``), for the
     restatement caveat. All are read from one clock when ``today`` is not given. A caller that pins ``today``
-    (the eval, a test) pins the whole plan: a day it does not give is that day, never the wall clock's."""
+    (the eval, a test) pins the whole plan: a day it does not give is that day, never the wall clock's. On the
+    wall clock, a partial ``re_pull_today`` overrides only the sources it names; the rest keep their clock."""
     if today is None:
         now = _now()
         today = intraday_today(now)
         utc_today = utc_today or now.date()
-        if re_pull_today is None:
-            re_pull_today = {source: clock(now) for source, clock in RE_PULL_CLOCKS.items()}
+        clocked = {source: clock(now) for source, clock in RE_PULL_CLOCKS.items()}
+        re_pull_today = {**clocked, **(re_pull_today or {})}
     utc_today = utc_today or today
     re_pull_today = re_pull_today or {}
     requested = resolve_metrics(catalog, request.metrics)
