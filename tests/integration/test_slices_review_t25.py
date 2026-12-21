@@ -87,3 +87,25 @@ def test_a_merge_whose_insert_fails_keeps_the_rows_it_would_have_replaced(
     with pytest.raises(Exception):  # noqa: B017 - dlt wraps the ClickHouse error in its own
         _run(pipeline, large, cap=10**6)
     assert _stored(admin_client) == old
+
+
+def test_the_run_after_a_failed_insert_replaces_the_window_once(
+    pipeline: dlt.Pipeline, admin_client: Client
+) -> None:
+    """The failed merge leaves the old rows; once the cause is gone, the next run (which loads the pending
+    package first, if dlt kept it) leaves the new rows, each once, and no row of the earlier load."""
+    account = CappedAnalytics({"810001": 2, "810002": 1}, START, days=3, cap=10**6)
+    _run(pipeline, account, cap=10**6)
+    old = _stored(admin_client)
+    admin_client.command(f"ALTER TABLE {TABLE} ADD CONSTRAINT t25_small CHECK impressions < 1000")
+
+    def large(path: str) -> list[dict[str, Any]]:
+        return [{**row, "impressions": 5000} for row in account(path)]
+
+    with pytest.raises(Exception):  # noqa: B017 - dlt wraps the ClickHouse error in its own
+        _run(pipeline, large, cap=10**6)
+    admin_client.command(f"ALTER TABLE {TABLE} DROP CONSTRAINT t25_small")
+    _run(pipeline, large, cap=10**6)
+    assert _stored(admin_client) == [(day, creative, 5000) for day, creative, _ in old]
+    loads = admin_client.query(f"SELECT uniqExact(_dlt_load_id) FROM {TABLE}").result_rows[0][0]
+    assert loads == 1

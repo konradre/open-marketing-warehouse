@@ -9,8 +9,9 @@ the load package is loaded again, and a terminal error abandons it.
 ``InsertFirstMergeJob`` turns the order round. Every statement is safe to run again, so a pending package
 that dlt retries (or the next run loads first) finishes the same merge:
 
-1. ``DELETE`` the rows of this load that an earlier, failed attempt left behind, but only when their count
-   differs from what the insert writes (an insert that broke off part way). A complete insert is kept.
+1. ``DELETE`` the rows of this load that an earlier, failed attempt left behind, unless they are exactly
+   the rows the insert writes, each once (counted by ``_dlt_id``): an insert that broke off part way is
+   cleared, a complete one is kept.
 2. ``INSERT`` the load from staging, skipping ``hard_delete`` (clearing) rows, unless this load's rows are
    already all there.
 3. ``DELETE`` the rows of every *older* load whose key (merge key or primary key) appears in staging, the
@@ -26,7 +27,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from dlt.common.schema.typing import C_DLT_LOAD_ID
+from dlt.common.schema.typing import C_DLT_ID, C_DLT_LOAD_ID
 from dlt.common.schema.utils import get_columns_names_with_prop, get_dedup_sort_tuple
 from dlt.destinations import clickhouse as _dlt_clickhouse
 from dlt.destinations.impl.clickhouse.clickhouse import ClickHouseClient, ClickHouseMergeJob
@@ -50,6 +51,7 @@ class InsertFirstMergeJob(ClickHouseMergeJob):
             or destination_scope is not None
             or not (primary or merge)
             or C_DLT_LOAD_ID not in root_table["columns"]
+            or C_DLT_ID not in root_table["columns"]
         ):
             return list(super().gen_merge_sql(table_chain, sql_client))
         return insert_first_sql(cls, root_table, sql_client, primary, merge)
@@ -91,10 +93,13 @@ def insert_first_sql(
 
     this_load = f"(SELECT DISTINCT {load_id} FROM {staging})"
     stored = f"(SELECT count() FROM {root} WHERE {load_id} IN {this_load})"
-    expected = f"(SELECT count() FROM ({rows}) AS _omw_merge_rows)"
+    # complete: every row the insert writes, each once (an insert only ever writes rows of `rows`)
+    row_key = escape(C_DLT_ID)
+    stored_rows = f"(SELECT (count(), uniqExact({row_key})) FROM {root} WHERE {load_id} IN {this_load})"
+    expected = f"(SELECT (count(), count()) FROM ({rows}) AS _omw_merge_rows)"
     sql = [
         f"DELETE FROM {root} WHERE {load_id} IN"
-        f" (SELECT DISTINCT {load_id} FROM {staging} WHERE {stored} != {expected})",
+        f" (SELECT DISTINCT {load_id} FROM {staging} WHERE {stored_rows} != {expected})",
         f"INSERT INTO {root}({col_str}) SELECT {col_str} FROM ({rows}) AS _omw_merge_rows WHERE {stored} = 0",
     ]
     key_conditions = []
