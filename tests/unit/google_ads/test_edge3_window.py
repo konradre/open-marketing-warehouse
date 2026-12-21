@@ -243,10 +243,6 @@ def test_the_live_gate_judges_the_window_that_was_queried_across_the_account_mid
 # --- the operator-facing description ---------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG GADS-W3: the daily mode's --help still says 'the last 30 days'; ruling #10 made it 31",
-)
 def test_the_daily_mode_help_names_the_thirty_one_day_re_pull(capsys: pytest.CaptureFixture[str]) -> None:
     """The module docstring says the daily run re-fetches the last 31 days; the CLI help an operator reads
     must say the same, not the pre-ruling 30."""

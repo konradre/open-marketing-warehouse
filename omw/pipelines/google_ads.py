@@ -118,7 +118,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "mode",
         choices=("daily", "today"),
-        help="daily: re-fetch the last 30 days and replace them; today: yesterday and today, hourly",
+        help=(
+            f"daily: re-fetch the last {RE_PULL_DAYS} days and replace them; "
+            "today: yesterday and today, hourly"
+        ),
     )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
