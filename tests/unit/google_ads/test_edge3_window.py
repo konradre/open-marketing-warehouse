@@ -206,11 +206,6 @@ def test_a_campaign_one_day_outside_the_window_leaves_an_empty_customer_a_sync(
 # --- the window the pipeline checks is the window it queried ---------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG GADS-W1: run_daily recomputes the window from a second clock read instead of using the "
-    "source's queried window; across the account midnight the live gate judges a different window",
-)
 def test_the_live_gate_judges_the_window_that_was_queried_across_the_account_midnight(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

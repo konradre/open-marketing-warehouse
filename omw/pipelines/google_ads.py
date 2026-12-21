@@ -90,8 +90,9 @@ def run_daily(
     if pipeline.has_pending_data:
         log.warning("loading a pending package from an earlier run first")
         pipeline.load()
-    source = google_ads(today=today, **source_kwargs)
-    window = source_kwargs.get("window") or trailing_window(today or account_today(), RE_PULL_DAYS)
+    # One clock read: the source queries the window the live gate judges, even across the account midnight.
+    window = source_kwargs.pop("window", None) or trailing_window(today or account_today(), RE_PULL_DAYS)
+    source = google_ads(today=today, window=window, **source_kwargs)
     sync = run_then_log(
         pipeline,
         source,
