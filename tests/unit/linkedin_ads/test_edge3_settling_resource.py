@@ -157,7 +157,9 @@ def test_one_account_withheld_leaves_the_other_accounts_last_day_loading() -> No
     window = Window(START, START + timedelta(days=1))
     a = CappedAnalytics({"810001": 3, "810002": 3}, START, days=2, cap=4)
     b = CappedAnalytics({"820001": 3, "820002": 3}, START, days=2, cap=4)
-    items = _items(_per_account({A: _drift(a, window.end, impressions=1), B: b}), [A, B], window, "CREATIVE", 4)
+    items = _items(
+        _per_account({A: _drift(a, window.end, impressions=1), B: b}), [A, B], window, "CREATIVE", 4
+    )
     assert {(r["account_id"], r["date"]) for r in items} == {(A, START), (B, START), (B, window.end)}
     assert len([r for r in items if r["account_id"] == B]) == 12
 

@@ -413,7 +413,9 @@ def test_the_next_run_loads_a_withheld_day_once_it_has_settled() -> None:
 # --- the warning ---
 
 
-def test_withholding_logs_one_warning_naming_the_account_and_the_day(caplog: pytest.LogCaptureFixture) -> None:
+def test_withholding_logs_one_warning_naming_the_account_and_the_day(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     account = CappedAnalytics({"810001": 3, "810002": 3}, START, days=2, cap=4)
     last = START + timedelta(days=1)
     with caplog.at_level(logging.WARNING, logger="omw.sources.linkedin_ads.analytics"):
