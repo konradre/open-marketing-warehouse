@@ -165,12 +165,6 @@ def test_every_account_logs_the_window_of_the_run(
     assert windows == {(RUN_WINDOW.start, RUN_WINDOW.end)}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG T28-1: run_daily computes one window for the live gate but each per-account source "
-    "recomputes its own from utc_today(); a run that crosses UTC midnight pulls and logs a later window for "
-    "the accounts after it than the one their live gate judges",
-)
 def test_a_run_that_crosses_utc_midnight_pulls_one_window_for_every_account(
     monkeypatch: pytest.MonkeyPatch, auth: LinkedInAuth
 ) -> None:
