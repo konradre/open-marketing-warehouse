@@ -53,9 +53,11 @@ def build_google(rng: Rng, world: World) -> None:
         }
         value = 80.0 if campaign.currency == "USD" else 72.0
         pmax = campaign.channel == "PERFORMANCE_MAX"
-        tail = campaign.campaign_id[-4:]
-        groups = [(f"31{tail}1", "Exact"), (f"31{tail}2", "Phrase"), (f"31{tail}3", "Broad")]
-        assets = [(f"61{tail}1", "Lifestyle imagery", "ENABLED"), (f"61{tail}2", "Product shots", "ENABLED")]
+        # Child ids carry the whole campaign id: Google ad group and asset group ids are unique across
+        # accounts, and campaigns in two accounts can share their trailing digits (20010001 / 20020001).
+        cid = campaign.campaign_id
+        groups = [(f"31{cid}1", "Exact"), (f"31{cid}2", "Phrase"), (f"31{cid}3", "Broad")]
+        assets = [(f"61{cid}1", "Lifestyle imagery", "ENABLED"), (f"61{cid}2", "Product shots", "ENABLED")]
         terms = SEARCH_TERMS.get(campaign.campaign_id, ())
         for day in days():
             total = delivery(rng, campaign, day)
