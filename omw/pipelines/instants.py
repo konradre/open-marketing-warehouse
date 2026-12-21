@@ -14,7 +14,8 @@ from datetime import UTC, datetime
 def instant(now: datetime | None = None) -> datetime:
     """``now`` as an instant in UTC: the current time when unset, a naive value taken as UTC wall-clock."""
     now = now or datetime.now(tz=UTC)
-    return now.astimezone(UTC) if now.tzinfo else now.replace(tzinfo=UTC)
+    # Python's own test of awareness: a tzinfo whose utcoffset() is None still leaves the value naive.
+    return now.astimezone(UTC) if now.utcoffset() is not None else now.replace(tzinfo=UTC)
 
 
 def utc_wall_clock(now: datetime | None = None) -> datetime:
