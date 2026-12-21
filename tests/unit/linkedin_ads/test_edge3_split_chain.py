@@ -41,7 +41,7 @@ def _during(outer: BaseException, context: BaseException) -> BaseException:
     return outer
 
 
-class _Wrapper(Exception):
+class _WrapperError(Exception):
     """A wrapper that, like ``PipelineStepFailed``, keeps the error it wraps on ``.exception``."""
 
     def __init__(self, exception: BaseException | None) -> None:
@@ -89,7 +89,7 @@ def test_found_through_the_step_failure_dlt_raises() -> None:
 
 def test_found_through_a_wrapper_that_only_sets_dot_exception() -> None:
     split = SplitDayError("short batch")
-    assert _split_day_error(_Wrapper(split)) is split
+    assert _split_day_error(_WrapperError(split)) is split
 
 
 def test_found_through_an_explicit_cause_chain() -> None:
@@ -107,14 +107,14 @@ def test_found_through_an_implicit_context_chain() -> None:
 
 def test_found_through_a_wrapper_whose_dot_exception_is_none() -> None:
     split = SplitDayError("short batch")
-    assert _split_day_error(_caused(_Wrapper(None), split)) is split
+    assert _split_day_error(_caused(_WrapperError(None), split)) is split
 
 
 def test_found_many_levels_deep() -> None:
     split = SplitDayError("short batch")
     error: BaseException = split
     for level in range(50):
-        error = _caused(RuntimeError(f"level {level}"), error) if level % 2 else _Wrapper(error)
+        error = _caused(RuntimeError(f"level {level}"), error) if level % 2 else _WrapperError(error)
     assert _split_day_error(_step_failed(error)) is split
 
 
@@ -166,7 +166,7 @@ def test_a_two_error_cycle_ends() -> None:
 
 
 def test_a_wrapper_holding_itself_on_dot_exception_ends() -> None:
-    wrapper = _Wrapper(None)
+    wrapper = _WrapperError(None)
     wrapper.exception = wrapper
     assert _split_day_error(wrapper) is None
 
@@ -174,6 +174,6 @@ def test_a_wrapper_holding_itself_on_dot_exception_ends() -> None:
 def test_a_split_day_behind_a_cycle_entry_is_still_found() -> None:
     """A chain that loops back to its start after passing a split day: the split day is reached first."""
     split = SplitDayError("short batch")
-    head = _Wrapper(split)
+    head = _WrapperError(split)
     split.__cause__ = head
     assert _split_day_error(head) is split
