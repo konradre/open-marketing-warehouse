@@ -379,12 +379,6 @@ def test_rescoring_a_rescored_run_gives_the_same_run(questions: list[Question], 
     assert slim(twice_run) == once
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG T28-R3: slim rounds a recorded answer to 10 significant digits but keeps the score detail "
-    "computed from the unrounded value, so the first re-score of a fresh recording rewrites its detail "
-    "(omw/eval/report.py slim, lines 101-102)",
-)
 def test_a_fresh_recording_rescores_to_itself(questions: list[Question], world: World) -> None:
     """A run just recorded by today's code, against today's truth, holds nothing a re-score could change:
     its kept detail must describe the answer it keeps."""
@@ -399,3 +393,35 @@ def test_a_fresh_recording_rescores_to_itself(questions: list[Question], world: 
     fresh = slim(Run("model:x", [Row(question, "sql", 0, answer, want, result, [])]))
     again, _ = rescore(fresh, questions, world)
     assert slim(again)["rows"] == fresh["rows"]
+
+
+def test_a_fresh_recording_of_every_kind_of_answer_rescores_to_itself_summary_and_all(
+    questions: list[Question], world: World
+) -> None:
+    """slim scores a rounded answer again; the summary it writes counts the outcomes it keeps, and an error
+    row whose reason named the server keeps a reason and a detail with no server in them."""
+    from omw.eval.runner import Row, Run
+    from omw.eval.scoring import score
+
+    scalar, want = _answerable(questions, world, "scalar")
+    rows_q, rows_want = _rows_question(questions, world)
+    trap = _trap(questions)
+    assert want.value is not None and rows_want.rows is not None
+    long_rows = [
+        (label, None if value is None else value * 1.0000000000001) for label, value in rows_want.rows
+    ]
+    answers = [
+        (scalar, want, AgentAnswer("answer", value=want.value * 3.141592653589793)),
+        (scalar, want, AgentAnswer("answer", value=want.value * (1 + 1e-13))),
+        (rows_q, rows_want, AgentAnswer("answer", rows=long_rows)),
+        (trap, expected(trap, world), AgentAnswer("error", reason="boom (version 26.1.1 (official build))")),
+    ]
+    run = Run(
+        "model:x",
+        [Row(q, "sql", rep, a, w, score(q, w, a), []) for rep, (q, w, a) in enumerate(answers)],
+    )
+    fresh = slim(run)
+    assert "version" not in fresh["rows"][3]["answer"]["reason"] + fresh["rows"][3]["detail"]
+    again, dropped = rescore(fresh, questions, world)
+    assert dropped == []
+    assert slim(again) == fresh

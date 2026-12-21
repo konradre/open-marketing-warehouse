@@ -17,8 +17,8 @@ from pathlib import Path
 from typing import Any
 
 from omw.eval.questions.base import Question
-from omw.eval.runner import Run
-from omw.eval.scoring import Summary, summarise, wilson
+from omw.eval.runner import Row, Run, answer_of
+from omw.eval.scoring import Summary, score, summarise, wilson
 from omw.eval.truth import expected
 from omw.eval.world import SEED, TODAY, World
 
@@ -115,16 +115,38 @@ def _rounded(value: Any) -> Any:
     return value
 
 
+def _kept(run: Run) -> Run:
+    """``run`` with each answer as it is kept (floats rounded, the server left out of a reason), scored again
+    where that changed it, so a kept row's outcome and detail describe the answer kept beside them and a
+    re-score of a fresh recording reproduces it."""
+    rows = []
+    for row in run.rows:
+        held = row.answer.to_dict()
+        kept = _rounded(held)
+        if "reason" in kept:
+            kept["reason"] = _SERVER.sub("", kept["reason"])
+        if kept != held:
+            answer = answer_of(kept)
+            row = Row(
+                row.question,
+                row.arm,
+                row.rep,
+                answer,
+                row.want,
+                score(row.question, row.want, answer),
+                row.calls,
+            )
+        rows.append(row)
+    return Run(run.planner, rows, run.model, run.started)
+
+
 def slim(run: Run) -> Payload:
     """A run small enough to keep in the repository: no tool results (each call's name and arguments stay,
     so any answer can be re-run) and no copy of the ground truth, which ``eval/questions.json`` holds."""
-    payload = run.to_dict()
+    payload = _kept(run).to_dict()
     for row in payload["rows"]:
         del row["expected"]
         row["detail"] = _SERVER.sub("", row["detail"])
-        row["answer"] = _rounded(row["answer"])
-        if "reason" in row["answer"]:
-            row["answer"]["reason"] = _SERVER.sub("", row["answer"]["reason"])
         row["calls"] = [
             {
                 "name": call["name"],

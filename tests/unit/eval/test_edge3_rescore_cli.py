@@ -316,12 +316,6 @@ def test_rescoring_a_rescored_file_changes_no_byte(
     assert path.read_bytes() == once
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG T28-R3: slim rounds a recorded answer to 10 significant digits but keeps the score detail "
-    "computed from the unrounded value, so a re-score rewrites the detail of every wrong long-float answer "
-    "(omw/eval/report.py slim, lines 101-102)",
-)
 def test_the_published_scripted_results_rescore_to_themselves(tmp_path: Path) -> None:
     """``eval/results/scripted.json`` was scored by today's code against today's truth (CI checks it), so a
     re-score of it must reproduce the file exactly."""
