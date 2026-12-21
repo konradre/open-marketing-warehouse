@@ -290,10 +290,6 @@ def test_twenty_cursor_compares_both_timestamp_spellings(replay: Replay, demo_di
     assert all(r["updatedAt"] >= stamp for r in with_ms["data"]["people"])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: replay/rest.py twenty() restarts from the first record on an unknown starting_after",
-)
 def test_twenty_unknown_cursor_does_not_restart_from_the_first_record(replay: Replay) -> None:
     """A cursor that names no record cannot be resumed from. Answering with the first page again (as
     Stripe's handler beside it does not) makes a paging client read records twice or loop."""
@@ -301,6 +297,35 @@ def test_twenty_unknown_cursor_does_not_restart_from_the_first_record(replay: Re
     response = replay.session.get(f"{TWENTY}/companies", params={"limit": "3", "starting_after": "nope"})
     page = response.json()["data"]["companies"] if response.status_code == 200 else []
     assert response.status_code >= 400 or page != first
+
+
+def test_twenty_unknown_cursor_is_refused_with_twentys_error_shape(replay: Replay) -> None:
+    response = replay.session.get(f"{TWENTY}/companies", params={"limit": "3", "starting_after": "nope"})
+    assert response.status_code == 400
+    body = response.json()
+    assert body["statusCode"] == 400 and body["error"] == "BadRequestException"
+    assert any("nope" in message for message in body["messages"])
+
+
+def test_twenty_cursor_from_the_other_pass_is_refused(replay: Replay, demo_dir: Path) -> None:
+    """The live and deleted passes are different listings: a cursor of one names no record of the other."""
+    records = payload(demo_dir, "restated", "twenty", "opportunities")["data"]["opportunities"]
+    live = next(r["id"] for r in records if r["deletedAt"] is None)
+    gone = next(r["id"] for r in records if r["deletedAt"] is not None)
+    deleted_pass = {"filter": "deletedAt[is]:NOT_NULL", "starting_after": live}
+    assert replay.session.get(f"{TWENTY}/opportunities", params=deleted_pass).status_code == 400
+    live_pass = {"starting_after": gone}
+    assert replay.session.get(f"{TWENTY}/opportunities", params=live_pass).status_code == 400
+    own = replay.session.get(f"{TWENTY}/opportunities", params={**deleted_pass, "starting_after": gone})
+    assert own.status_code == 200
+
+
+def test_twenty_cursor_of_the_last_record_answers_an_empty_last_page(replay: Replay, demo_dir: Path) -> None:
+    records = payload(demo_dir, "restated", "twenty", "companies")["data"]["companies"]
+    live = sorted((r for r in records if r["deletedAt"] is None), key=lambda r: (r["updatedAt"], r["id"]))
+    page = _twenty(replay, "companies", starting_after=live[-1]["id"])
+    assert page["data"]["companies"] == []
+    assert page["pageInfo"] == {"hasNextPage": False, "startCursor": None, "endCursor": None}
 
 
 # ---- LinkedIn -------------------------------------------------------------------------------------------
