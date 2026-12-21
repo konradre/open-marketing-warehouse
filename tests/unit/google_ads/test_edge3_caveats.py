@@ -119,12 +119,6 @@ def test_the_wall_clock_caveat_starts_on_the_daily_window_start_in_one_zone(
     assert _first_day(caveat) == start
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG GADS-W2: the compiler dates the restatement boundary by intraday_today, but the daily "
-    "re-pull books its days by account_today ([daily] timezone first); a west [daily] zone leaves "
-    "the re-pull's first day outside the caveat",
-)
 def test_the_wall_clock_caveat_follows_the_daily_zone_the_re_pull_uses(
     monkeypatch: pytest.MonkeyPatch, catalog: Catalog
 ) -> None:

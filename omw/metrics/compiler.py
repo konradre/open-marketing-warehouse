@@ -8,8 +8,9 @@ first, then a FULL JOIN on them, then the derived arithmetic. What a request may
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, date
+from datetime import UTC, date, datetime
 from typing import Any
 
 import omw.sources.windows as windows
@@ -26,7 +27,8 @@ from omw.metrics.rules import (
     resolve_metrics,
 )
 from omw.metrics.schema import CAMPAIGN_KEY, PERIOD, TIME_DIMENSION, Catalog, Metric, Report
-from omw.sources.windows import intraday_today
+from omw.sources.search_console.windows import search_console_today
+from omw.sources.windows import account_today, intraday_today
 
 CAMPAIGN_KEYS_TABLE = "marts.campaign_keys"
 UTC_DATED_SOURCES = frozenset({"stripe", "twenty"})
@@ -35,18 +37,35 @@ and Twenty. A request's ``today`` is resolved in the ad accounts' time zone (``i
 source's own day can still be in progress, or already over, on a different day from that one."""
 
 
-def _utc_today() -> date:
-    """Today in UTC, the calendar Stripe and Twenty are dated by. Read through ``windows``'s own ``datetime``
-    (not a direct import of the class) so tests that freeze the clock for ``intraday_today`` freeze this the
-    same way; ``getattr`` keeps mypy from treating the module's own import as something it must re-export."""
-    now: Any = getattr(windows, "datetime")  # noqa: B009
-    result: date = now.now(UTC).date()
+RE_PULL_CLOCKS: dict[str, Callable[[datetime], date]] = {
+    "google_ads": account_today,
+    "meta_ads": account_today,
+    "ga4": account_today,
+    "linkedin_ads": windows.utc_today,
+    "search_console": search_console_today,
+}
+"""The calendar each source's daily re-pull ends its window on (slices ruling #12): ``[daily] timezone`` for
+Google Ads, Meta and GA4, UTC for LinkedIn, Pacific for Search Console. The restatement caveat dates its
+boundary by it; the live day ("is not over") keeps ``intraday_today``, as the hourly jobs do."""
+
+
+def _now() -> datetime:
+    """The wall clock, read through ``windows``'s own ``datetime`` (not a direct import of the class) so
+    tests that freeze the clock for ``intraday_today`` freeze this the same way; ``getattr`` keeps mypy from
+    treating the module's own import as something it must re-export."""
+    clock: Any = getattr(windows, "datetime")  # noqa: B009
+    result: datetime = clock.now(UTC)
     return result
 
 
 def _report_today(report: Report, today: date, utc_today: date) -> date:
     """The 'today' a report's own ``date`` column is dated against."""
     return utc_today if report.source in UTC_DATED_SOURCES else today
+
+
+def _re_pull_today(report: Report, today: date, utc_today: date, re_pull: Mapping[str, date]) -> date:
+    """The 'today' the source's daily re-pull ends its window before; the report's own day when not given."""
+    return re_pull.get(report.source) or _report_today(report, today, utc_today)
 
 
 @dataclass
@@ -189,15 +208,24 @@ def _report_query(
 
 
 def compile_request(
-    catalog: Catalog, request: MetricRequest, today: date | None = None, utc_today: date | None = None
+    catalog: Catalog,
+    request: MetricRequest,
+    today: date | None = None,
+    utc_today: date | None = None,
+    re_pull_today: Mapping[str, date] | None = None,
 ) -> Plan:
-    """``today`` is the ad accounts' day; ``utc_today`` the day Stripe and Twenty date by (SEMANTICS.md).
-    Both are read from one clock when neither is given. A caller that pins ``today`` (the eval, a test) pins
-    the whole plan: without its own ``utc_today``, that day is the UTC day too, never the wall clock's."""
+    """``today`` is the ad accounts' day; ``utc_today`` the day Stripe and Twenty date by (SEMANTICS.md);
+    ``re_pull_today`` the day each source's daily re-pull is dated by (``RE_PULL_CLOCKS``), for the
+    restatement caveat. All are read from one clock when ``today`` is not given. A caller that pins ``today``
+    (the eval, a test) pins the whole plan: a day it does not give is that day, never the wall clock's."""
     if today is None:
-        today = intraday_today()
-        utc_today = utc_today or _utc_today()
+        now = _now()
+        today = intraday_today(now)
+        utc_today = utc_today or now.date()
+        if re_pull_today is None:
+            re_pull_today = {source: clock(now) for source, clock in RE_PULL_CLOCKS.items()}
     utc_today = utc_today or today
+    re_pull_today = re_pull_today or {}
     requested = resolve_metrics(catalog, request.metrics)
     derived = [name for name in requested if name in catalog.derived]
     base: list[Metric] = []
@@ -250,7 +278,7 @@ def compile_request(
         select = [*keys, *output_select(catalog, requested)]
         sql = f"WITH {ctes} SELECT {', '.join(select)} FROM {joins} ORDER BY {order} LIMIT {request.limit}"
 
-    caveats = _caveats(base, reports, request, current, comparison, today, utc_today)
+    caveats = _caveats(base, reports, request, current, comparison, today, utc_today, re_pull_today)
     reaches_today = current is not None and any(
         not report.snapshot and current.start <= _report_today(report, today, utc_today) <= current.end
         for report in reports
@@ -266,14 +294,17 @@ def _caveats(
     comparison: Comparison | None,
     today: date,
     utc_today: date,
+    re_pull_today: Mapping[str, date],
 ) -> list[str]:
     found: list[str] = []
     for report in reports:
         day = _report_today(report, today, utc_today)
         if report.restatement_days and current is not None:
             # The re-pull covers the N days before today, today-N included: that is the first day that can
-            # still change, so the caveat names it as the start ("from"), never as the day before it.
-            boundary = date.fromordinal(day.toordinal() - report.restatement_days)
+            # still change, so the caveat names it as the start ("from"), never as the day before it. Its
+            # today is the source's daily-window day, which [daily] timezone can set west of the live day.
+            re_pull_day = _re_pull_today(report, today, utc_today, re_pull_today)
+            boundary = date.fromordinal(re_pull_day.toordinal() - report.restatement_days)
             if current.end >= boundary:
                 found.append(
                     f"{report.key}: days from {boundary} on are inside the source's "
