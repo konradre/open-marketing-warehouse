@@ -19,6 +19,8 @@ from omw.pipelines.destination import (
     clickhouse,
 )
 from omw.sources.slices import CLEARED
+from omw.sources.twenty import twenty as twenty_source
+from omw.sources.twenty.source import OBJECTS
 from tests.unit.test_slices import _sliced_resources
 
 DLT_COLUMNS: dict[str, Any] = {
@@ -134,3 +136,24 @@ def test_the_destination_keeps_dlts_name_and_every_pipeline_loads_through_it(tmp
         pipeline = module.build_pipeline(str(tmp_path / module.__name__))
         assert pipeline.destination is not None
         assert pipeline.destination.client_class is InsertFirstClickHouseClient, module.__name__
+
+
+@pytest.mark.parametrize("table", list(OBJECTS))
+def test_a_primary_key_table_inserts_the_newest_version_of_each_record(table: str) -> None:
+    """Twenty reads a record twice in one run when it changes mid-read: of the copies in staging, the insert
+    keeps the one with the latest ``updated_at`` (``dedup_sort: desc``), and the completeness check of step
+    1 counts the same de-duplicated rows."""
+    source = twenty_source(base_url="https://crm.invalid", api_key="k")
+    stored = dict(source.discover_schema().get_table(table))
+    stored["columns"] = {**stored["columns"], **DLT_COLUMNS}
+    client = _client([stored])
+    clear, insert, delete = InsertFirstMergeJob.gen_merge_sql(
+        [client.prepare_load_table(table)], client.sql_client
+    )
+    newest = "ROW_NUMBER() OVER (partition BY `id` ORDER BY `updated_at` DESC) AS _dlt_dedup_rn"
+    for statement in (clear, insert):
+        assert newest in statement
+        assert "WHERE _dlt_dedup_rn = 1 AND (1 = 1)" in statement
+    assert delete.startswith(
+        f"DELETE FROM {client.sql_client.get_qualified_table_names(table)[0]} WHERE ((`id`)"
+    )
