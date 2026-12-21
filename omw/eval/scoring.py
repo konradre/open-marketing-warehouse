@@ -123,7 +123,10 @@ def _mismatch(answer: AgentAnswer, want: Expected) -> str:
 
 
 def _empty(answer: AgentAnswer) -> bool:
-    return answer.value is None and answer.label is None and not answer.rows
+    """Whether the answer gave no value. Rows that carry no number give none: a row with no value counts as
+    left out when rows are matched, and is no number given instead of the number."""
+    no_rows = all(value is None for _, value in answer.rows or [])
+    return answer.value is None and answer.label is None and no_rows
 
 
 def _has_value(want: Expected) -> bool:

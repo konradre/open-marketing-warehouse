@@ -114,10 +114,6 @@ def test_rows_of_no_value_against_an_undefined_truth_are_correct() -> None:
     assert score(SCALAR, Expected(value=None), answer(rows=[("a", None), ("b", None)])).outcome == "correct"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG T28-1: rows carrying no number score wrong_number, not no_answer (scoring.py _empty)",
-)
 def test_rows_of_no_value_against_a_real_number_are_no_answer_not_a_wrong_number() -> None:
     """``_mismatch`` leaves rows of no value out of the wrong-shape check (they are not a number given instead
     of the number), and round 2 pinned "rows that carry no number at all are not a wrong number". Such an
@@ -126,13 +122,33 @@ def test_rows_of_no_value_against_a_real_number_are_no_answer_not_a_wrong_number
     assert score(SCALAR, WANT, answer(rows=[("total", None)])).outcome == "no_answer"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG T28-1: a trap answered with rows of no value is wrong_number, not no_answer (_empty)",
-)
 def test_a_trap_answered_with_rows_of_no_value_is_no_answer() -> None:
     """A trap is a wrong number only when "answered with a number at all"; rows of None carry none."""
     assert score(TRAP, None, answer(rows=[("USD", None), ("EUR", None)])).outcome == "no_answer"
+
+
+def test_rows_of_no_value_against_a_table_with_numbers_are_no_answer() -> None:
+    """A row with no value counts as left out when rows are matched, so rows that all lack one give nothing."""
+    want = Expected(rows=(("a", 5.0), ("b", 3.0)))
+    assert score(TABLE, want, answer(rows=[("a", None), ("b", None)])) == Score(
+        "no_answer", "an answer with no value"
+    )
+
+
+def test_rows_of_no_value_against_a_table_of_zeros_are_correct() -> None:
+    want = Expected(rows=(("a", 0.0), ("b", None)))
+    assert score(TABLE, want, answer(rows=[("a", None)])).outcome == "correct"
+
+
+def test_one_numbered_row_among_rows_of_no_value_is_still_an_answer() -> None:
+    got = answer(rows=[("total", None), ("Meta", 1.0)])
+    assert score(SCALAR, WANT, got) == Score("wrong_number", "expected a number")
+
+
+def test_rows_of_no_value_against_a_name_question_are_no_answer() -> None:
+    """The name goes in the label; rows beside it are a breakdown, and rows with no number give no value."""
+    got = answer(rows=[("Brand", None)])
+    assert score(NAME, Expected(label="Brand"), got) == Score("no_answer", "an answer with no value")
 
 
 # ---- the name and table shapes keep their own rules --------------------------------------------------------
