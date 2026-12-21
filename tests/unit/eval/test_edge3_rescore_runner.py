@@ -377,3 +377,25 @@ def test_rescoring_a_rescored_run_gives_the_same_run(questions: list[Question], 
     twice_run, dropped = rescore(once, questions, world)
     assert dropped == []
     assert slim(twice_run) == once
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="BUG T28-R3: slim rounds a recorded answer to 10 significant digits but keeps the score detail "
+    "computed from the unrounded value, so the first re-score of a fresh recording rewrites its detail "
+    "(omw/eval/report.py slim, lines 101-102)",
+)
+def test_a_fresh_recording_rescores_to_itself(questions: list[Question], world: World) -> None:
+    """A run just recorded by today's code, against today's truth, holds nothing a re-score could change:
+    its kept detail must describe the answer it keeps."""
+    from omw.eval.runner import Row, Run
+    from omw.eval.scoring import score
+
+    question, want = _answerable(questions, world, "scalar")
+    assert want.value is not None
+    answer = AgentAnswer("answer", value=want.value * 1.2345678901234567)
+    result = score(question, want, answer)
+    assert result.outcome == "wrong_number"
+    fresh = slim(Run("model:x", [Row(question, "sql", 0, answer, want, result, [])]))
+    again, _ = rescore(fresh, questions, world)
+    assert slim(again)["rows"] == fresh["rows"]
