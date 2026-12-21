@@ -12,7 +12,12 @@ from dlt.destinations.impl.clickhouse.clickhouse import ClickHouseClient, ClickH
 from dlt.extract import DltResource
 
 from omw.pipelines import ga4, google_ads, linkedin_ads, meta_ads, search_console, stripe, twenty
-from omw.pipelines.destination import InsertFirstClickHouseClient, InsertFirstMergeJob, clickhouse
+from omw.pipelines.destination import (
+    SYNC_DELETE,
+    InsertFirstClickHouseClient,
+    InsertFirstMergeJob,
+    clickhouse,
+)
 from omw.sources.slices import CLEARED
 from tests.unit.test_slices import _sliced_resources
 
@@ -51,6 +56,7 @@ def test_the_merge_inserts_first_then_deletes_only_older_loads_of_the_same_keys(
     # 1. a broken-off insert of this same load is cleared; a complete one (each row once) is kept
     assert clear.startswith(f"DELETE FROM {root} WHERE `_dlt_load_id` IN (SELECT DISTINCT `_dlt_load_id`")
     assert "uniqExact(`_dlt_id`)" in clear and " != " in clear
+    assert clear.endswith(f") {SYNC_DELETE}")  # step 2 counts what step 1 left: the delete must be done
     # 2. the load, without its clearing rows, unless it is stored already
     assert insert.startswith(f"INSERT INTO {root}(")
     assert f"FROM {staging} WHERE (`{CLEARED}` IS NULL OR `{CLEARED}` = False)" in insert
@@ -60,6 +66,7 @@ def test_the_merge_inserts_first_then_deletes_only_older_loads_of_the_same_keys(
     assert delete == (
         f"DELETE FROM {root} WHERE (({key}) IN (SELECT {key} FROM {staging}))"
         f" AND `_dlt_load_id` NOT IN (SELECT DISTINCT `_dlt_load_id` FROM {staging})"
+        " SETTINGS lightweight_deletes_sync = 2"
     )
     assert not any("ALTER" in statement for statement in (clear, insert, delete))
 
@@ -76,6 +83,7 @@ def test_a_table_with_a_primary_and_a_merge_key_deletes_older_rows_of_either() -
     assert "((`id`) IN (SELECT `id` FROM " in delete and " OR (`day`) IN (SELECT `day` FROM " in delete
     assert delete.endswith(
         "AND `_dlt_load_id` NOT IN (SELECT DISTINCT `_dlt_load_id` FROM `warehouse`.`raw_staging___both`)"
+        " SETTINGS lightweight_deletes_sync = 2"
     )
 
 

@@ -18,7 +18,12 @@ that dlt retries (or the next run loads first) finishes the same merge:
    clearing rows' keys among them.
 
 A failure at step 2 leaves the older rows in place; a failure at step 3 leaves both copies until the retry
-(read twice, never lost). Tables with nested tables, a merge source filter or a destination scope keep
+(read twice, never lost).
+
+The order holds only if each ``DELETE`` has finished when the next statement runs: step 2 counts the rows
+step 1 left. A lightweight ``DELETE`` waits for itself only under ``lightweight_deletes_sync`` > 0 (the
+server default is 2, but a profile or a user can set 0), so both deletes carry ``SETTINGS
+lightweight_deletes_sync = 2`` (``SYNC_DELETE``). Tables with nested tables, a merge source filter or a destination scope keep
 dlt's own merge job.
 """
 
@@ -33,7 +38,12 @@ from dlt.destinations import clickhouse as _dlt_clickhouse
 from dlt.destinations.impl.clickhouse.clickhouse import ClickHouseClient, ClickHouseMergeJob
 from dlt.destinations.sql_client import SqlClientBase
 
-__all__ = ["InsertFirstMergeJob", "InsertFirstClickHouseClient", "clickhouse"]
+__all__ = ["SYNC_DELETE", "InsertFirstMergeJob", "InsertFirstClickHouseClient", "clickhouse"]
+
+# A lightweight DELETE returns only once its rows are gone (on every replica): steps 2 and 3 read what the
+# delete before them left. ClickHouse: "the same as mutations_sync, but controls only execution of
+# lightweight deletes".
+SYNC_DELETE = "SETTINGS lightweight_deletes_sync = 2"
 
 
 class InsertFirstMergeJob(ClickHouseMergeJob):
@@ -99,7 +109,8 @@ def insert_first_sql(
     expected = f"(SELECT (count(), count()) FROM ({rows}) AS _omw_merge_rows)"
     sql = [
         f"DELETE FROM {root} WHERE {load_id} IN"
-        f" (SELECT DISTINCT {load_id} FROM {staging} WHERE {stored_rows} != {expected})",
+        f" (SELECT DISTINCT {load_id} FROM {staging} WHERE {stored_rows} != {expected})"
+        f" {SYNC_DELETE}",
         f"INSERT INTO {root}({col_str}) SELECT {col_str} FROM ({rows}) AS _omw_merge_rows WHERE {stored} = 0",
     ]
     key_conditions = []
@@ -107,7 +118,9 @@ def insert_first_sql(
         if keys:
             key_tuple = ", ".join(escape(name) for name in keys)
             key_conditions.append(f"({key_tuple}) IN (SELECT {key_tuple} FROM {staging})")
-    sql.append(f"DELETE FROM {root} WHERE ({' OR '.join(key_conditions)}) AND {load_id} NOT IN {this_load}")
+    sql.append(
+        f"DELETE FROM {root} WHERE ({' OR '.join(key_conditions)}) AND {load_id} NOT IN {this_load} {SYNC_DELETE}"
+    )
     return sql
 
 

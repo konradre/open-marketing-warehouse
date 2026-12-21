@@ -29,6 +29,12 @@ the `hard_delete` clearing rows, de-duplicated by primary key where there is one
 3. `DELETE` the stored rows of every *other* load whose merge key or primary key appears in staging (the
    clearing rows' keys among them).
 
+**Each delete is synchronous.** Step 2 counts what step 1 left, and a reader after step 3 must not see the
+older rows. A lightweight `DELETE` waits for its rows to go only when `lightweight_deletes_sync` is above 0
+(ClickHouse: "the same as `mutations_sync`, but controls only execution of lightweight deletes"; server
+default 2, but a settings profile can lower it). Both deletes therefore end in `SETTINGS
+lightweight_deletes_sync = 2` (`SYNC_DELETE` in `destination.py`); the unit tests pin it on both.
+
 Every state a failed attempt can leave ends in the same answer when dlt retries the job or the next run
 loads the pending package first:
 
