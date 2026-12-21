@@ -70,16 +70,6 @@ def test_a_table_loaded_before_the_candidate_takes_the_clearing_column_and_keeps
     assert _stored(admin_client) == [row for row in old if row[0] != second_day]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "T25 open: dlt's ClickHouse merge is not atomic (ClickHouse has no transactions): the DELETE of the "
-        "re-pulled slices runs, then the INSERT from staging fails, and the window's rows read as gone "
-        "until the package loads (dlt keeps it pending and the next run loads it first; a terminal error "
-        "abandons it). Not specific to the slices candidate: delete-insert did the same before it. A fix "
-        "replaces dlt's merge job (insert, then delete the older load ids of the same keys)."
-    ),
-)
 def test_a_merge_whose_insert_fails_keeps_the_rows_it_would_have_replaced(
     pipeline: dlt.Pipeline, admin_client: Client
 ) -> None:

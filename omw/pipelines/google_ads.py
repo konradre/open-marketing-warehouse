@@ -24,6 +24,7 @@ from typing import Any
 import dlt
 
 from omw.metrics.campaign_keys import sync_after_load
+from omw.pipelines.destination import clickhouse
 from omw.pipelines.marts import SQL_DIR, apply_marts
 from omw.pipelines.sync_log import run_then_log
 from omw.sources.google_ads import RE_PULL_DAYS, SOURCE_NAME, google_ads
@@ -64,10 +65,14 @@ def live_tests(pulled: Collection[str], window: Window) -> dict[str, Callable[[M
     return {"campaigns": lambda row: is_live_campaign(row, window)} if "campaigns" in pulled else {}
 
 
-def build_pipeline(pipelines_dir: str | None = None, destination: Any = "clickhouse") -> dlt.Pipeline:
+def build_pipeline(pipelines_dir: str | None = None, destination: Any = None) -> dlt.Pipeline:
+    """The source's pipeline; by default into the warehouse through ``omw.pipelines.destination``."""
     extra: dict[str, Any] = {"pipelines_dir": pipelines_dir} if pipelines_dir else {}
     pipeline: dlt.Pipeline = dlt.pipeline(
-        pipeline_name=PIPELINE_NAME, destination=destination, dataset_name=SOURCE_NAME, **extra
+        pipeline_name=PIPELINE_NAME,
+        destination=clickhouse() if destination is None else destination,
+        dataset_name=SOURCE_NAME,
+        **extra,
     )
     return pipeline
 

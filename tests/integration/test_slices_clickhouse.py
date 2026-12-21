@@ -15,6 +15,7 @@ import dlt
 import pytest
 from clickhouse_connect.driver.client import Client
 
+from omw.pipelines.destination import clickhouse
 from omw.sources.linkedin_ads.analytics import SplitDayError, analytics_resource
 from omw.sources.slices import CLEARED
 from omw.sources.windows import Window
@@ -42,7 +43,7 @@ def _drop(admin_client: Client) -> None:
 @pytest.fixture
 def pipeline(admin_client: Client, tmp_path_factory: pytest.TempPathFactory) -> Iterator[dlt.Pipeline]:
     _drop(admin_client)
-    destination = dlt.destinations.clickhouse(
+    destination = clickhouse(
         credentials={
             "host": setting("OMW_CLICKHOUSE_HOST"),
             "port": int(setting("OMW_CLICKHOUSE_NATIVE_PORT")),

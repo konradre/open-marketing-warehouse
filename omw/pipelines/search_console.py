@@ -22,6 +22,7 @@ from typing import Any
 import dlt
 from dlt.pipeline.exceptions import PipelineStepFailed
 
+from omw.pipelines.destination import clickhouse
 from omw.pipelines.marts import SQL_DIR, apply_marts
 from omw.pipelines.sync_log import run_then_log
 from omw.sources.search_console import SOURCE_NAME, Window, backfill_chunks, backfill_progress, search_console
@@ -40,10 +41,14 @@ class EmptyWindowError(RuntimeError):
     writes no row to the sync log, so the freshness check keeps counting from the last run that did load."""
 
 
-def build_pipeline(pipelines_dir: str | None = None, destination: Any = "clickhouse") -> dlt.Pipeline:
+def build_pipeline(pipelines_dir: str | None = None, destination: Any = None) -> dlt.Pipeline:
+    """The source's pipeline; by default into the warehouse through ``omw.pipelines.destination``."""
     extra: dict[str, Any] = {"pipelines_dir": pipelines_dir} if pipelines_dir else {}
     pipeline: dlt.Pipeline = dlt.pipeline(
-        pipeline_name=PIPELINE_NAME, destination=destination, dataset_name=SOURCE_NAME, **extra
+        pipeline_name=PIPELINE_NAME,
+        destination=clickhouse() if destination is None else destination,
+        dataset_name=SOURCE_NAME,
+        **extra,
     )
     return pipeline
 
