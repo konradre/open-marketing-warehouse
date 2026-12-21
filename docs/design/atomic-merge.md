@@ -29,6 +29,12 @@ the `hard_delete` clearing rows, de-duplicated by primary key where there is one
 3. `DELETE` the stored rows of every *other* load whose merge key or primary key appears in staging (the
    clearing rows' keys among them).
 
+**Each delete is synchronous.** Step 2 counts what step 1 left, and a reader after step 3 must not see the
+older rows. A lightweight `DELETE` waits for its rows to go only when `lightweight_deletes_sync` is above 0
+(ClickHouse: "the same as `mutations_sync`, but controls only execution of lightweight deletes"; server
+default 2, but a settings profile can lower it). Both deletes therefore end in `SETTINGS
+lightweight_deletes_sync = 2` (`SYNC_DELETE` in `destination.py`); the unit tests pin it on both.
+
 Every state a failed attempt can leave ends in the same answer when dlt retries the job or the next run
 loads the pending package first:
 
@@ -43,11 +49,26 @@ loads the pending package first:
 all. The over-count check (`omw/checks/overcount.py`) is the backstop; the next re-pull of the window
 deletes both older loads. Two lightweight deletes instead of one, and two scalar counts per merge.
 
+**An abandoned package.** The table above assumes dlt loads the package again. When the insert breaks off part
+way and the package is then abandoned (a terminal error, or the pending package dropped by hand), the part
+stays stored beside the older rows: those keys are counted twice until a later load re-pulls them, and its
+step 3 deletes both older loads. A key that has left the re-pull window by then is never loaded again, so it
+stays doubled until someone deletes the abandoned load (`DELETE ... WHERE _dlt_load_id = '<load id>'`); the
+over-count check (`omw/checks/overcount.py`) is what shows it. dlt's own merge left the same window empty
+instead.
+
 **Clearing rows.** Unchanged: their keys select the older rows step 3 deletes, and step 2 never inserts
 them. A load of clearing rows only inserts nothing and deletes the older rows of its days.
 
 **Kept on dlt's merge:** tables with nested tables, a merge source filter, a destination scope, no key, or
 without `_dlt_load_id`/`_dlt_id`. None of the sliced report tables is one of them.
+
+**dlt internals.** `destination.py` subclasses `ClickHouseClient` and `ClickHouseMergeJob` and calls
+internals outside dlt's documented API (`_create_merge_followup_jobs`, `_get_hard_delete_col_and_cond`,
+`gen_select_from_dedup_sql`, `get_merge_conditions`, `get_dedup_sort_tuple`). `pyproject.toml` asks only for `dlt>=1.0`; the lock pins
+1.32.0, the version this was built and tested against. Before moving the lock to another dlt, run
+`tests/unit/test_atomic_merge_sql.py` and `tests/integration/test_atomic_merge.py`: they pin the SQL the job
+renders and the end states on ClickHouse.
 
 ## Tests
 
@@ -56,4 +77,7 @@ without `_dlt_load_id`/`_dlt_id`. None of the sliced report tables is one of the
 - `tests/integration/test_atomic_merge.py`: each state of the table above, a clearing-only load, a primary
   key table with a key twice in the load; each merge run twice.
 - `tests/unit/test_atomic_merge_sql.py`: the statements for every sliced resource, both key kinds, the
-  fallbacks, and that every pipeline builds the destination.
+  fallbacks, `lightweight_deletes_sync = 2` on both deletes, the `dedup_sort` order (newest `updated_at`
+  first) for the twenty primary-key tables, and that every pipeline builds the destination.
+- `tests/unit/test_slices.py`, `tests/unit/twenty/test_edge2_runs.py`: each keeps its check of dlt's stock
+  merge job as a record of dlt's behaviour and runs the same check on the omw destination's SQL.

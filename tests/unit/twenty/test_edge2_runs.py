@@ -15,6 +15,8 @@ import responses
 from dlt.destinations.impl.clickhouse.clickhouse import ClickHouseMergeJob
 
 import omw.pipelines.twenty as twenty_pipeline
+from omw.pipelines.destination import InsertFirstMergeJob
+from omw.pipelines.destination import clickhouse as omw_clickhouse
 from omw.pipelines.twenty import MARTS_SQL, TIMELINE_SQL, run_daily
 from omw.sources.twenty import twenty
 from omw.sources.twenty.source import OBJECTS, default_session
@@ -259,8 +261,39 @@ def _merge_sql(table: str, pipelines_dir: Path) -> str:
     return "\n".join(ClickHouseMergeJob.gen_merge_sql([schema.get_table(table)], pipeline.sql_client()))
 
 
+def _omw_merge_sql(table: str, pipelines_dir: Path) -> str:
+    """The SQL the production destination (``omw.pipelines.destination``) runs for the same merge, on the
+    table as normalize leaves it (with dlt's load id and row key)."""
+    schema = twenty(base_url=BASE_URL, api_key="k", session=_session()).discover_schema()
+    stored = dict(schema.get_table(table))
+    stored["columns"] = {
+        **stored["columns"],
+        "_dlt_load_id": {"name": "_dlt_load_id", "data_type": "text", "nullable": False},
+        "_dlt_id": {
+            "name": "_dlt_id",
+            "data_type": "text",
+            "nullable": False,
+            "unique": True,
+            "row_key": True,
+        },
+    }
+    pipeline = dlt.pipeline(
+        "twenty_edge2_omw_merge_sql",
+        destination=omw_clickhouse(credentials="clickhouse://user:pw@clickhouse.invalid:9000/db"),
+        dataset_name="twenty",
+        pipelines_dir=str(pipelines_dir),
+    )
+    return "\n".join(InsertFirstMergeJob.gen_merge_sql([cast(Any, stored)], pipeline.sql_client()))
+
+
 @pytest.mark.parametrize("table", list(OBJECTS))
 def test_a_record_read_twice_in_one_run_merges_as_its_newest_version(table: str, tmp_path: Path) -> None:
+    # dlt's stock merge job: kept as a record of dlt's behaviour
     sql = _merge_sql(table, tmp_path)
     assert "ROW_NUMBER() OVER (partition BY `id`" in sql  # staging is deduplicated on the merge key
     assert "ORDER BY `updated_at` DESC" in sql
+    # the merge production runs (insert first): the same de-duplication, newest version kept
+    omw_sql = _omw_merge_sql(table, tmp_path)
+    assert "AS _omw_merge_rows" in omw_sql  # the insert-first job, not dlt's fallback
+    assert "ROW_NUMBER() OVER (partition BY `id` ORDER BY `updated_at` DESC) AS _dlt_dedup_rn" in omw_sql
+    assert "WHERE _dlt_dedup_rn = 1" in omw_sql
