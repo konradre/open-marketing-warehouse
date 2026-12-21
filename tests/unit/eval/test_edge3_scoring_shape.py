@@ -128,7 +128,7 @@ def test_a_trap_answered_with_rows_of_no_value_is_no_answer() -> None:
 
 
 def test_rows_of_no_value_against_a_table_with_numbers_are_no_answer() -> None:
-    """A row with no value counts as left out when rows are matched, so rows that all lack one give nothing."""
+    """A row with no value counts as left out when rows are matched, so rows that all lack one give none."""
     want = Expected(rows=(("a", 5.0), ("b", 3.0)))
     assert score(TABLE, want, answer(rows=[("a", None), ("b", None)])) == Score(
         "no_answer", "an answer with no value"
