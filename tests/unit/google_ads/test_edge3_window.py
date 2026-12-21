@@ -66,7 +66,7 @@ def test_the_re_pull_is_the_lag_plus_the_click_day() -> None:
 
 def test_the_pipeline_and_the_source_share_one_re_pull_length() -> None:
     """The pipeline recomputes the window for its live gate: it must use the source's length, not its own."""
-    assert pipeline_module.RE_PULL_DAYS == RE_PULL_DAYS
+    assert vars(pipeline_module)["RE_PULL_DAYS"] == RE_PULL_DAYS
 
 
 # --- exactly which runs re-pull a day --------------------------------------------------------------------
