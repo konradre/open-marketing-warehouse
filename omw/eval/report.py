@@ -136,6 +136,18 @@ def slim(run: Run) -> Payload:
     return payload
 
 
+def is_full(recorded: Payload) -> bool:
+    """Whether a recorded run was written by ``omw eval run --full`` (``Run.to_dict``, not ``slim``): its rows
+    keep the ground truth or its calls keep their tool results. A re-score writes such a run back in full, so
+    the tool results of a paid model run are never thrown away by re-scoring it."""
+    for row in recorded.get("rows", []):
+        if "expected" in row:
+            return True
+        if any(isinstance(call, dict) and "result" in call for call in row.get("calls", [])):
+            return True
+    return False
+
+
 def _summary(rows: Iterable[Payload]) -> Summary:
     return summarise((row["expect"] != "answer", row["outcome"], row["disclosed"]) for row in rows)
 

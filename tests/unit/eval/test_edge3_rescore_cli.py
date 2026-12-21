@@ -18,6 +18,7 @@ from omw.eval import cli as eval_cli
 from omw.eval import report as reporting
 from omw.eval.planner import AgentAnswer
 from omw.eval.questions.base import Question
+from omw.eval.runner import rescore
 from omw.eval.truth import expected
 from omw.eval.world import World
 
@@ -329,12 +330,6 @@ def test_the_published_scripted_results_rescore_to_themselves(tmp_path: Path) ->
     assert out.read_bytes() == reporting.SCRIPTED_FILE.read_bytes()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG T28-R2: cmd_rescore always slims the re-scored run, so rescoring a `run --full` recording "
-    "(in place, the default) silently and irreversibly drops every recorded tool result (omw/eval/cli.py "
-    "cmd_rescore, `runs.append(reporting.slim(run))`)",
-)
 def test_rescoring_a_full_recording_keeps_its_tool_results(
     tmp_path: Path, questions: list[Question], world: World
 ) -> None:
@@ -347,6 +342,32 @@ def test_rescoring_a_full_recording_keeps_its_tool_results(
     assert _rescore(str(path)) == 0
     (run,) = json.loads(path.read_text())
     assert run["rows"][0]["calls"] == [call]
+
+
+def test_a_full_recording_with_no_tool_calls_stays_full_and_rescores_to_itself(
+    tmp_path: Path, questions: list[Question], world: World
+) -> None:
+    """A `run --full` recording whose answers made no calls is told apart by the ground truth it keeps."""
+    path = tmp_path / "model-full.json"
+    reporting.write_runs(path, [rescore(_sample(questions, world), questions, world)[0].to_dict()])
+    assert _rescore(str(path)) == 0
+    once = path.read_bytes()
+    (run,) = json.loads(once)
+    assert all("expected" in row for row in run["rows"])
+    assert _rescore(str(path)) == 0
+    assert path.read_bytes() == once
+
+
+def test_a_slim_recording_stays_slim(tmp_path: Path, questions: list[Question], world: World) -> None:
+    question, value = _scalar(questions, world)
+    call = {"name": "run_query", "arguments": {"sql": "SELECT 1"}, "error": ""}
+    path = tmp_path / "model-slim.json"
+    reporting.write_runs(
+        path, [_run("model:a", [_row(question.id, {"kind": "answer", "value": value}, calls=[call])])]
+    )
+    assert _rescore(str(path)) == 0
+    (run,) = json.loads(path.read_text())
+    assert "expected" not in run["rows"][0] and run["rows"][0]["calls"] == [call]
 
 
 # ---- the parser --------------------------------------------------------------------------------------------
