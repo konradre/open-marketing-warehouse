@@ -223,7 +223,9 @@ def run(
     record_ops: bool = True,
     **source_kwargs: Any,
 ) -> RunResult:
-    today = today or account_today()
+    # The hourly ``today`` cadence keeps the intraday live day; [daily] timezone moves only the daily and
+    # weekly windows (slices ruling #12).
+    today = today or (intraday_today() if mode == "today" else account_today())
     pacer = pacer or MetaPacer()
     result = RunResult(mode)
 

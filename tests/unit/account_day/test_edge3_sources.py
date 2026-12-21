@@ -246,11 +246,6 @@ def test_a_daily_meta_run_without_a_day_takes_the_daily_zone(monkeypatch: pytest
     assert _spy_meta_run(monkeypatch, "daily")["today"] == date(2026, 12, 1)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG T28-1: run(mode='today') without today defaults to account_today() ([daily] timezone), "
-    "moving the hourly job's live day; omw/pipelines/meta_ads.py run()",
-)
 def test_an_hourly_meta_run_without_a_day_keeps_the_intraday_live_day(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
