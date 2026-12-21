@@ -43,7 +43,7 @@ def today_in(zone: ZoneInfo, now: datetime | None = None) -> date:
     as UTC wall-clock, as ``omw.pipelines.instants`` takes it, never as the host's local time (which
     ``astimezone`` would assume, moving the day on any host west or east of UTC)."""
     now = now or datetime.now(UTC)
-    return (now if now.tzinfo else now.replace(tzinfo=UTC)).astimezone(zone).date()
+    return (now if now.utcoffset() is not None else now.replace(tzinfo=UTC)).astimezone(zone).date()
 
 
 def account_today(now: datetime | None = None) -> date:

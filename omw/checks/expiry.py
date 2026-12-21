@@ -116,7 +116,11 @@ def expiry_checks(
     linkedin_version: str = LINKEDIN_VERSION,
 ) -> list[CheckResult]:
     """One ``token`` row per source in ``expiries`` that has a date, and LinkedIn's ``api_version`` row when
-    LinkedIn is among them."""
+    LinkedIn is among them.
+
+    A value may be an ISO date string, a ``date`` or a ``datetime`` object; a ``datetime`` (and a
+    ``datetime`` ``today``) is judged by its UTC calendar day, so it warns until that day ends. An ISO
+    datetime *string* is not a date and fails loudly as a configuration error."""
     today = _day(today)
     results: list[CheckResult] = []
     for source, expires_at in expiries.items():

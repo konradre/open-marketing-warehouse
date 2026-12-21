@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 
 import pytest
 
@@ -72,3 +72,27 @@ def test_freshness_is_judged_the_same_whichever_zone_now_carries(host_zone: str)
         runs.append((run.results[0].observed, run.results[0].status, token_query))
     assert runs[0] == runs[1]
     assert runs[0][:2] == (3.0, Status.PASS) and "recorded_at >= '2026-10-04 04:00:00'" in runs[0][2]
+
+
+class _NoOffset(tzinfo):
+    """A tzinfo whose ``utcoffset`` is None: Python treats the datetime as naive though ``tzinfo`` is set."""
+
+    def utcoffset(self, dt: datetime | None) -> timedelta | None:
+        return None
+
+    def dst(self, dt: datetime | None) -> timedelta | None:
+        return None
+
+    def tzname(self, dt: datetime | None) -> str | None:
+        return None
+
+
+def test_a_tzinfo_without_an_offset_is_taken_as_utc_wall_clock_not_host_local(host_zone: str) -> None:
+    from zoneinfo import ZoneInfo
+
+    from omw.sources.windows import today_in
+
+    odd = datetime(2026, 11, 1, 23, 30, tzinfo=_NoOffset())
+    assert instant(odd) == datetime(2026, 11, 1, 23, 30, tzinfo=UTC)
+    assert utc_wall_clock(odd) == datetime(2026, 11, 1, 23, 30)
+    assert today_in(ZoneInfo("Australia/Perth"), odd).isoformat() == "2026-11-02"
