@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from omw.sources.windows import Window, trailing_window
+from omw.sources.windows import Window, today_in, trailing_window
 
 DAILY_WINDOW_DAYS = 10
 """The daily sync re-fetches this many days and replaces them (Search Console lags 2-3 days)."""
@@ -31,7 +31,7 @@ __all__ = [
 
 def search_console_today(now: datetime | None = None) -> date:
     """Today in Pacific time: a daily window ends on the day before it, the last one that is over."""
-    return (now or datetime.now(UTC)).astimezone(REPORTING_ZONE).date()
+    return today_in(REPORTING_ZONE, now)
 
 
 def daily_window(today: date, days: int = DAILY_WINDOW_DAYS) -> Window:

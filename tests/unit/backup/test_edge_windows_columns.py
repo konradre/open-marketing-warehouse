@@ -5,13 +5,22 @@ from __future__ import annotations
 
 import time
 from collections.abc import Iterator
-from datetime import UTC, date, datetime
-from zoneinfo import ZoneInfoNotFoundError
+from datetime import UTC, date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pytest
 
 from omw.sources.columns import column
-from omw.sources.windows import Window, intraday_today, intraday_window, trailing_window
+from omw.sources.search_console.windows import search_console_today
+from omw.sources.windows import (
+    Window,
+    account_today,
+    intraday_today,
+    intraday_window,
+    today_in,
+    trailing_window,
+    utc_today,
+)
 
 
 def test_a_one_day_window_has_one_day_and_a_reversed_one_is_refused() -> None:
@@ -87,16 +96,61 @@ def test_intraday_today_with_an_unknown_zone_fails_loudly(monkeypatch: pytest.Mo
         intraday_today(datetime(2026, 11, 28, 12, 0, tzinfo=UTC))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: intraday_today reads a naive `now` as host-local time, not as UTC wall-clock (instants.py)",
-)
 def test_intraday_today_takes_a_naive_time_as_utc_like_every_other_clock(
     host_zone: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("INTRADAY__TIMEZONE", raising=False)
     # 20:00 UTC wall-clock on the 28th. Read as Los Angeles time it is 04:00 UTC on the 29th.
     assert intraday_today(datetime(2026, 11, 28, 20, 0)) == date(2026, 11, 28)
+
+
+def test_every_day_clock_takes_a_naive_time_as_utc_on_any_host(
+    host_zone: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each time is picked so that reading it as Los Angeles time (UTC-8 in November, so 8 hours later in UTC)
+    lands on another day in the clock's zone."""
+    monkeypatch.setenv("INTRADAY__TIMEZONE", "Asia/Tokyo")
+    monkeypatch.setenv("DAILY__TIMEZONE", "America/New_York")
+    tokyo_evening = datetime(2026, 11, 28, 10, 0)  # 19:00 on the 28th in Tokyo; as LA time, 03:00 on the 29th
+    ny_late = datetime(2026, 11, 28, 2, 0)  # 21:00 on the 27th in New York; as LA time, 05:00 on the 28th
+    utc_evening = datetime(2026, 11, 28, 20, 0)  # as LA time, 04:00 UTC on the 29th
+    pacific_late = datetime(2026, 11, 28, 2, 0)  # 18:00 on the 27th in Mountain View; as LA time, the 28th
+    assert (
+        intraday_today(tokyo_evening)
+        == intraday_today(tokyo_evening.replace(tzinfo=UTC))
+        == date(2026, 11, 28)
+    )
+    assert account_today(ny_late) == account_today(ny_late.replace(tzinfo=UTC)) == date(2026, 11, 27)
+    assert utc_today(utc_evening) == utc_today(utc_evening.replace(tzinfo=UTC)) == date(2026, 11, 28)
+    assert search_console_today(pacific_late) == date(2026, 11, 27)
+    assert search_console_today(pacific_late.replace(tzinfo=UTC)) == date(2026, 11, 27)
+
+
+@pytest.mark.parametrize(
+    ("naive", "expected"),
+    [
+        (datetime(2026, 12, 31, 23, 59), date(2026, 12, 31)),  # last minute of the year stays in it
+        (datetime(2027, 1, 1, 0, 0), date(2027, 1, 1)),  # midnight UTC is the new day, not the old one
+        (datetime(2028, 2, 29, 23, 30), date(2028, 2, 29)),  # leap day
+    ],
+)
+def test_the_utc_day_of_a_naive_time_is_its_own_date_at_day_boundaries(
+    host_zone: None, naive: datetime, expected: date
+) -> None:
+    assert utc_today(naive) == expected
+    assert today_in(ZoneInfo("UTC"), naive) == expected
+
+
+def test_a_naive_time_rolls_the_local_day_at_local_midnight_not_the_hosts(host_zone: None) -> None:
+    tokyo = ZoneInfo("Asia/Tokyo")  # UTC+9, no DST
+    assert today_in(tokyo, datetime(2026, 11, 28, 14, 59)) == date(2026, 11, 28)
+    assert today_in(tokyo, datetime(2026, 11, 28, 15, 0)) == date(2026, 11, 29)
+
+
+def test_an_aware_time_in_another_zone_is_converted_not_relabelled(host_zone: None) -> None:
+    perth = datetime(2026, 11, 29, 2, 0, tzinfo=timezone(timedelta(hours=8)))  # 18:00 UTC on the 28th
+    assert utc_today(perth) == date(2026, 11, 28)
+    assert today_in(ZoneInfo("Asia/Tokyo"), perth) == date(2026, 11, 29)
 
 
 def test_a_column_hint_is_typed_not_null_and_a_fresh_dict_each_time() -> None:
