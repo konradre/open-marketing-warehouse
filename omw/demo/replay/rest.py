@@ -157,8 +157,11 @@ def twenty(fixtures: Fixtures) -> Handler:
             records = [r for r in records if _instant(r[since[1]]) >= _instant(since[2])]
         records = sorted(records, key=lambda r: (r[field], r["id"]))
         after = call.query.get("starting_after")
-        if after:
-            position = next((n for n, r in enumerate(records) if r["id"] == after), -1)
+        if after is not None:  # a cursor that names no record cannot be resumed from: refuse it, as Stripe's
+            position = next((n for n, r in enumerate(records) if r["id"] == after), None)
+            if position is None:
+                message = f"Invalid cursor: starting_after {after!r} names no record of {path}"
+                return 400, {"statusCode": 400, "error": "BadRequestException", "messages": [message]}
             records = records[position + 1 :]
         limit = int(call.query.get("limit", 60))
         page = records[:limit]
