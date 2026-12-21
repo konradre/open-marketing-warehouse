@@ -75,7 +75,7 @@ def test_freshness_is_judged_the_same_whichever_zone_now_carries(host_zone: str)
 
 
 class _NoOffset(tzinfo):
-    """A tzinfo whose ``utcoffset`` is None: Python treats the datetime as naive despite ``tzinfo`` being set."""
+    """A tzinfo whose ``utcoffset`` is None: Python treats the datetime as naive though ``tzinfo`` is set."""
 
     def utcoffset(self, dt: datetime | None) -> timedelta | None:
         return None

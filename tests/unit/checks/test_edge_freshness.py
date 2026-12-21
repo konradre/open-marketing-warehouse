@@ -136,7 +136,8 @@ NEW_YORK = timezone(timedelta(hours=-5))
 
 def test_an_aware_now_west_of_utc_across_midnight_is_the_same_instant() -> None:
     """21:30-05:00 on 31 Oct is 02:30 UTC on 1 Nov: stripping the zone would put ``now`` five hours early,
-    making a sync logged at 00:30 UTC look three hours in the future and the token window start five hours early."""
+    making a sync logged at 00:30 UTC look three hours in the future and the token window start five hours
+    early."""
     aware_now = datetime(2026, 10, 31, 21, 30, tzinfo=NEW_YORK)
     warehouse = FakeWarehouse({GA4_LOG, "ops.pacing_events"})
     warehouse.when("ops.pacing_events", [])
