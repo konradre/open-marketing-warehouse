@@ -378,11 +378,11 @@ make scheduler && make schedule
   (`docs/design/atomic-merge.md`). A pipeline's working folder written before the upgrade keeps its cursors:
   the first run after the pull logs one dlt warning that the destination in its state differs, then merges
   as usual and loads nothing twice (`tests/integration/test_destination_upgrade.py`). Nothing to do by hand.
-- **The demo and evaluation data (T28).** The generator no longer attaches a note or a task to an
-  opportunity that was already deleted, and Google ad-group ids no longer collide across campaigns. A demo
-  or evaluation warehouse seeded before the pull holds the old rows until it is seeded again
-  (`make demo DEMO_ARGS=--force`). `eval/questions.json` did not change, and `eval/results/scripted.json`
-  keeps every outcome (its detail strings now print the rounded answer).
+- **The evaluation data (T28).** Its generator no longer attaches a note or a task to an opportunity that
+  was already deleted, and Google ad-group ids no longer collide across campaigns. An evaluation warehouse
+  seeded before the pull holds the old rows until `make eval-seed` runs again. `eval/questions.json` did not
+  change, and `eval/results/scripted.json` keeps every outcome (its detail strings now print the rounded
+  answer).
 - The ClickHouse version is pinned in the compose file and moves with the repository. Back up before a pull
   that changes it: an upgrade in place is supported, a downgrade is not.
 - **`ops.check_results` and `ops.pacing_events` created before their 400-day TTL existed** keep everything

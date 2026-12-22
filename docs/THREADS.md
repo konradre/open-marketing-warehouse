@@ -411,7 +411,8 @@ reviewers' follow-up notes.
 - The insert-first merge shows a window twice, not empty, if its last delete fails or a query lands between
   its steps; the over-count check is the backstop and the next re-pull repairs it.
 - The account-day lookup in the Meta source runs even when a window is passed, and its rule is written in two
-  places; the demo's LinkedIn and CRM child-id builders use the pattern fixed for Google ad groups; `_utc_iso`
+  places; the evaluation generator's LinkedIn and CRM child-id builders use the pattern fixed for Google ad
+  groups; `_utc_iso`
   in the Twenty source does not pad years below 1000; the Wilson interval does not reject z < 0.
 - Two checks against real responses, unchanged from T25: Meta deleted objects, LinkedIn cost rounding.
 
