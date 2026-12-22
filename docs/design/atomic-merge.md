@@ -65,8 +65,8 @@ without `_dlt_load_id`/`_dlt_id`. None of the sliced report tables is one of the
 
 **dlt internals.** `destination.py` subclasses `ClickHouseClient` and `ClickHouseMergeJob` and calls
 internals outside dlt's documented API (`_create_merge_followup_jobs`, `_get_hard_delete_col_and_cond`,
-`gen_select_from_dedup_sql`, `get_merge_conditions`, `get_dedup_sort_tuple`). `pyproject.toml` asks only for `dlt>=1.0`; the lock pins
-1.32.0, the version this was built and tested against. Before moving the lock to another dlt, run
+`gen_select_from_dedup_sql`, `get_merge_conditions`, `get_dedup_sort_tuple`). `pyproject.toml` therefore pins `dlt>=1.32,<1.33`, the
+line this was built and tested against (the lock holds 1.32.0). Before moving the pin to another dlt, run
 `tests/unit/test_atomic_merge_sql.py` and `tests/integration/test_atomic_merge.py`: they pin the SQL the job
 renders and the end states on ClickHouse.
 

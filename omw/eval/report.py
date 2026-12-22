@@ -97,6 +97,8 @@ def _replace(path: Path, text: str) -> None:
     spare = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
     try:
         spare.write_text(text)
+        with open(spare, "r+b") as handle:
+            os.fsync(handle.fileno())  # on disk before the rename: a crash must not leave an empty target
         if target.exists():
             shutil.copymode(target, spare)
         os.replace(spare, target)

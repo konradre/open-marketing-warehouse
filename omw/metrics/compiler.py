@@ -301,8 +301,10 @@ def _caveats(
     for report in reports:
         day = _report_today(report, today, utc_today)
         if report.restatement_days and current is not None:
-            # The re-pull covers the N days before today, today-N included: that is the first day that can
-            # still change, so the caveat names it as the start ("from"), never as the day before it. Its
+            # The source still revises the N days before today, today-N included: that is the first day
+            # that can still change, so the caveat names it as the start ("from"), never as the day before
+            # it. N is the platform's revision period, not the re-pull length: a re-pull may reach further
+            # back (Search Console 10 days, GA4 7) and re-fetch days the platform no longer changes. Its
             # today is the source's daily-window day, which [daily] timezone can set west of the live day.
             re_pull_day = _re_pull_today(report, today, utc_today, re_pull_today)
             boundary = date.fromordinal(re_pull_day.toordinal() - report.restatement_days)

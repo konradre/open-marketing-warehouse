@@ -273,6 +273,31 @@ def test_a_write_that_fails_part_way_never_leaves_the_input_truncated(
     assert sorted(p.name for p in tmp_path.iterdir()) == ["model-a.json"]  # no half-written spare left
 
 
+def test_the_new_file_is_flushed_to_disk_before_it_replaces_the_input(
+    tmp_path: Path, questions: list[Question], world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rename is atomic, the data behind it is not: without an fsync a crash right after the rename can
+    leave the target empty, and the target may be the only copy of a paid run."""
+    path = tmp_path / "model-a.json"
+    reporting.write_runs(path, [_sample(questions, world)])
+    steps: list[str] = []
+    real_fsync, real_replace = reporting.os.fsync, reporting.os.replace
+
+    def fsync(fd: int) -> None:
+        steps.append("fsync")
+        real_fsync(fd)
+
+    def replace(src: Any, dst: Any) -> None:
+        steps.append("replace")
+        assert Path(src).stat().st_size > 0  # the whole text is in the spare file by now
+        real_replace(src, dst)
+
+    monkeypatch.setattr(reporting.os, "fsync", fsync)
+    monkeypatch.setattr(reporting.os, "replace", replace)
+    assert _rescore(str(path)) == 0
+    assert steps == ["fsync", "replace"]
+
+
 def test_an_in_place_rewrite_keeps_the_file_mode_and_leaves_no_spare(
     tmp_path: Path, questions: list[Question], world: World
 ) -> None:

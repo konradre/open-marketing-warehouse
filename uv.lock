@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.12.*"
 
 [[package]]
@@ -1253,7 +1253,7 @@ eval = [
 [package.metadata]
 requires-dist = [
     { name = "clickhouse-connect", specifier = ">=0.8" },
-    { name = "dlt", extras = ["clickhouse"], specifier = ">=1.0" },
+    { name = "dlt", extras = ["clickhouse"], specifier = ">=1.32,<1.33" },
     { name = "facebook-business", specifier = ">=26.0.3" },
     { name = "google-auth", specifier = ">=2.62.1" },
     { name = "mcp", specifier = ">=1.0" },
