@@ -137,7 +137,7 @@ def cmd_rescore(args: argparse.Namespace) -> int:
                 "%s: %d recorded questions no longer exist: %s", run.planner, len(dropped), ", ".join(dropped)
             )
         _print(run)
-        runs.append(reporting.slim(run))
+        runs.append(run.to_dict() if reporting.is_full(recorded) else reporting.slim(run))
     out = Path(args.out) if args.out else Path(args.run)
     reporting.write_runs(out, runs)
     log.info("wrote %s", out)
@@ -211,7 +211,11 @@ def add_parser(commands: Any) -> None:
 
     again = actions.add_parser("rescore", help="score a recorded run again against today's ground truth")
     again.add_argument("run", help="a run file written by `omw eval run`")
-    again.add_argument("--out", help="where to write the re-scored run (default: overwrite the input)")
+    again.add_argument(
+        "--out",
+        help="where to write the re-scored run (default: overwrite the input); a `run --full` recording "
+        "stays full",
+    )
     again.set_defaults(handler=cmd_rescore)
 
     report = actions.add_parser("report", help="run the scripted planners and rewrite eval/README.md results")

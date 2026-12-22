@@ -14,13 +14,12 @@ from __future__ import annotations
 
 from typing import Any
 
-import dlt
-
 from omw.checks.results import Warehouse
 from omw.demo.fixtures import SOURCES, Manifest
 from omw.demo.world import Snapshot
 from omw.eval import seed as eval_seed
 from omw.eval.connect import DEV_PASSWORDS, setting
+from omw.pipelines.destination import clickhouse
 
 MARKER = "ops.demo_load"
 PARTIAL = "partial:"
@@ -35,7 +34,7 @@ class DemoRefusedError(RuntimeError):
 def destination() -> Any:
     """dlt's ClickHouse destination as the ``pipeline`` user, from the ``OMW_*`` settings (environment,
     then ``.env``, then the compose dev defaults): the demo needs no ``.dlt/secrets.toml``."""
-    return dlt.destinations.clickhouse(
+    return clickhouse(
         credentials={
             "host": setting("OMW_CLICKHOUSE_HOST", "127.0.0.1"),
             "port": int(setting("OMW_CLICKHOUSE_NATIVE_PORT", "9000")),

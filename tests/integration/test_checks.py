@@ -17,6 +17,7 @@ from omw.checks.results import CheckResult, write_results
 from omw.checks.runner import apply_ops_sql
 from omw.pipelines import ga4 as ga4_pipeline
 from omw.pipelines import search_console as sc_pipeline
+from omw.pipelines.destination import clickhouse
 from omw.pipelines.instants import utc_wall_clock
 from omw.pipelines.marts import SQL_DIR, statements
 from omw.pipelines.ops_log import PacingEvent, record_pacing_events
@@ -30,7 +31,7 @@ TODAY = date(2026, 10, 5)
 
 
 def _destination() -> Any:
-    return dlt.destinations.clickhouse(
+    return clickhouse(
         credentials={
             "host": setting("OMW_CLICKHOUSE_HOST"),
             "port": int(setting("OMW_CLICKHOUSE_NATIVE_PORT")),

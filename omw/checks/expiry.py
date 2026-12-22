@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Mapping
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 import dlt
 
 from omw.checks.results import CheckResult, Status
+from omw.pipelines.instants import utc_wall_clock
 from omw.sources.linkedin_ads.version import LINKEDIN_VERSION, WARN_MONTHS, check_version
 
 log = logging.getLogger(__name__)
@@ -55,13 +56,22 @@ def read_warn_days() -> int:
     return days
 
 
+def _day(value: date) -> date:
+    """The calendar day of ``value``. A ``datetime`` is a ``date`` subclass that cannot be subtracted from a
+    plain ``date``, so it is reduced to its day: an aware one to its UTC day (the day the runner judges by),
+    a naive one to its own day."""
+    return utc_wall_clock(value).date() if isinstance(value, datetime) else value
+
+
 def _token_result(source: str, expires_at: Any, today: date, warn_days: int) -> CheckResult | None:
     if expires_at is None or str(expires_at).strip() == "":
         return None
     what = CREDENTIALS.get(source, "credential")
     key = expiry_key(source)
     try:
-        day = expires_at if isinstance(expires_at, date) else date.fromisoformat(str(expires_at).strip())
+        day = (
+            _day(expires_at) if isinstance(expires_at, date) else date.fromisoformat(str(expires_at).strip())
+        )
     except ValueError:
         return CheckResult(
             source,
@@ -106,7 +116,12 @@ def expiry_checks(
     linkedin_version: str = LINKEDIN_VERSION,
 ) -> list[CheckResult]:
     """One ``token`` row per source in ``expiries`` that has a date, and LinkedIn's ``api_version`` row when
-    LinkedIn is among them."""
+    LinkedIn is among them.
+
+    A value may be an ISO date string, a ``date`` or a ``datetime`` object; a ``datetime`` (and a
+    ``datetime`` ``today``) is judged by its UTC calendar day, so it warns until that day ends. An ISO
+    datetime *string* is not a date and fails loudly as a configuration error."""
+    today = _day(today)
     results: list[CheckResult] = []
     for source, expires_at in expiries.items():
         result = _token_result(source, expires_at, today, warn_days)

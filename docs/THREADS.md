@@ -371,3 +371,49 @@ rounding).
 
 **Tests.** 4543 passed, 6 skipped, 14 xfailed; ruff, ruff format, mypy green; integration tests ran against a
 private ClickHouse stack. `omw eval report` (offline) is green and leaves `eval/` unchanged.
+
+## T28 — Remaining expected failures, round-3 edge tests and the insert-first merge (`t28-integrate`)
+
+Based on `main` after #68. Four runs of parallel agents on local branches, joined on one branch: a fix and an
+independent read-only review for every strict xfail that #68 left, a third round of edge tests on the code
+#68 added (with a verifier for every reported bug), fixes and reviews for what that round found, and the
+reviewers' follow-up notes.
+
+**Closed from earlier "left open" lists** (T23, T25): every strict xfail.
+- dlt's ClickHouse merge deleted before it inserted, so a failed insert lost the window. Loads now go through
+  `omw.pipelines.destination`: insert the new load, then delete the older loads of its keys, each step safe
+  to run again (`docs/design/atomic-merge.md`).
+- naive clocks in the freshness check, the backup windows and the Twenty cursor; a `datetime` expiry;
+- the generator: a note or task on an opportunity already deleted, Google ad-group ids that collided across
+  campaigns; the demo replay cursor that named no record; Wilson bounds just inside 0 and 1.
+
+**Round 3: 302 tests, 10 bugs, all confirmed and fixed.**
+- Meta's hourly job took its day from `[daily] timezone` when no day was passed (2);
+- `omw eval rescore`: an in-place re-score of a `--full` recording dropped its tool results, a failed write
+  truncated the input, a kept detail string described the unrounded answer (3);
+- Google Ads: the restatement caveat was dated by the live day instead of the re-pull's day (the fix dates it
+  per source: account day, UTC for LinkedIn, Pacific for Search Console), the live gate could judge a window
+  other than the one queried, the help text still said 30 days (3);
+- LinkedIn: the live gate and each account's source worked out their windows separately (1);
+- scoring: an answer of rows without a number scored as a wrong number (1).
+
+**Decisions.**
+- `restatement_days` stays "the days the source still revises" (`SEMANTICS.md`), not the re-pull length:
+  Search Console 3 inside a 10-day re-pull, GA4 3 inside 7. `tests/unit/metrics/test_restatement_vs_repull.py`
+  lists every pair and fails when one moves.
+- `dlt` is pinned to the 1.32 line, because the insert-first merge builds on dlt's merge internals.
+- Rows that carry no number or name are "no answer", for every answer shape.
+- A credential expiry is judged by its UTC day (`docs/DEPLOY.md`, "Credential expiry"): it warns through
+  the day and fails after it.
+- A re-scored run is flushed to disk before it replaces its input.
+
+**Left open.**
+- The insert-first merge shows a window twice, not empty, if its last delete fails or a query lands between
+  its steps; the over-count check is the backstop and the next re-pull repairs it.
+- The account-day lookup in the Meta source runs even when a window is passed, and its rule is written in two
+  places; the evaluation generator's LinkedIn and CRM child-id builders use the pattern fixed for Google ad
+  groups; `_utc_iso`
+  in the Twenty source does not pad years below 1000; the Wilson interval does not reject z < 0.
+- Two checks against real responses, unchanged from T25: Meta deleted objects, LinkedIn cost rounding.
+
+**Tests.** No xfail is left. Counts are in the pull request.

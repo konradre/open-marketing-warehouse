@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 
 LINKEDIN_VERSION = "202610"
 """The one place the version lives. Bump it after reading LinkedIn's migration notes for the new month."""
@@ -53,7 +53,7 @@ def check_version(version: str = LINKEDIN_VERSION, today: date | None = None) ->
     match = _VERSION.match(version)
     if not match:
         raise ValueError(f"LinkedIn-Version must be YYYYMM, got {version!r}")
-    today = today or date.today()
+    today = today or datetime.now(UTC).date()  # LinkedIn books its days in UTC, never the host's calendar
     released = date(int(match.group(1)), int(match.group(2)), 1)
     sunset = _add_months(released, SUPPORT_MONTHS)
     months_left = (sunset.year - today.year) * 12 + (sunset.month - today.month) - (today.day > 1)

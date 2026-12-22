@@ -51,10 +51,10 @@ def last_intraday_sql(source: str) -> str:
 
 
 def _age_hours(now: datetime, last: Any) -> float:
-    """Hours from ``last`` to ``now``. An aware ``last`` is the same instant in UTC, so it is converted before
-    its zone is dropped; a naive one is already the UTC wall clock the driver returns."""
+    """Hours from ``last`` to ``now``. Either one, when aware, is the same instant in UTC, so it is converted
+    before its zone is dropped; a naive one is already the UTC wall clock the driver returns."""
     last_at: datetime = utc_wall_clock(last) if isinstance(last, datetime) else last
-    return (now.replace(tzinfo=None) - last_at).total_seconds() / 3600
+    return (utc_wall_clock(now) - last_at).total_seconds() / 3600
 
 
 def intraday_freshness_checks(
@@ -87,9 +87,11 @@ def intraday_freshness_checks(
 
 
 def token_events_sql(since: datetime) -> str:
+    """Token-expiry events recorded at or after ``since``. An aware ``since`` is converted to the UTC wall
+    clock the ``DateTime`` column holds on a UTC server, not stripped of its zone."""
     return (
         f"SELECT source, event, detail FROM {PACING_EVENTS} "
-        f"WHERE event = 'token_expired' AND recorded_at >= '{since:%Y-%m-%d %H:%M:%S}'"
+        f"WHERE event = 'token_expired' AND recorded_at >= '{utc_wall_clock(since):%Y-%m-%d %H:%M:%S}'"
     )
 
 
@@ -99,6 +101,9 @@ def freshness_checks(
     budgets: dict[str, float] | None = None,
     existing_tables: set[str] | None = None,
 ) -> list[CheckResult]:
+    """``now`` is an instant (aware in any zone) or a naive UTC wall clock; both the age and the 24-hour
+    token window are measured from that instant."""
+    now = utc_wall_clock(now)
     budgets = DEFAULT_BUDGET_HOURS if budgets is None else budgets
     expired: dict[str, str] = {}
     if existing_tables is None or PACING_EVENTS in existing_tables:

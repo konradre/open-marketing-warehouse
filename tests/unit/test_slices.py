@@ -17,6 +17,8 @@ from dlt.destinations.impl.clickhouse.clickhouse import ClickHouseMergeJob
 from dlt.extract import DltResource
 
 from omw.pacing import MetaPacer
+from omw.pipelines.destination import SYNC_DELETE, InsertFirstClickHouseClient, InsertFirstMergeJob
+from omw.pipelines.destination import clickhouse as omw_clickhouse
 from omw.pipelines.sync_log import SYNC_LOG, normalized_counts, run_then_log
 from omw.sources.columns import column
 from omw.sources.ga4 import ga4
@@ -27,6 +29,11 @@ from omw.sources.search_console import search_console
 from omw.sources.slices import CLEARED, Fetched, clearing_row, is_cleared, replace_slices, sliced_columns
 from omw.sources.windows import Window
 from tests.unit.meta_ads.conftest import ACCOUNT, FakeAccount, FakeJob
+
+DLT_COLUMNS: dict[str, Any] = {
+    "_dlt_load_id": {"name": "_dlt_load_id", "data_type": "text", "nullable": False},
+    "_dlt_id": {"name": "_dlt_id", "data_type": "text", "nullable": False, "unique": True, "row_key": True},
+}
 
 WINDOW = Window(date(2026, 10, 1), date(2026, 10, 3))
 KEY = ("account_id", "date")
@@ -148,12 +155,22 @@ def _sliced_resources() -> Iterator[DltResource]:
     yield from (resource for name, resource in ads.resources.items() if name != SYNC_LOG)
 
 
-def _merge_sql(resource: DltResource) -> list[str]:
-    destination = clickhouse(credentials="clickhouse://user:secret@localhost:9000/warehouse")
+def _merge_sql(resource: DltResource, *, omw: bool = False) -> list[str]:
+    """The merge SQL for ``resource``: dlt's stock ClickHouse merge job (a record of dlt's behaviour), or with
+    ``omw`` the job the production destination runs, on the table as normalize leaves it (with dlt's load id
+    and row key)."""
+    factory = omw_clickhouse if omw else clickhouse
+    destination = factory(credentials="clickhouse://user:secret@localhost:9000/warehouse")
     schema = Schema("sliced")
-    schema.update_table(resource.compute_table_schema())
+    table_schema: dict[str, Any] = dict(resource.compute_table_schema())
+    if omw:
+        table_schema["columns"] = {**table_schema["columns"], **DLT_COLUMNS}
+    schema.update_table(table_schema)  # type: ignore[arg-type]
     client = destination.client(schema, destination.spec()._bind_dataset_name(dataset_name="raw"))
     table = client.prepare_load_table(resource.name)
+    if omw:
+        assert isinstance(client, InsertFirstClickHouseClient)
+        return InsertFirstMergeJob.gen_merge_sql([table], client.sql_client)
     return list(ClickHouseMergeJob.gen_merge_sql([table], client.sql_client))
 
 
@@ -175,6 +192,21 @@ def test_the_merge_deletes_by_key_once_and_never_inserts_a_clearing_row(resource
     assert insert.startswith("INSERT INTO ")
     assert insert.endswith(f"WHERE (`{CLEARED}` IS NULL OR `{CLEARED}` = False)")
     assert not any("ALTER" in statement for statement in (delete, insert))
+
+
+@pytest.mark.parametrize("resource", list(_sliced_resources()), ids=lambda r: r.name)
+def test_the_production_merge_deletes_by_key_and_never_inserts_a_clearing_row(resource: DltResource) -> None:
+    """The same check against the omw destination every pipeline loads through (insert first, then a
+    synchronous lightweight DELETE of the older loads' rows of the keys in staging)."""
+    key = [name for name, hint in resource.compute_table_schema()["columns"].items() if hint.get("merge_key")]
+    clear, insert, delete = _merge_sql(resource, omw=True)
+    columns = ", ".join(f"`{name}`" for name in key)
+    assert clear.startswith("DELETE FROM ") and clear.endswith(SYNC_DELETE)
+    assert insert.startswith("INSERT INTO ")
+    assert f"WHERE (`{CLEARED}` IS NULL OR `{CLEARED}` = False)" in insert
+    assert delete.startswith("DELETE FROM ") and f"WHERE (({columns}) IN (SELECT {columns} FROM " in delete
+    assert delete.endswith(SYNC_DELETE)
+    assert not any("ALTER" in statement for statement in (clear, insert, delete))
 
 
 # --- the sync log -----------------------------------------------------------------------------------------

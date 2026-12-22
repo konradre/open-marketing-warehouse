@@ -215,15 +215,37 @@ def test_the_wilson_interval_is_symmetric_and_widens_with_a_higher_confidence() 
     assert wide[0] < narrow[0] and narrow[1] < wide[1]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: float rounding puts the upper bound below 1 at k == n and the lower above 0 at k == 0",
-)
 def test_the_wilson_interval_always_contains_the_observed_rate() -> None:
     outside = [
         (k, n) for n in range(1, 200) for k in range(n + 1) if not wilson(k, n)[0] <= k / n <= wilson(k, n)[1]
     ]
     assert outside == []
+
+
+@pytest.mark.parametrize("z", [1.0, 1.96, 2.58, 3.29])
+def test_the_wilson_interval_ends_exactly_at_zero_and_one_at_the_extremes(z: float) -> None:
+    for n in (1, 6, 11, 21, 106, 1999):
+        assert wilson(0, n, z=z)[0] == 0.0
+        assert wilson(n, n, z=z)[1] == 1.0
+        assert 0.0 < wilson(0, n, z=z)[1] < 1.0
+        assert 0.0 < wilson(n, n, z=z)[0] < 1.0
+
+
+def test_the_wilson_interval_is_strictly_inside_zero_and_one_away_from_the_extremes() -> None:
+    for n in range(2, 200):
+        for k in range(1, n):
+            low, high = wilson(k, n)
+            assert 0.0 < low < k / n < high < 1.0
+
+
+def test_the_wilson_interval_of_nothing_is_empty() -> None:
+    assert wilson(0, 0) == (0.0, 0.0)
+
+
+@pytest.mark.parametrize(("k", "n"), [(-1, 10), (11, 10), (1, 0), (0, -1)])
+def test_the_wilson_interval_rejects_counts_outside_zero_to_n(k: int, n: int) -> None:
+    with pytest.raises(ValueError, match="successes"):
+        wilson(k, n)
 
 
 def test_the_wilson_interval_stays_inside_zero_and_one() -> None:

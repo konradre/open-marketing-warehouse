@@ -266,6 +266,12 @@ def _fields(record: Row | None) -> tuple[str, str, str, str]:
     return (key, source, medium, campaign)
 
 
+def _live_at(record: Row, at: datetime) -> bool:
+    """A record a note or task created at ``at`` can be attached to: created before it, and not yet in the
+    trash then (Twenty attaches nothing to a soft-deleted record)."""
+    return bool(record["created_at"] < at and (record["deleted_at"] == EPOCH or record["deleted_at"] > at))
+
+
 def _activity(
     rng: Rng, world: World, companies: dict[str, Row], people: dict[str, Row], opportunities: dict[str, Row]
 ) -> None:
@@ -288,7 +294,7 @@ def _activity(
             else:
                 task = {"status": status, "due_at": created + timedelta(days=7), "assignee_id": author}
                 world.add_raw("twenty___tasks", [base | task])
-            earlier = [d for d in deals if d["created_at"] < created]
+            earlier = [d for d in deals if _live_at(d, created)]
             targets: list[tuple[str, str, str]] = []  # (person, company, opportunity)
             shape = rng.weighted(
                 (("deal", 0.45), ("deal+person", 0.3), ("company", 0.2), ("none", 0.05)), *key

@@ -29,6 +29,7 @@ import dlt
 from dlt.pipeline.exceptions import PipelineStepFailed
 
 from omw.metrics.campaign_keys import sync_after_load
+from omw.pipelines.destination import clickhouse
 from omw.pipelines.marts import SQL_DIR, apply_marts, raw_table_exists
 from omw.pipelines.sync_log import LiveGate, run_then_log
 from omw.sources.linkedin_ads import LINKEDIN_VERSION, RE_PULL_DAYS, SOURCE_NAME, check_version, linkedin_ads
@@ -117,10 +118,14 @@ def live_gate(window: Window | None = None) -> LiveGate:
     return LiveGate("campaigns", resources, live)
 
 
-def build_pipeline(pipelines_dir: str | None = None, destination: Any = "clickhouse") -> dlt.Pipeline:
+def build_pipeline(pipelines_dir: str | None = None, destination: Any = None) -> dlt.Pipeline:
+    """The source's pipeline; by default into the warehouse through ``omw.pipelines.destination``."""
     extra: dict[str, Any] = {"pipelines_dir": pipelines_dir} if pipelines_dir else {}
     pipeline: dlt.Pipeline = dlt.pipeline(
-        pipeline_name=PIPELINE_NAME, destination=destination, dataset_name=SOURCE_NAME, **extra
+        pipeline_name=PIPELINE_NAME,
+        destination=clickhouse() if destination is None else destination,
+        dataset_name=SOURCE_NAME,
+        **extra,
     )
     return pipeline
 
@@ -157,8 +162,10 @@ def run_daily(
     # alone. It loads nothing and writes no sync log row (so its freshness check raises if this persists);
     # the other accounts load and log, and the run still fails at the end.
     # The source resolves the account ids from its arguments or config, as every run does; its sync log rows
-    # (built without a request) name them.
+    # (built without a request) name them. Every account pulls, logs and is gated on the one run window: a
+    # run that crosses UTC midnight must not move the accounts after it onto a later window.
     options = {"today": today, "days": days, "version": version, "leads": leads, **source_kwargs}
+    options["window"] = window
     probe = linkedin_ads(**options)
     accounts = [str(row["account_id"]) for row in probe.resources["sync_windows"]]
     options.pop("account_ids", None)

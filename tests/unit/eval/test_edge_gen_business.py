@@ -6,12 +6,13 @@ from __future__ import annotations
 
 import calendar
 from collections import Counter, defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 import pytest
 
+from omw.eval.generate.crm import _live_at, build_twenty
 from omw.eval.generate.rng import Rng
 from omw.eval.generate.stripe import EPOCH, Customer, _fees, _renewals, attribution, resolve
 from omw.eval.world import END, NOW, START, World
@@ -272,11 +273,6 @@ def test_an_opportunity_was_last_updated_no_earlier_than_its_last_change(world: 
     assert stale == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: an activity picks any earlier deal, so a note or task gets attached to an opportunity "
-    "that was already soft-deleted",
-)
 def test_no_note_or_task_is_attached_to_an_opportunity_after_it_was_deleted(world: World) -> None:
     opportunities = {row["id"]: row for row in world.raw["twenty___opportunities"]}
     late = [
@@ -284,9 +280,41 @@ def test_no_note_or_task_is_attached_to_an_opportunity_after_it_was_deleted(worl
         for target in world.raw["twenty___note_targets"] + world.raw["twenty___task_targets"]
         if target["opportunity_id"]
         and _deleted(opportunities[target["opportunity_id"]])
-        and target["created_at"] > opportunities[target["opportunity_id"]]["deleted_at"]
+        and target["created_at"] >= opportunities[target["opportunity_id"]]["deleted_at"]
     ]
     assert late == []
+
+
+@pytest.mark.parametrize("seed", [1, 3, 7, 29])
+def test_no_note_or_task_is_attached_to_a_deleted_opportunity_under_any_seed(seed: int) -> None:
+    """The rule holds for the generator, not only for the default seed, and the live activity mart names
+    no opportunity that was already in the trash when the note or task was written."""
+    crm = World(seed=seed)
+    build_twenty(Rng(seed), crm)
+    test_no_note_or_task_is_attached_to_an_opportunity_after_it_was_deleted(crm)
+    opportunities = {row["id"]: row for row in crm.raw["twenty___opportunities"]}
+    written = {
+        row["id"]: row["created_at"] for kind in ("notes", "tasks") for row in crm.raw[f"twenty___{kind}"]
+    }
+    trashed = [
+        row["activity_id"]
+        for row in crm.tables["twenty_activity"]
+        if row["opportunity_id"]
+        and _deleted(opportunities[row["opportunity_id"]])
+        and opportunities[row["opportunity_id"]]["deleted_at"] <= written[row["activity_id"]]
+    ]
+    assert trashed == []
+
+
+def test_a_record_takes_a_note_only_between_its_creation_and_its_deletion() -> None:
+    created, gone = datetime(2026, 7, 1, 9, 0), datetime(2026, 7, 4, 9, 0)
+    live = {"created_at": created, "deleted_at": EPOCH}
+    deleted = {"created_at": created, "deleted_at": gone}
+    assert not _live_at(live, created)  # a note written in the same minute does not see the record yet
+    assert _live_at(live, created + timedelta(minutes=1)) and _live_at(live, NOW)
+    assert _live_at(deleted, gone - timedelta(minutes=1))
+    assert not _live_at(deleted, gone)  # trashed at that very moment
+    assert not _live_at(deleted, gone + timedelta(days=1))
 
 
 def test_no_record_is_stamped_after_the_moment_it_was_synced(world: World) -> None:

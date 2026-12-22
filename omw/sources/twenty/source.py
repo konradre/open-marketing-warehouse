@@ -61,6 +61,14 @@ TIMELINE = "timeline_activities"
 """Twenty's change feed. The one object a run may leave out (``timeline=False``): it grows with every edit."""
 
 
+def _utc_iso(value: datetime) -> str:
+    """The API's UTC ISO form of a cursor. A naive cursor is read as UTC, like every naive Twenty timestamp
+    (``shapes._ts``), never in the host's local zone."""
+    if value.utcoffset() is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def updated_at_filter(value: datetime | str) -> str:
     """Twenty's filter syntax: one parameter carrying the operator, ``updatedAt[gte]:"<iso>"``.
 
@@ -68,7 +76,7 @@ def updated_at_filter(value: datetime | str) -> str:
     formatted back to the API's UTC ISO form here.
     """
     if isinstance(value, datetime):
-        value = value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        value = _utc_iso(value)
     return f'updatedAt[gte]:"{value}"'
 
 
@@ -76,7 +84,7 @@ def deleted_at_filter(value: datetime | str) -> str:
     """Twenty hides soft-deleted records unless the filter names ``deletedAt``; this asks for the ones
     deleted since the cursor: ``and(deletedAt[is]:NOT_NULL,deletedAt[gte]:"<iso>")``."""
     if isinstance(value, datetime):
-        value = value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        value = _utc_iso(value)
     return f'and(deletedAt[is]:NOT_NULL,deletedAt[gte]:"{value}")'
 
 

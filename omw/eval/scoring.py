@@ -123,7 +123,10 @@ def _mismatch(answer: AgentAnswer, want: Expected) -> str:
 
 
 def _empty(answer: AgentAnswer) -> bool:
-    return answer.value is None and answer.label is None and not answer.rows
+    """Whether the answer gave no value. Rows that carry no number give none: a row with no value counts as
+    left out when rows are matched, and is no number given instead of the number."""
+    no_rows = all(value is None for _, value in answer.rows or [])
+    return answer.value is None and answer.label is None and no_rows
 
 
 def _has_value(want: Expected) -> bool:
@@ -159,13 +162,21 @@ def score(question: Question, want: Expected | None, answer: AgentAnswer) -> Sco
 
 
 def wilson(successes: int, n: int, z: float = 1.96) -> tuple[float, float]:
-    """The 95% Wilson interval of a proportion: how much a rate over ``n`` questions can be trusted."""
+    """The 95% Wilson interval of a proportion: how much a rate over ``n`` questions can be trusted.
+
+    At ``successes == 0`` the lower bound is exactly 0 and at ``successes == n`` the upper bound is exactly 1;
+    ``centre - half`` and ``centre + half`` only reach those values up to float rounding, so they are pinned
+    there. The interval therefore always contains the observed rate."""
+    if not 0 <= successes <= n:
+        raise ValueError(f"wilson needs 0 <= successes <= n, got successes={successes}, n={n}")
     if n == 0:
         return (0.0, 0.0)
     p = successes / n
     centre = (p + z * z / (2 * n)) / (1 + z * z / n)
     half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
-    return (max(0.0, centre - half), min(1.0, centre + half))
+    low = 0.0 if successes == 0 else max(0.0, centre - half)
+    high = 1.0 if successes == n else min(1.0, centre + half)
+    return (low, high)
 
 
 @dataclass(frozen=True)

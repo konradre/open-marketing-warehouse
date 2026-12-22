@@ -7,9 +7,7 @@ the age or the token window.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-
-import pytest
+from datetime import UTC, datetime, timedelta, timezone
 
 from omw.checks import Status
 from omw.checks.freshness import (
@@ -122,11 +120,6 @@ def test_an_aware_last_sync_in_another_zone_is_the_same_instant() -> None:
     assert (status, observed) == (Status.PASS, 2.0)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: freshness_checks strips the zone of an aware `now` (age and token literal) instead of "
-    "converting it to UTC",
-)
 def test_an_aware_now_passed_straight_to_the_check_is_the_same_instant() -> None:
     aware_now = datetime(2026, 11, 1, 10, 30, tzinfo=PERTH)  # 02:30 UTC
     warehouse = FakeWarehouse({GA4_LOG, "ops.pacing_events"})
@@ -136,6 +129,60 @@ def test_an_aware_now_passed_straight_to_the_check_is_the_same_instant() -> None
     (token_query,) = [q for q in warehouse.queries if "ops.pacing_events" in q]
     assert result.observed == 2.0
     assert "recorded_at >= '2026-10-31 02:30:00'" in token_query
+
+
+NEW_YORK = timezone(timedelta(hours=-5))
+
+
+def test_an_aware_now_west_of_utc_across_midnight_is_the_same_instant() -> None:
+    """21:30-05:00 on 31 Oct is 02:30 UTC on 1 Nov: stripping the zone would put ``now`` five hours early,
+    making a sync logged at 00:30 UTC look three hours in the future and the token window start five hours
+    early."""
+    aware_now = datetime(2026, 10, 31, 21, 30, tzinfo=NEW_YORK)
+    warehouse = FakeWarehouse({GA4_LOG, "ops.pacing_events"})
+    warehouse.when("ops.pacing_events", [])
+    warehouse.when(GA4_LOG, [[datetime(2026, 11, 1, 0, 30), 1]])
+    (result,) = freshness_checks(warehouse, aware_now, {"ga4": 30.0}, warehouse.objects)
+    (token_query,) = [q for q in warehouse.queries if "ops.pacing_events" in q]
+    assert (result.status, result.observed) == (Status.PASS, 2.0)
+    assert "recorded_at >= '2026-10-31 02:30:00'" in token_query
+
+
+def test_an_aware_now_turns_a_stale_source_stale_by_its_utc_age() -> None:
+    """Perth 10:30 is 02:30 UTC: a sync at 01:30 UTC the day before is 25h old (not 33h, which would fail),
+    and one at 20:00 UTC two days before is 30.5h old and over the 30h budget."""
+    aware_now = datetime(2026, 11, 1, 10, 30, tzinfo=PERTH)
+    assert one_source(datetime(2026, 10, 31, 1, 30), 1, now=aware_now)[:2] == (Status.PASS, 25.0)
+    assert one_source(datetime(2026, 10, 30, 20, 0), 1, now=aware_now)[:2] == (Status.FAIL, 30.5)
+
+
+def test_an_aware_utc_now_matches_the_naive_utc_now() -> None:
+    aware_now = NOW.replace(tzinfo=UTC)
+    assert one_source(NOW - timedelta(hours=6), 2, now=aware_now) == one_source(NOW - timedelta(hours=6), 2)
+
+
+def test_the_token_window_literal_of_an_aware_since_is_its_utc_wall_clock() -> None:
+    since = datetime(2026, 10, 31, 10, 30, tzinfo=PERTH)  # 02:30 UTC
+    assert "recorded_at >= '2026-10-31 02:30:00'" in token_events_sql(since)
+    assert token_events_sql(since) == token_events_sql(datetime(2026, 10, 31, 2, 30))
+
+
+def test_an_aware_now_inside_the_token_window_still_fails_the_expired_source() -> None:
+    warehouse = FakeWarehouse({"raw.meta_ads___sync_windows", "ops.pacing_events"})
+    warehouse.when("ops.pacing_events", [["meta_ads", "token_expired", "error 190"]])
+    warehouse.when("raw.meta_ads___sync_windows", [[datetime(2026, 11, 1, 1, 30), 3]])
+    aware_now = datetime(2026, 11, 1, 10, 30, tzinfo=PERTH)
+    (result,) = freshness_checks(warehouse, aware_now, {"meta_ads": 30.0}, warehouse.objects)
+    assert (result.status, result.observed, result.detail) == (Status.FAIL, 1.0, "token expired: error 190")
+
+
+def test_intraday_an_aware_now_is_the_same_instant() -> None:
+    """Perth 10:30 is 02:30 UTC: an hourly run at 00:00 UTC is 2.5h old and inside a 3h budget, not 10.5h."""
+    warehouse = FakeWarehouse({GA4_LOG})
+    warehouse.when("WHERE mode = 'today'", [[datetime(2026, 11, 1, 0, 0), 4]])
+    aware_now = datetime(2026, 11, 1, 10, 30, tzinfo=PERTH)
+    (result,) = intraday_freshness_checks(warehouse, aware_now, {"ga4": 3.0}, warehouse.objects)
+    assert (result.status, result.observed) == (Status.PASS, 2.5)
 
 
 def test_the_detail_states_a_fractional_budget_as_configured() -> None:

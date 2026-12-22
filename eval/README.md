@@ -354,6 +354,10 @@ first:
 uv run omw eval run --planner model --only rates --arms metrics --out rates-slice.json
 ```
 
+`omw eval rescore <file>` scores a recorded run again against today's ground truth without calling the
+model, and overwrites the file unless `--out` names another. A recording made with `--full` stays full:
+re-scoring keeps every tool result.
+
 Three things are deliberate:
 
 - **No fallback model.** A response served by another model, a refusal by the safety classifiers or a

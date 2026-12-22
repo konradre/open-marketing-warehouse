@@ -38,19 +38,27 @@ def trailing_window(today: date, days: int) -> Window:
     return Window(end - timedelta(days=days - 1), end)
 
 
+def today_in(zone: ZoneInfo, now: datetime | None = None) -> date:
+    """The calendar day ``now`` falls on in ``zone``: the current time when unset, and a naive ``now`` taken
+    as UTC wall-clock, as ``omw.pipelines.instants`` takes it, never as the host's local time (which
+    ``astimezone`` would assume, moving the day on any host west or east of UTC)."""
+    now = now or datetime.now(UTC)
+    return (now if now.utcoffset() is not None else now.replace(tzinfo=UTC)).astimezone(zone).date()
+
+
 def account_today(now: datetime | None = None) -> date:
     """Today where Google Ads, Meta and GA4 book their days: ``[daily] timezone``, else ``[intraday]
     timezone``, else UTC. The daily windows end on the day before it, so a day is loaded as complete only
     once it is over there (slices ruling #12), never on the host's calendar. With accounts in several zones
     ``[daily] timezone`` is the westernmost, without moving the hourly jobs' live day."""
     name = dlt.config.get("daily.timezone", str) or dlt.config.get("intraday.timezone", str) or "UTC"
-    return (now or datetime.now(UTC)).astimezone(ZoneInfo(name)).date()
+    return today_in(ZoneInfo(name), now)
 
 
 def utc_today(now: datetime | None = None) -> date:
     """Today in UTC, for a platform that books its days in UTC whatever the account's zone (LinkedIn's
     adAnalytics does), never the host's calendar."""
-    return (now or datetime.now(UTC)).astimezone(UTC).date()
+    return today_in(ZoneInfo("UTC"), now)
 
 
 def intraday_window(today: date) -> Window:
@@ -65,4 +73,4 @@ def intraday_today(now: datetime | None = None) -> date:
     each ad account's own timezone: set it to the accounts' one, or the hourly jobs miss the live day for as
     many hours as the accounts are ahead of UTC."""
     name = dlt.config.get("intraday.timezone", str) or "UTC"
-    return (now or datetime.now(UTC)).astimezone(ZoneInfo(name)).date()
+    return today_in(ZoneInfo(name), now)

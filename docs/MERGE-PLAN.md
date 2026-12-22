@@ -1,6 +1,9 @@
 # Merge plan: from `main` to `t27-ruling`
 
-Status: local branches only, nothing pushed. This page says what each branch on the way from `main` adds,
+Status: **landed.** `t27-ruling` was squash-merged into `main` as pull request #68, and it is the only branch
+of this chain on GitHub; `t21-integrate` to `t26-final-merge` were local working branches and are part of its
+history. The page is kept as the record of that landing. What came after is `docs/THREADS.md`, T28. This
+page says what each branch on the way from `main` adds,
 how far its tests went, which commits wait for the operator's slices ruling, and what that ruling must
 decide. The slices design itself is `docs/design/slices-options.md`; the thread entries are
 `docs/THREADS.md` (T21 to T25).

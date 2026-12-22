@@ -15,6 +15,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 from omw.checks.freshness import freshness_checks
 from omw.checks.results import Status
 from omw.pacing import MetaPacer
+from omw.pipelines.destination import clickhouse
 from omw.pipelines.meta_ads import run
 from tests.integration.conftest import setting
 from tests.unit.meta_ads.conftest import ACCOUNT, FakeAccount, FakeJob, fake_lead_fetcher, fixture_rows
@@ -26,7 +27,7 @@ TODAY = date(2026, 10, 4)  # daily window 2026-09-27..10-03 covers the fixture d
 
 
 def _destination() -> Any:
-    return dlt.destinations.clickhouse(
+    return clickhouse(
         credentials={
             "host": setting("OMW_CLICKHOUSE_HOST"),
             "port": int(setting("OMW_CLICKHOUSE_NATIVE_PORT")),

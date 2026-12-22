@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 import time
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -111,15 +111,59 @@ def _local_zone_not_utc(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 @pytest.mark.usefixtures("_local_zone_not_utc")
-@pytest.mark.xfail(
-    strict=True,
-    reason="BUG: updated_at_filter/deleted_at_filter read a naive cursor in the host's local zone, "
-    "while _ts reads naive timestamps as UTC",
-)
 def test_a_naive_cursor_is_read_as_utc_like_every_naive_twenty_timestamp() -> None:
     naive = datetime(2026, 10, 1, 10, 0)
     assert updated_at_filter(naive) == 'updatedAt[gte]:"2026-10-01T10:00:00Z"'
     assert deleted_at_filter(naive) == 'and(deletedAt[is]:NOT_NULL,deletedAt[gte]:"2026-10-01T10:00:00Z")'
+
+
+@pytest.mark.usefixtures("_local_zone_not_utc")
+def test_a_naive_cursor_near_midnight_keeps_its_utc_date() -> None:
+    """Kolkata is UTC+5:30: read as local, 00:10 would slip to the previous UTC day."""
+    naive = datetime(2026, 10, 1, 0, 10, 0, 999_000)
+    assert updated_at_filter(naive) == 'updatedAt[gte]:"2026-10-01T00:10:00Z"'
+    assert deleted_at_filter(naive) == 'and(deletedAt[is]:NOT_NULL,deletedAt[gte]:"2026-10-01T00:10:00Z")'
+
+
+class _NoOffset(tzinfo):
+    """A zone object that names no offset: Python counts such a datetime as naive."""
+
+    def utcoffset(self, dt: datetime | None) -> timedelta | None:
+        return None
+
+    def dst(self, dt: datetime | None) -> timedelta | None:
+        return None
+
+    def tzname(self, dt: datetime | None) -> str | None:
+        return None
+
+
+@pytest.mark.usefixtures("_local_zone_not_utc")
+def test_a_cursor_whose_zone_gives_no_offset_is_read_as_utc_too() -> None:
+    cursor = datetime(2026, 10, 1, 10, 0, tzinfo=_NoOffset())
+    assert updated_at_filter(cursor) == 'updatedAt[gte]:"2026-10-01T10:00:00Z"'
+
+
+@pytest.mark.usefixtures("_local_zone_not_utc")
+def test_the_naive_epoch_start_and_the_aware_one_ask_from_the_same_instant() -> None:
+    assert updated_at_filter(datetime(1970, 1, 1)) == updated_at_filter(datetime(1970, 1, 1, tzinfo=UTC))
+    assert updated_at_filter(datetime(1970, 1, 1)) == 'updatedAt[gte]:"1970-01-01T00:00:00Z"'
+
+
+@pytest.mark.usefixtures("_local_zone_not_utc")
+def test_an_aware_cursor_is_unchanged_by_the_host_zone() -> None:
+    perth = timezone(timedelta(hours=8))
+    assert (
+        updated_at_filter(datetime(2026, 10, 1, 18, 0, tzinfo=perth))
+        == 'updatedAt[gte]:"2026-10-01T10:00:00Z"'
+    )
+
+
+def test_a_string_cursor_is_sent_as_given() -> None:
+    assert updated_at_filter("2026-10-01T10:00:00Z") == 'updatedAt[gte]:"2026-10-01T10:00:00Z"'
+    assert deleted_at_filter("2026-10-01T10:00:00Z") == (
+        'and(deletedAt[is]:NOT_NULL,deletedAt[gte]:"2026-10-01T10:00:00Z")'
+    )
 
 
 # --- across runs -------------------------------------------------------------------------------------------
