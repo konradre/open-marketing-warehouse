@@ -355,7 +355,9 @@ def test_a_backfill_pulls_only_what_is_not_whole(
     assert _fill(pipeline, clock, again).whole == 1 and {day for _, day in again.calls} == {D1.isoformat()}
     assert _state(agent_client)[D1] == (1, "")
     idle = Graph(WORLD)
-    assert _fill(pipeline, clock, idle).whole == 0 and idle.calls == []
+    # What somebody confirmed of another account is no question about this one.
+    found = _fill(pipeline, clock, idle, accept_empty=[(OTHER, D1)])
+    assert found.whole == 0 and idle.calls == []
 
 
 def test_a_day_that_always_fails_does_not_hold_up_the_rest(
@@ -538,6 +540,7 @@ def test_every_view_shows_one_copy_of_the_newest_pull_of_a_day(
     _fill(pipeline, clock)
     want = _read(agent_client)
     _copies(admin_client)
+    assert _read(agent_client) == want  # a copy is no pull more
     _copies(admin_client, "REPLACE ('older' AS pull_id, pulled_at - 3600 AS pulled_at)")
     now = _read(agent_client)
     assert (now.days, now.ads, now.campaigns) == (want.days, want.ads, want.campaigns)
