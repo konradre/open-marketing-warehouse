@@ -25,7 +25,7 @@ from uuid import uuid4
 from dlt.common.schema.typing import TColumnSchema
 from facebook_business.exceptions import FacebookRequestError
 
-from omw.pacing import PacerStop
+from omw.pacing import AnsweredStop, PacerStop
 from omw.sources.meta_ads.decision_accounts import DecisionAccount
 from omw.sources.meta_ads.helpers import InsightsJobError, JobPolling, wait_for_job
 from omw.sources.meta_ads.settings import AD_STATUSES, CAMPAIGN_STATUSES
@@ -36,10 +36,6 @@ log = logging.getLogger(__name__)
 Grain = Literal["account", "campaign", "ad"]
 GRAINS: tuple[Grain, ...] = ("account", "campaign", "ad")
 DECISION_TABLE = "decision_days"
-NOTES_TABLE = "decision_notes"
-"""What is known of a day besides its pulls: that another report shows delivery, or that somebody looked at
-Meta and found the day empty. The views weigh the notes and the pulls by time
-(``sql/20_meta_ads_marts_decision.sql``)."""
 SOURCE = "meta_ads"
 
 CLICK_WINDOW, VIEW_WINDOW = "7d_click", "1d_view"
@@ -121,10 +117,9 @@ def report_rows(
         params = {"limit": page_size, **({"after": after} if after else {})}
         try:
             body = api.call("GET", (run_id, "insights"), params=params).json()
-        except PacerStop:
-            # The pacer also stops on an answer that was fine but came close to the limit, and then nobody
-            # sees what it said. It may have been a correction, so it counts as an answer.
-            received(())
+        except AnsweredStop as stop:
+            # The answer was fine and the limit is close: what it says is known, and nothing more is asked.
+            received(_answered(stop))
             raise
         page = body.get("data") if isinstance(body, dict) else None
         if not isinstance(page, list) or not all(isinstance(row, dict) for row in page):
@@ -143,6 +138,15 @@ def report_rows(
     raise UnreadableAnswerError(f"the report does not end within {MAX_PAGES} pages and {MAX_ROWS} rows")
 
 
+def _answered(stop: AnsweredStop) -> list[Mapping[str, Any]]:
+    try:
+        body = stop.response.json()
+    except ValueError:
+        return []
+    page = body.get("data") if isinstance(body, dict) else None
+    return [row for row in page if isinstance(row, Mapping)] if isinstance(page, list) else []
+
+
 def shows_delivery(rows: Iterable[Mapping[str, Any]], account_id: str, day: date, event: str) -> bool:
     """Something was shown, paid for, clicked or converted, as far as these rows are of this account and day
     and can be read at all. A row that is about something else says nothing about it."""
@@ -158,7 +162,7 @@ def shows_delivery(rows: Iterable[Mapping[str, Any]], account_id: str, day: date
         and (
             some(lambda row=row: _number(row, "spend") > 0)  # type: ignore[misc]
             or some(lambda row=row: _number(row, "impressions") > 0)  # type: ignore[misc]
-            or some(lambda row=row: _number(row, "inline_link_clicks") > 0)  # type: ignore[misc]
+            or some(lambda row=row: _link_clicks(row) > 0)  # type: ignore[misc]
             or some(lambda row=row: sum(conversions(row, event)) > 0)  # type: ignore[misc]
         )
         for row in rows
@@ -220,23 +224,28 @@ def conversions(item: Mapping[str, Any], event: str) -> tuple[int, int]:
     if CLICK_WINDOW not in action and VIEW_WINDOW not in action:
         raise UnreadableAnswerError(f"{event} came without its {CLICK_WINDOW} and {VIEW_WINDOW} parts")
     clicked, viewed = (_count(action, w) if w in action else 0 for w in (CLICK_WINDOW, VIEW_WINDOW))
+    if LINK_WINDOW in action and _count(action, LINK_WINDOW) > clicked:
+        raise UnreadableAnswerError(f"{event} has more conversions within a day of a click than within seven")
     return clicked, viewed
 
 
-def read_measures(item: Mapping[str, Any], event: str) -> Measures:
-    """Spend and impressions are in every row. ``inline_link_clicks`` is left out when there are none, and it
-    may also have got lost: then the ``link_click`` action of the same row, in the same window, says how many
-    there were. Too few clicks would stop a good ad as a dead one."""
-    action = _action(item, "link_click")
+def _link_clicks(item: Mapping[str, Any]) -> int:
+    """``inline_link_clicks`` is left out when there are none, and it may also have got lost: then the
+    ``link_click`` action of the same row, in the same window, says how many there were. Too few clicks would
+    stop a good ad as a dead one."""
     if "inline_link_clicks" in item:
-        clicks = _count(item, "inline_link_clicks")
-    elif action is None:
-        clicks = 0
-    elif LINK_WINDOW in action:
-        clicks = _count(action, LINK_WINDOW)
-    else:
+        return _count(item, "inline_link_clicks")
+    action = _action(item, "link_click")
+    if action is None:
+        return 0
+    if LINK_WINDOW not in action:
         raise UnreadableAnswerError(f"link clicks came without a number for their window ({LINK_WINDOW})")
-    return Measures(_spend(item), _count(item, "impressions"), clicks, *conversions(item, event))
+    return _count(action, LINK_WINDOW)
+
+
+def read_measures(item: Mapping[str, Any], event: str) -> Measures:
+    """Spend and impressions are in every row."""
+    return Measures(_spend(item), _count(item, "impressions"), _link_clicks(item), *conversions(item, event))
 
 
 def _actions_are_there(rows: Sequence[Mapping[str, Any]], measures: Iterable[Measures]) -> None:
@@ -354,9 +363,15 @@ def pull_day(
     polling: JobPolling,
     sleep: Callable[[float], None],
     now: Callable[[], datetime],
+    elsewhere: bool = False,
+    confirmed: bool = False,
 ) -> DayPull | None:
     """One pull of one day as the row to store. ``None``: the pacer stopped the pull before it had read
-    anything, so nothing is known that was not known before."""
+    anything, so nothing is known that was not known before.
+
+    ``elsewhere``: the ordinary report of the campaigns shows activity on this day. Three empty answers agree
+    with one another, so they are not believed against it. ``confirmed``: somebody looked at Meta and found
+    the day empty; then an empty answer is believed, whatever was seen before."""
     started = now()
     answers: dict[Grain, list[dict[str, Any]]] = {}
     found: WholeDay | None = None
@@ -372,6 +387,11 @@ def pull_day(
             job = wait_for_job(job, polling, sleep)
             answers[grain] = report_rows(account.api.get_api(), job["id"], page_size, received)
         found = whole_day(account.account_id, day, account.event, answers)
+        if elsewhere and not confirmed and not found.delivered:
+            found, delivered = None, [True]
+            problem = (
+                "Meta answers that nothing was delivered, and the report of the campaigns shows activity"
+            )
     except PacerStop as stop:
         if not delivered:
             return None
@@ -382,7 +402,10 @@ def pull_day(
         problem, account_failed = _failure(error), not isinstance(error, InsightsJobError)
     if problem:
         log.error("meta_ads decision data for %s on %s: %s", account.account_id, day, problem)
-    return DayPull(_record(account, day, started, found, problem, any(delivered)), account_failed)
+    record = _record(account, day, found, problem, any(delivered))
+    record |= {"pulled_at": started, "finished_at": now()}
+    record["confirmed_empty"] = confirmed and found is not None and not found.delivered
+    return DayPull(record, account_failed)
 
 
 def _packed(rows: Mapping[tuple[str, ...], Measures]) -> str:
@@ -399,7 +422,6 @@ def _packed(rows: Mapping[tuple[str, ...], Measures]) -> str:
 def _record(
     account: DecisionAccount,
     day: date,
-    started: datetime,
     found: WholeDay | None,
     problem: str,
     delivered: bool,
@@ -415,7 +437,6 @@ def _record(
         "timezone": account.timezone_name,
         "account_created": account.created or date(1970, 1, 1),
         "pull_id": uuid4().hex,
-        "pulled_at": started,
         "whole": found is not None,
         "problem": problem,
         "delivery_seen": delivered,
@@ -434,22 +455,11 @@ def day_columns() -> dict[str, TColumnSchema]:
         "date": column("date"),
         "account_created": column("date"),
         "pulled_at": column("timestamp"),
+        "finished_at": column("timestamp"),
         "whole": column("bool"),
         "delivery_seen": column("bool"),
+        "confirmed_empty": column("bool"),
         **{name: column("decimal" if name == "spend" else "bigint") for name in MEASURES},
         "campaign_rows": column("bigint"),
         "ad_rows": column("bigint"),
-    }
-
-
-def note(account_id: str, day: date, kind: Literal["delivery", "empty"], at: datetime) -> dict[str, Any]:
-    return {"account_id": account_id, "date": day, "kind": kind, "noted_at": at}
-
-
-def note_columns() -> dict[str, TColumnSchema]:
-    return {
-        "account_id": column("text"),
-        "date": column("date"),
-        "kind": column("text"),
-        "noted_at": column("timestamp"),
     }

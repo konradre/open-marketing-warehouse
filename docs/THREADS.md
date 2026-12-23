@@ -466,8 +466,7 @@ A program that pauses ads could not use this warehouse: all clicks instead of li
 ad rows only for ad sets that were live at pull time, and no record of the days that were pulled. It needs to know that
 a zero is a zero. The design is in `docs/design/ads-decision-data.md`.
 
-**Added.** The `raw` tables `meta_ads___decision_days`, one row per pull that holds a whole account day, and
-`meta_ads___decision_notes`, what else is known of a day; three
+**Added.** The `raw` table `meta_ads___decision_days`, one row per pull that holds a whole account day; three
 `marts` views that unfold it (`meta_ads_decision_days`, `_campaigns`, `_ads`); the setting
 `sources.meta_ads.decision_events`; the command `decision --since`; the check `decision_data`; and the reader
 `omw.decision_data.read_decision_data`. Without the setting
@@ -476,8 +475,9 @@ nothing is requested, made or checked.
 **Built three times.** The first version kept the day, its campaigns and its ads in three tables and compared them in SQL at
 every read. A review found eleven serious ways for one day's truth to come apart between the three. Now a day is one
 row, and everything one pull can show is checked before it is written. The second version carried what earlier pulls had
-seen from row to row; two runs at once, a failed run or a later report could lose it. Now both tables only grow, and the
-view weighs all of it at every read.
+seen from row to row; two runs at once, a failed run or a later report could lose it. Now the table only grows, and the
+view weighs all of it at every read. A second table with notes from other reports and from people was tried and taken
+out again: most of what a review found was about the order of notes and pulls. Both now arrive as part of a pull.
 
 **Found while building.**
 - Meta ignores `action_report_time` since 2025-06-10: a website conversion is dated on the day it happened. The day of
@@ -498,4 +498,4 @@ view weighs all of it at every read.
 - Every pull is kept (about eleven rows per account and day in a year). Nothing prunes them yet.
 - The pacing cost on a new app's lowest tier: watch `ops.pacing_events` in the first week.
 - `ops.sync_runs` counts the rows of a run's last load, which is the decision data when it is switched on.
-- Two empty tables joined the evaluation's schema, so a run from here on is not comparable with the recorded ones.
+- One empty table joined the evaluation's schema, so a run from here on is not comparable with the recorded ones.

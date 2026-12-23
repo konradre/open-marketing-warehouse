@@ -47,6 +47,14 @@ class PacerStop(RuntimeError):  # noqa: N818 - a control signal ("stop the run")
         self.detail = detail
 
 
+class AnsweredStop(PacerStop):
+    """The stop came with a good answer: the limit is close, and what was asked for is here all the same."""
+
+    def __init__(self, stop: PacerStop, response: requests.Response) -> None:
+        super().__init__(stop.reason, stop.utilisation, stop.detail)
+        self.response = response
+
+
 @dataclass(frozen=True)
 class PacerConfig:
     slow_at: float = 75.0
@@ -180,7 +188,12 @@ class MetaPacer:
             raise self.stopped
         response = send()
         body = response.text if response.status_code >= 400 else ""
-        self.apply(self.check(response.status_code, response.headers, body))
+        try:
+            self.apply(self.check(response.status_code, response.headers, body))
+        except PacerStop as stop:
+            if response.status_code < 400:
+                raise AnsweredStop(stop, response) from None
+            raise
         return response
 
     def install(self, session: requests.Session) -> requests.Session:

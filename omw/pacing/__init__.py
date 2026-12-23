@@ -9,6 +9,7 @@ pipeline writes to ``ops``.
 from omw.pacing.headers import USAGE_HEADERS, Reading, Usage, read_usage
 from omw.pacing.pacer import (
     RATE_LIMIT_ERROR_CODES,
+    AnsweredStop,
     Decision,
     MetaPacer,
     PacedAdapter,
@@ -24,6 +25,7 @@ __all__ = [
     "MetaPacer",
     "PacedAdapter",
     "PacerConfig",
+    "AnsweredStop",
     "PacerStop",
     "Reading",
     "StopReason",

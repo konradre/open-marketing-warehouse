@@ -42,7 +42,7 @@ from omw.pacing import MetaPacer, PacerStop
 from omw.pipelines.destination import clickhouse
 from omw.pipelines.instants import instant
 from omw.pipelines.marts import SQL_DIR, apply_marts
-from omw.pipelines.meta_decision import DecisionResult, pull_decision
+from omw.pipelines.meta_decision import DecisionResult, active_days, pull_decision
 from omw.pipelines.ops_log import PacingEvent, record_pacing_events, warehouse_client
 from omw.pipelines.pending import drain
 from omw.pipelines.sync_log import LiveGate, run_then_log
@@ -247,6 +247,8 @@ def run(
 
     _check_token(pipeline, mode, account_ids, token_expires_at, today, result.events, record_ops, apply_sql)
     drain(pipeline)
+    # An hourly run may have seen what the reports loaded below no longer show.
+    active = active_days(pipeline, events) if events and mode != "today" else set()
     try:
         source = meta_ads(
             account_ids=list(account_ids),
@@ -277,7 +279,13 @@ def run(
         log.warning("meta_ads %s ended before loading: %s", mode, stop.detail)
     if events and mode != "today":  # it only holds days that are over
         result.decision = pull_decision(
-            pipeline, events, pacer, days=CADENCES[mode], now=now, **_decision_kwargs(source_kwargs)
+            pipeline,
+            events,
+            pacer,
+            days=CADENCES[mode],
+            now=now,
+            active_before=active,
+            **_decision_kwargs(source_kwargs),
         )
     result.stopped = pacer.stopped
     result.events.extend(pacing_events(mode, account_ids, pacer, pacer.stopped))

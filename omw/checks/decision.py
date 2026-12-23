@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from omw.checks.results import CheckResult, Status, Warehouse
 from omw.pipelines.instants import instant
+from omw.pipelines.meta_decision import Held
 from omw.sources.meta_ads.cadences import CADENCES
 from omw.sources.meta_ads.decision_accounts import configured_events, last_whole_day
 
@@ -56,8 +57,9 @@ def _check(
         f"SELECT date, whole, reason, event, link_clicks, conversions, pulled_at, timezone, account_created "
         f"FROM {VIEW} WHERE {mine} ORDER BY date"
     ).result_rows
-    if not rows:
-        return _result(account_id, Status.FAIL, 0, 0, "no decision data was ever pulled")
+    if not rows:  # an account that cannot be read ends its run with an error; one made today has no day yet
+        detail = "no day was pulled yet: the account was made today, or its first run is still to come"
+        return _result(account_id, Status.WARN, 0, 0, detail)
     newest = max(rows, key=lambda row: instant(row[6]))
     deadline = now.astimezone(UTC) - timedelta(hours=budget_hours)
     last = last_whole_day(ZoneInfo(newest[7]), deadline)
@@ -74,6 +76,8 @@ def _check(
             why[day] = reason
         elif counted != event:
             why[day] = f"counted for {counted}, not {event}"
+        elif age >= window_days + 7 and not Held(True, counted, instant(pulled_at)).last_word(day):
+            why[day] = "last read while Meta could still change it"
         elif age < window_days and instant(pulled_at) < deadline - every:
             why[day] = f"not read again since {instant(pulled_at):%Y-%m-%d %H:%M} UTC"
         else:

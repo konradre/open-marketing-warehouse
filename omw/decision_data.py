@@ -44,8 +44,9 @@ class DecisionData:
     days: dict[date, Measured] = field(default_factory=dict)
     """The account's total on every usable day. Any other day since ``account_created`` is unknown."""
     pulls: dict[date, str] = field(default_factory=dict)
-    """The pull behind every day that was pulled. Two reads that name the same pulls saw the same data; a
-    reader of several ranges compares them, and stores them with what it decides."""
+    """What every day that was pulled was judged from: its newest pull and how many there are. Two reads that
+    name the same saw the same. Whoever reads several ranges reads ``read_pulls`` over all of them at the
+    end and compares, and stores it with what it decides."""
     row_counts: dict[date, tuple[int, int]] = field(default_factory=dict)
     """How many campaigns and how many ads each usable day was stored with. The read has checked that it got
     them all; whoever stores the rows elsewhere can check it again."""
@@ -61,7 +62,23 @@ def _text(value: str) -> str:
     return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
-def _pages(client: Warehouse, sql: str, order: str, page_rows: int) -> list[tuple[Any, ...]]:
+class _Queries:
+    """Counts what one read asks, so that it ends before it has used up what everybody else needs."""
+
+    def __init__(self, client: Warehouse) -> None:
+        self.client, self.left = client, MOST_QUERIES
+
+    def need(self, queries: int, what: str) -> None:
+        if queries > self.left:
+            raise ValueError(f"{what} takes more than {MOST_QUERIES} queries: read it in shorter ranges")
+
+    def query(self, sql: str) -> Any:
+        self.need(1, "this read")
+        self.left -= 1
+        return self.client.query(sql)
+
+
+def _pages(client: _Queries, sql: str, order: str, page_rows: int) -> list[tuple[Any, ...]]:
     found: list[tuple[Any, ...]] = []
     while True:
         page = client.query(f"{sql} ORDER BY {order} LIMIT {page_rows} OFFSET {len(found)}").result_rows
@@ -70,25 +87,34 @@ def _pages(client: Warehouse, sql: str, order: str, page_rows: int) -> list[tupl
             return found
 
 
+def read_pulls(client: Warehouse, account_id: str, since: date, until: date) -> dict[date, str]:
+    """What ``DecisionData.pulls`` would say now, for any range, in one or a few queries."""
+    where = f"WHERE account_id = {_text(account_id)} AND date BETWEEN '{since}' AND '{until}'"
+    rows = _pages(_Queries(client), f"SELECT date, pull_id, pulls FROM {DAYS} {where}", "date", PAGE_ROWS)
+    return {day: f"{pull}:{pulls}" for day, pull, pulls in rows}
+
+
 def read_decision_data(
-    client: Warehouse, account_id: str, event: str, since: date, until: date, page_rows: int = PAGE_ROWS
+    warehouse: Warehouse, account_id: str, event: str, since: date, until: date, page_rows: int = PAGE_ROWS
 ) -> DecisionData:
     """Everything of one account for the days ``since``..``until``, all of it from the pulls that were the
     newest before and after the read, or ``ChangedWhileReadError``. A pull that is on its way changes nothing:
     each is one immutable row, so this is the data before it or the data after it."""
     if not isinstance(page_rows, int) or not 0 < page_rows <= MOST_PAGE_ROWS:
         raise ValueError(f"page_rows must be between 1 and {MOST_PAGE_ROWS}")
+    client = _Queries(warehouse)
     where = f"WHERE account_id = {_text(account_id)} AND date BETWEEN '{since}' AND '{until}'"
     listing = (
         f"SELECT date, pull_id, whole, event, reason, campaign_rows, ad_rows, pulled_at, account_created, "
-        f"currency, timezone, "
+        f"currency, timezone, pulls, "
         f"{MEASURES} FROM {DAYS} {where}"
     )
     before = _pages(client, listing, "date", page_rows)
-    queries = 6 + sum((row[5] + row[6]) for row in before if row[2]) // page_rows
-    if queries > MOST_QUERIES:
-        raise ValueError(f"{since} to {until} takes {queries} queries: read it in shorter ranges")
-    if len({row[8:11] for row in before}) > 1:
+    rows_to_come = (len(before), *(sum(row[at] for row in before if row[2]) for at in (5, 6)))
+    client.need(sum(rows // page_rows + 1 for rows in rows_to_come), f"{since} to {until}")
+    # Meta leaves the day of creation out at times. What another pull knows of it holds for all of them.
+    created = {row[8] for row in before if row[8].year > 1970}
+    if len({row[9:11] for row in before}) > 1 or len(created) > 1:
         raise ValueError(
             f"account {account_id} changed its currency, time zone or creation day in this range"
         )
@@ -116,11 +142,10 @@ def read_decision_data(
         short = [day[0] for day in before if day[2] and held[day[0]] != day[at]]
         if short:
             raise ChangedWhileReadError(f"{short[0]} has not all of its {name}")
-    data = DecisionData(account_id, event)
+    data = DecisionData(account_id, event, account_created=next(iter(created), None))
     for day, pull, whole, counted, reason, of_campaigns, of_ads, *rest in before:
-        pulled_at, created, currency, zone, *measures = rest
-        data.currency, data.timezone, data.pulls[day] = currency, zone, pull
-        data.account_created = created if created.year > 1970 else None
+        pulled_at, _, currency, zone, count, *measures = rest
+        data.currency, data.timezone, data.pulls[day] = currency, zone, f"{pull}:{count}"
         if whole and counted == event:
             data.days[day], data.pulled_at[day] = Measured(*measures), pulled_at
             data.row_counts[day] = (of_campaigns, of_ads)

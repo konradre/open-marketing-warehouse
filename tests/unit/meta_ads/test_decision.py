@@ -54,9 +54,9 @@ def _account(graph: Graph, pacer: MetaPacer | None = None) -> DecisionAccount:
     return describe_account(ACCOUNT_ID, EVENT, graph.connect(pacer)[ACCOUNT_ID], account_timezone)
 
 
-def _pull(graph: Graph, day: date = D1, page_size: int = 100) -> DayPull | None:
+def _pull(graph: Graph, day: date = D1, page_size: int = 100, **known: bool) -> DayPull | None:
     account = _account(graph)
-    return pull_day(account, day, page_size, JobPolling(), lambda _: None, lambda: NOON)
+    return pull_day(account, day, page_size, JobPolling(), lambda _: None, lambda: NOON, **known)
 
 
 def _record(graph: Graph, day: date = D1, **kwargs: Any) -> dict[str, Any]:
@@ -152,10 +152,33 @@ def test_a_row_about_something_else_says_nothing_of_the_day(other: dict[str, Any
     assert not record["whole"] and not record["delivery_seen"]
 
 
-def test_an_answer_that_made_the_pacer_stop_counts_as_read() -> None:
-    """The pacer stops on the headers of a good answer, and nobody sees what that answer said."""
-    pull = _pull(Graph(WORLD, near_limit=(D1, "account")))
+@pytest.mark.parametrize("world", [WORLD, [AdDay(D1, "c1", "s1", "a1", 0.0, 0, 0, clicked=1)]])
+def test_an_answer_that_made_the_pacer_stop_is_read_all_the_same(world: list[AdDay]) -> None:
+    """The headers of a good answer say the limit is close. What it says is known, and the next empty answer
+    does not make a zero of it."""
+    pull = _pull(Graph(world, near_limit=(D1, "account")))
     assert pull is not None and not pull.record["whole"] and "was stopped" in pull.record["problem"]
+    assert pull.record["delivery_seen"]
+    empty = _pull(Graph([], near_limit=(D1, "account")))
+    assert empty is not None and not empty.record["whole"] and not empty.record["delivery_seen"]
+
+
+def test_link_clicks_found_in_the_actions_alone_are_delivery_too() -> None:
+    lost = {(g, D1.isoformat()): {"inline_link_clicks": None} for g in ("account", "campaign", "ad")}
+    record = _record(Graph([AdDay(D1, "c1", "s1", "a1", 0.0, 0, 2)], patch=lost))
+    assert record["whole"] and record["link_clicks"] == 2 and record["delivery_seen"]
+
+
+def test_a_day_without_an_answer_is_not_empty_when_another_report_shows_activity() -> None:
+    record = _record(Graph([]), elsewhere=True)
+    assert not record["whole"] and record["delivery_seen"] and "campaigns shows" in record["problem"]
+    assert _record(Graph(WORLD), elsewhere=True)["whole"]
+
+
+def test_only_an_empty_answer_confirms_what_somebody_found_empty() -> None:
+    assert _record(Graph([]), elsewhere=True, confirmed=True)["confirmed_empty"]
+    for graph in (Graph(WORLD), Graph([], failed_on=(D1, "ad"))):
+        assert not _record(graph, confirmed=True)["confirmed_empty"]
 
 
 def test_delivery_is_remembered_from_rows_that_cannot_be_used() -> None:
@@ -395,6 +418,22 @@ def test_old_days_that_cannot_be_used_are_tried_again_a_few_at_a_time() -> None:
     daily = [t.day for t in tasks_of(account, held, last, last, again=True)]
     assert daily == [*(date(2026, 3, d) for d in range(1, 8)), last]  # the longest untried ones
     assert len(tasks_of(account, held, last, last, again=False)) == 21
+
+
+def test_a_day_is_read_once_more_when_meta_has_stopped_changing_it() -> None:
+    """28 days later. Before that the last read is not the last word, however often it was read."""
+    account = _account(Graph(WORLD, facts={"created_time": "2026-01-01T00:00:00+0000"}))
+    last, early = date(2026, 10, 6), datetime(2026, 9, 20, tzinfo=UTC)
+    held = {date(2026, 9, d): Held(True, EVENT, early) for d in range(1, 13)}
+    held[date(2026, 9, 1)] = Held(True, EVENT, datetime(2026, 9, 30, tzinfo=UTC))
+    held[date(2026, 9, 2)] = Held(True, EVENT, datetime(2026, 9, 30, tzinfo=UTC))
+    daily = [t.day for t in tasks_of(account, held, last, last, again=True)]
+    assert daily == [*(date(2026, 9, d) for d in range(2, 9)), last]
+    fill = [t.day for t in tasks_of(account, held, date(2026, 9, 1), date(2026, 9, 12), again=False)]
+    assert fill == []  # on 13 September none of them is old enough
+    assert min(t.day for t in tasks_of(account, held, date(2026, 9, 9), last, again=False)) == date(
+        2026, 9, 2
+    )
 
 
 @pytest.mark.parametrize(

@@ -121,13 +121,13 @@ RAW_TABLES: dict[str, str] = {
     ),
     "meta_ads___decision_days": (
         "source String, report String, account_id String, date Date, event String, currency String, "
-        "timezone String, account_created Date, pull_id String, pulled_at DateTime64(6, 'UTC'), whole Bool, "
-        "problem String, delivery_seen Bool, "
+        "timezone String, account_created Date, pull_id String, pulled_at DateTime64(6, 'UTC'), "
+        "finished_at DateTime64(6, 'UTC'), whole Bool, problem String, delivery_seen Bool, "
+        "confirmed_empty Bool, "
         "spend Decimal(38, 9), impressions Int64, link_clicks Int64, "
         "conversions_click Int64, conversions_view Int64, campaign_rows Int64, ad_rows Int64, "
         "campaigns String, ads String"
     ),
-    "meta_ads___decision_notes": "account_id String, date Date, kind String, noted_at DateTime64(6, 'UTC')",
     "meta_ads___insights_ads": (
         "source String, report String, level String, account_id String, currency String, date Date, "
         "campaign_id String, campaign_name String, adset_id String, adset_name String, ad_id String, "

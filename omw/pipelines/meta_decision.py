@@ -2,10 +2,9 @@
 the proof that what was pulled is stored. The daily and weekly runs of ``omw.pipelines.meta_ads`` call it
 after their own load, and so does the backfill (``decision --since``).
 
-Both tables are append-only. Which pull of a day counts, and whether it can be believed, is decided by the
-view at every read, from everything that was ever stored of the day. So nothing has to be carried from one
-pull to the next, two runs at once cannot undo each other, and what is seen later changes the answer at
-once."""
+The table is append-only. Which pull of a day counts, and whether it can be believed, is decided by the view
+at every read, from every pull of the day that was ever stored. So nothing has to be carried from one pull to
+the next, and two runs at once cannot undo each other."""
 
 from __future__ import annotations
 
@@ -19,7 +18,6 @@ from typing import Any
 
 import dlt
 import requests
-from dlt.common.schema.typing import TColumnSchema
 from dlt.destinations.adapters import clickhouse_adapter
 from dlt.extract import DltResource
 
@@ -30,11 +28,8 @@ from omw.pipelines.pending import drain
 from omw.sources.meta_ads.api import connect_all
 from omw.sources.meta_ads.decision import (
     DECISION_TABLE,
-    NOTES_TABLE,
     DayPull,
     day_columns,
-    note,
-    note_columns,
     pull_day,
 )
 from omw.sources.meta_ads.decision_accounts import DecisionAccount, describe_account
@@ -45,7 +40,6 @@ log = logging.getLogger(__name__)
 
 DECISION_SQL = SQL_DIR / "20_meta_ads_marts_decision.sql"
 RAW_DAYS = f"{SOURCE_NAME}___{DECISION_TABLE}"
-RAW_NOTES = f"{SOURCE_NAME}___{NOTES_TABLE}"
 RAW_CAMPAIGNS = f"{SOURCE_NAME}___insights_campaigns"
 VIEW = "marts.meta_ads_decision_days"
 KEY = ("account_id", "date")
@@ -54,6 +48,8 @@ CHUNK_DAYS = 28
 RETRIES = 7
 """Older days that cannot be used and are tried again by one scheduled run, the longest untried first: a day
 that Meta always answers badly must not eat the account's rate limit. A backfill tries them all."""
+RESTATED_DAYS = 28
+"""Meta still changes a day for this long. What was read before then is not the last word on it."""
 REACH_MONTHS = 37
 """Meta's insights go back this far and refuse an older day (error 3018)."""
 
@@ -65,6 +61,10 @@ class Held:
     whole: bool
     event: str
     pulled_at: datetime
+
+    def last_word(self, day: date) -> bool:
+        """The day was read after Meta had stopped changing it."""
+        return (self.pulled_at.date() - day).days > RESTATED_DAYS
 
 
 @dataclass
@@ -104,17 +104,27 @@ class Task:
 def tasks_of(
     account: DecisionAccount, held: Mapping[date, Held], first: date, last: date, again: bool
 ) -> list[Task]:
-    """The days of ``first``..``last`` to pull, and older ones that were pulled and cannot be used
-    (``RETRIES`` of them at a time). ``again``: the usable ones too, because Meta restates them. The days
-    before the account was made hold nothing, and those before Meta's reach cannot be had: neither is asked
-    for."""
+    """The days of ``first``..``last`` to pull, and older ones that were pulled and cannot be used, or were
+    last read while Meta could still change them (``RETRIES`` of each at a time). ``again``: the usable ones
+    too, because Meta restates them. The days before the account was made hold nothing, and those before
+    Meta's reach cannot be had: neither is asked for."""
     oldest = max(reach(last), account.created or date.min)
     first = max(first, oldest)
     days = {first + timedelta(days=n) for n in range((last - first).days + 1)}
-    bad = sorted((h.pulled_at, day) for day, h in held.items() if not h.whole and oldest <= day < first)
-    days |= {day for _, day in (bad[:RETRIES] if again else bad)}
+    older = sorted((h.pulled_at, day) for day, h in held.items() if oldest <= day <= last)
+    bad = [day for _, day in older if not held[day].whole and day < first]
+    open_ = [
+        day
+        for _, day in older
+        if held[day].whole and (last - day).days >= RESTATED_DAYS and not held[day].last_word(day)
+    ]
+    days |= {*(bad[:RETRIES] if again else bad), *(open_[:RETRIES] if again else open_)}
     tasks = [Task(account, day, held.get(day)) for day in sorted(days)]
-    return [t for t in tasks if again or not (t.held and t.held.whole and t.held.event == account.event)]
+    return [
+        t
+        for t in tasks
+        if again or t.day in open_ or not (t.held and t.held.whole and t.held.event == account.event)
+    ]
 
 
 def reach(last: date) -> date:
@@ -127,14 +137,12 @@ def reach(last: date) -> date:
 
 
 @dlt.source(name=SOURCE_NAME, max_table_nesting=0)
-def _decision_source(
-    table: str, columns: dict[str, TColumnSchema], rows: Iterable[dict[str, Any]]
-) -> Iterator[DltResource]:
+def _decision_source(rows: Iterable[dict[str, Any]]) -> Iterator[DltResource]:
     def given() -> Iterator[Any]:
-        yield dlt.mark.materialize_table_schema()  # the views read both tables, also when one is empty
+        yield dlt.mark.materialize_table_schema()  # the views read the table, also when it is empty
         yield from rows
 
-    resource = dlt.resource(given, name=table, write_disposition="append", columns=columns)
+    resource = dlt.resource(given, name=DECISION_TABLE, write_disposition="append", columns=day_columns())
     yield clickhouse_adapter(resource, sort=list(KEY))
 
 
@@ -153,32 +161,28 @@ def held_days(pipeline: dlt.Pipeline, account_id: str) -> dict[date, Held]:
     return {day: Held(bool(whole), event, pulled_at) for day, whole, event, pulled_at in rows or []}
 
 
-def seen_elsewhere(pipeline: dlt.Pipeline, account_id: str) -> list[date]:
-    """The days for which the campaigns report has delivery and nothing here says so yet. What was loaded
-    before somebody found the day empty is what he looked at, so only a later load counts against that."""
+def active_days(pipeline: dlt.Pipeline, account_ids: Iterable[str]) -> set[tuple[str, date]]:
+    """The account days on which the ordinary report of the campaigns shows anything at all: an impression,
+    spend, or any action, which a conversion on a day without an impression is too."""
     if RAW_CAMPAIGNS not in _tables(pipeline):
-        return []
+        return set()
+    found: set[tuple[str, date]] = set()
+    with pipeline.sql_client() as client:
+        for account_id in account_ids:
+            rows = client.execute_sql(
+                f"SELECT DISTINCT date FROM {RAW_CAMPAIGNS} WHERE account_id = %s "
+                "AND (impressions > 0 OR spend > 0 OR ifNull(actions, '') NOT IN ('', '[]'))",
+                account_id,
+            )
+            found |= {(account_id, row[0]) for row in rows or []}
+    return found
 
-    def ask(sql: str) -> dict[date, float]:
-        with pipeline.sql_client() as client:
-            rows = client.execute_sql(sql, account_id)
-        return {row[0]: float(row[1]) for row in rows or []}
 
-    loaded = ask(
-        f"SELECT date, max(toFloat64OrZero(_dlt_load_id)) FROM {RAW_CAMPAIGNS} "
-        "WHERE account_id = %s AND (impressions > 0 OR spend > 0) GROUP BY date"
-    )
-    empty = ask(
-        f"SELECT date, max(toFloat64(noted_at)) FROM {RAW_NOTES} "
-        "WHERE account_id = %s AND kind = 'empty' GROUP BY date"
-    )
-    known = ask(
-        "SELECT date, max(at) FROM ("
-        f"SELECT account_id, date, toFloat64(pulled_at) AS at FROM {RAW_DAYS} WHERE delivery_seen UNION ALL "
-        f"SELECT account_id, date, toFloat64(noted_at) FROM {RAW_NOTES} WHERE kind = 'delivery'"
-        ") WHERE account_id = %s GROUP BY date"
-    )
-    return sorted(day for day, at in loaded.items() if at > empty.get(day, 0.0) >= known.get(day, 0.0))
+def confirmed_days(pipeline: dlt.Pipeline) -> set[tuple[str, date]]:
+    """The account days somebody found empty, and a pull agreed. He saw what the other reports say."""
+    with pipeline.sql_client() as client:
+        rows = client.execute_sql(f"SELECT DISTINCT account_id, date FROM {RAW_DAYS} WHERE confirmed_empty")
+    return {(account_id, day) for account_id, day in rows or []}
 
 
 def _pull_chunk(
@@ -220,19 +224,12 @@ def _verdicts(pipeline: dlt.Pipeline, pulled: Sequence[DayPull]) -> dict[tuple[s
     return {(account_id, day): reason for account_id, day, reason in rows or []}
 
 
-def add_notes(pipeline: dlt.Pipeline, notes: Sequence[dict[str, Any]]) -> None:
-    pipeline.run(_decision_source(NOTES_TABLE, note_columns(), notes))
-
-
 def prepare(pipeline: dlt.Pipeline) -> None:
-    """Both tables and the views over them: before anything is asked of them, and after a run that died
-    before it came to this."""
+    """The table and the views over it: before anything is asked of them, and after a run that died before it
+    came to this."""
     drain(pipeline)
-    held = _tables(pipeline)
-    if RAW_DAYS not in held:
-        pipeline.run(_decision_source(DECISION_TABLE, day_columns(), ()))
-    if RAW_NOTES not in held:
-        add_notes(pipeline, ())
+    if RAW_DAYS not in _tables(pipeline):
+        pipeline.run(_decision_source(()))
     apply_marts(pipeline, DECISION_SQL)
 
 
@@ -244,6 +241,7 @@ def pull_decision(
     days: int | None = None,
     since: date | None = None,
     accept_empty: Collection[tuple[str, date]] = (),
+    active_before: Collection[tuple[str, date]] = (),
     accounts: Mapping[str, Any] | None = None,
     access_token: str | None = None,
     api_version: str | None = None,
@@ -255,20 +253,15 @@ def pull_decision(
 ) -> DecisionResult:
     """Pull the decision data of every account of ``events``: its last ``days`` whole days again, or the days
     from ``since`` on that cannot be used yet. A day is an account's own, and one still running is never
-    pulled. The same call goes on where a stopped one ended. ``accept_empty``: the account days somebody
-    looked at in Meta and found empty; from now on only delivery that is seen later speaks against it.
+    pulled. The same call goes on where a stopped one ended.
 
-    What the campaigns report says is written down first, also when the pacer has stopped: a day that is known
-    to be wrong must not wait for a request to be allowed."""
+    ``accept_empty``: the account days somebody looked at in Meta and found empty. They are pulled again now,
+    and when Meta says so too, only a pull that shows delivery later speaks against it. ``active_before``:
+    what ``active_days`` said before the run replaced the ordinary reports."""
     if (days is None) == (since is None):
         raise ValueError("pull_decision takes either days or since")
     result = DecisionResult()
     prepare(pipeline)
-    if accept_empty:
-        add_notes(pipeline, [note(account, day, "empty", now()) for account, day in accept_empty])
-    found = [note(a, day, "delivery", now()) for a in events for day in seen_elsewhere(pipeline, a)]
-    if found:
-        add_notes(pipeline, found)
     if pacer.stopped is not None:
         result.stopped = pacer.stopped
         return result
@@ -288,19 +281,26 @@ def pull_decision(
         first = since if since is not None else last - timedelta(days=(days or 1) - 1)
         if (account.created or date.min) < reach(last):
             result.out_of_reach[account_id] = reach(last)
-        tasks += tasks_of(account, held_days(pipeline, account_id), first, last, again=since is None)
+        held = held_days(pipeline, account_id)
+        mine = tasks_of(account, held, first, last, again=since is None)
+        asked = {day for a, day in accept_empty if a == account_id and day <= last} - {t.day for t in mine}
+        tasks += [*mine, *(Task(account, day, held.get(day)) for day in sorted(asked))]
     tasks.sort(key=lambda task: task.order)
+    active = {*active_before, *active_days(pipeline, events)} - confirmed_days(pipeline) if tasks else set()
 
     def ask(task: Task) -> DayPull | None:
         if task.day < reach(task.account.last_whole_day(now())):
             return None  # a long backfill can be overtaken by the edge of what Meta still has
-        return pull_day(task.account, task.day, page_size, polling, sleep, now)
+        key = task.account.account_id, task.day
+        return pull_day(
+            task.account, task.day, page_size, polling, sleep, now, key in active, key in accept_empty
+        )
 
     while tasks and pacer.stopped is None:
         chunk, tasks = tasks[:CHUNK_DAYS], tasks[CHUNK_DAYS:]
         pulled: list[DayPull] = []
         pulls = _pull_chunk(chunk, pulled, result.failed, pacer, ask)
-        pipeline.run(_decision_source(DECISION_TABLE, day_columns(), pulls))
+        pipeline.run(_decision_source(pulls))
         if not pulled:
             continue
         for key, reason in _verdicts(pipeline, pulled).items():

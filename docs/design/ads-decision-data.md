@@ -15,8 +15,8 @@ into **one row** of `raw.meta_ads___decision_days`, with the campaigns and the a
 at all, so a day is never half loaded and never loses an ad. A row never changes and is never deleted: a new pull is a new row with
 a new `pull_id`, and **the pull that began last counts**, whichever run finished first. Of two that began in the same moment the failed one counts. The views in `marts` pick that one, a single copy of it, and unfold it.
 
-**Nothing is carried from one pull to the next.** What else is known of a day stands in a second append-only table, `raw.meta_ads___decision_notes`: `delivery` (the campaigns report shows some) or `empty` (somebody looked at
-Meta and found nothing), each with its time. The day view weighs every pull and every note of a day at each read. So two runs at once cannot undo each other, and what is seen later changes the answer at once, without a new pull.
+**Nothing is carried from one pull to the next.** The day view weighs every pull of a day at each read, so two runs at once cannot undo each other. What a row of the view was judged from is named by two of its columns: `pull_id`, the newest pull, and
+`pulls`, how many there are.
 
 Everything one pull can show is checked before its row is written. A pull that fails a check is stored too, with `whole` 0, the reason and no numbers.
 
@@ -31,8 +31,9 @@ Everything one pull can show is checked before its row is written. A pull that f
 | The campaigns add up to the account, and the ads of each campaign to it: spend, impressions and link clicks within 1% or one unit; conversions after a click and after a view exactly, each kind on its own | This catches the ad whose only conversion is missing |
 | Every announced page was read, an empty one in between included, and the report ends | The SDK's cursor stops at an empty page |
 
-**What one pull cannot show is judged by the view.** Three empty answers agree with one another. So an empty day is not usable when any pull ever showed delivery on it (a broken one too, as soon as a page of it had arrived),
-or the campaigns report did, unless somebody has looked since. Delivery means spend, impressions, link clicks or conversions, on a row of this account and this day.
+**Three empty answers agree with one another**, so an empty day needs more than that. It is not usable when:
+- any pull ever showed delivery on it: an impression, spend, a link click or a conversion, on a row of this account and this day. A pull that broke off counts from its first page, also when the pacer stopped it on a good answer; or
+- the ordinary report of the campaigns shows any activity on it, before or after the run that pulls the day has loaded that report anew. Such a pull is stored as not whole and remembers the delivery.
 
 What is asked for:
 
@@ -51,18 +52,19 @@ So the spend that earned a conversion may lie up to seven days before it, and a 
 The newest pull of a day counts, whether or not it worked. If the platform corrected a day and the pull that saw the correction broke off, the
 earlier numbers may be wrong, so they are not shown again until a pull succeeds. Two cases keep the earlier pull: the pacer stopped the
 new one before Meta had answered with anything, and the process died before its load. Nothing is stored then that contradicts it, but it grows old, and the check says so. The pacer may also stop on an answer that was fine but came
-close to the limit: that counts as an answer, so the day is unknown until it is pulled again.
+close to the limit: it is read, and the day is unknown until it is pulled again.
 
 | What went wrong | What follows |
 |---|---|
 | Meta's answer fails a check, or a report ends as failed | That day is unknown. The other days go on |
 | Meta refuses, or the connection breaks | That day is unknown and the account's other days are not asked for. The run exits with 1, and the scheduler tries again |
 | The pacer stops | The run ends cleanly with the days it has. `ops.pacing_events` holds the reason |
-| A day stays empty although it had delivered | It stays unknown. When somebody has looked and Meta is right: `decision --since <day> --accept-empty <account>:<day>`. It holds for that day only, at once and without a new pull, until delivery is seen later than that |
-| The campaigns report has delivery for a day stored as empty | The next run writes that down before it asks Meta for anything, also when the rate limit is used up. The day is unknown from then on |
+| A day stays empty although it had delivered | It stays unknown. When somebody has looked and Meta is right: `decision --since <day> --accept-empty <account>:<day>`. That pulls the day once more, and when the answer is empty again it is the confirmation. It holds for that day until a pull shows delivery that was still being read when the confirmation began, or later; what the campaigns report keeps saying no longer counts |
 
 Days nobody has pulled come first, the newest of them leading. Then the usable ones, the longest unread first. Days that cannot be used come last, so one that never works does not hold up the rest: a scheduled run tries the seven of
 them that waited longest, however old they are, and a backfill tries all.
+
+**The last word on a day.** Meta changes a day for 28 days, and the daily and weekly runs read it again meanwhile. Their last read may still be too early, or may have failed to come. So a day is read once more after those 28 days, by any run, seven per run at most.
 
 ## Reading it safely
 
@@ -73,9 +75,10 @@ them that waited longest, however old they are, and a backfill tries all.
 2. Read `_campaigns` and `_ads` in pages with a fixed order, each page under the row limit of your user. The `agent` profile cuts a longer result off without an error.
 3. Read `_days` again. It must be the same, every row must carry the `pull_id` of its day, and every whole day must have exactly `campaign_rows` and `ad_rows` rows.
    If not, a new pull arrived or the read was cut short: start again. A pull that is on its way needs no flag: a day is one row, so you get the pull before it or the pull after it, never a part of either.
-4. The account's currency, time zone and day of creation must be the same over the whole range. The reader refuses a range in which they changed.
+4. The account's currency, time zone and day of creation must be the same over the whole range. The reader refuses a range in which they changed. Meta leaves the day of creation out at times; one pull that has it is enough.
 
-The `agent` user has 1,000 queries an hour for everything. The reader refuses a range that needs more than 200: read a long history of a large account in parts, and compare the pulls the parts name.
+The `agent` user has 1,000 queries an hour for everything. The reader never asks more than 200: read a long history of a large account in parts, then ask `read_pulls` for the whole range and
+compare it with the `pulls` of the parts. If they differ, something came in between: read again.
 
 On a usable day, an ad without a row delivered nothing.
 
@@ -83,9 +86,9 @@ On a usable day, an ad without a row delivered nothing.
 
 ## The check
 
-`decision_data` starts from the configured accounts, so one that was never pulled fails too. A day is due once it has been over in the account's own zone for as
+`decision_data` starts from the configured accounts. One without any day yet is a warning: it was made today, or its first run is still to come. An account that cannot be read ends its run with an error. A day is due once it has been over in the account's own zone for as
 long as the source's freshness budget. It fails for a day that is not whole, was counted for another event, or is one that the daily or the weekly run should have read again and did not (a day later than that budget).
-It warns when older days cannot be used or carry another event, because whoever needs the whole history then knows nothing, and when the last 28 days show link clicks and no conversion: then the event's name is probably wrong.
+It warns when older days cannot be used, carry another event, or were not read again within a week after Meta stopped changing them, because whoever needs the whole history then knows nothing, and when the last 28 days show link clicks and no conversion: then the event's name is probably wrong.
 Taking an account out of the setting ends its pulls and its check. What was stored stays.
 
 ## Cost

@@ -1,8 +1,8 @@
 -- sql/20_meta_ads_marts_decision.sql
 -- Decision data for Meta ads (docs/design/ads-decision-data.md). raw.meta_ads___decision_days holds one row per account
 -- and pull with everything it returned of one day, checked before it was written. Nothing in it is ever changed. The day
--- view picks the pull that began last and holds it against everything else that was ever seen of the day; the other two unfold
--- the pulls it accepts. Applied by omw.pipelines.meta_decision. SQL SECURITY DEFINER keeps raw invisible.
+-- view picks the pull that began last and holds it against every other pull of the day; the other two unfold the pulls it
+-- accepts. Applied by omw.pipelines.meta_decision. SQL SECURITY DEFINER keeps raw invisible.
 CREATE OR REPLACE VIEW marts.meta_ads_decision_days (
     source LowCardinality(String) COMMENT 'Always meta_ads',
     report LowCardinality(String) COMMENT 'Always decision_days',
@@ -20,6 +20,7 @@ CREATE OR REPLACE VIEW marts.meta_ads_decision_days (
     campaign_rows UInt64 COMMENT 'How many rows meta_ads_decision_campaigns has for this pull. Fewer were read: the read was cut short',
     ad_rows UInt64 COMMENT 'How many rows meta_ads_decision_ads has for this pull. Fewer were read: the read was cut short',
     pull_id String COMMENT 'Identity of the pull. The rows of one pull never change, and a new pull has a new id',
+    pulls UInt64 COMMENT 'How many pulls of the day are stored. Together with pull_id it names what this row was judged from: the same two values, the same row',
     pulled_at DateTime64(6, 'UTC') COMMENT 'When the pull began (UTC)',
     account_created Date COMMENT 'Day the ad account was made. Every day before it is known to hold nothing. 1970-01-01: Meta did not say'
 ) DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -31,27 +32,25 @@ WITH
         FROM raw.meta_ads___decision_days
         ORDER BY pulled_at DESC, whole ASC, pull_id DESC LIMIT 1 BY account_id, date
     ),
-    noted AS (
-        SELECT account_id, date, maxIf(noted_at, kind = 'empty') AS empty_at, maxIf(noted_at, kind = 'delivery') AS other_report_at
-        FROM raw.meta_ads___decision_notes GROUP BY account_id, date
-    ),
-    delivered AS (
-        SELECT account_id, date, max(pulled_at) AS seen_at FROM raw.meta_ads___decision_days WHERE delivery_seen GROUP BY account_id, date
+    -- An empty answer is believed when no pull of the day ever showed delivery, or when somebody confirmed the day and every
+    -- pull that showed any had ended before the one that confirmed it began.
+    seen AS (
+        SELECT account_id, date, uniqExact(pull_id) AS pulls, countIf(delivery_seen) AS deliveries,
+               maxIf(finished_at, delivery_seen) AS seen_at, maxIf(pulled_at, confirmed_empty) AS confirmed_at
+        FROM raw.meta_ads___decision_days GROUP BY account_id, date
     )
 SELECT 'meta_ads' AS source, 'decision_days' AS report, d.account_id AS account_id, d.date AS date, toUInt8(reason = '') AS whole,
        multiIf(
            NOT d.whole, if(d.problem = '', 'the pull failed', d.problem),
-           NOT d.delivery_seen AND greatest(s.seen_at, n.other_report_at) > n.empty_at,
+           NOT d.delivery_seen AND s.deliveries > 0 AND s.seen_at >= s.confirmed_at,
            'Meta answers that nothing was delivered, and delivery has been seen', '') AS reason,
        d.event AS event, d.currency AS currency, d.timezone AS timezone,
        d.spend AS spend, toUInt64(d.impressions) AS impressions, toUInt64(d.link_clicks) AS link_clicks,
        toUInt64(d.conversions_click + d.conversions_view) AS conversions,
        toUInt64(d.campaign_rows) AS campaign_rows, toUInt64(d.ad_rows) AS ad_rows,
-       d.pull_id AS pull_id, d.pulled_at AS pulled_at, d.account_created AS account_created
+       d.pull_id AS pull_id, s.pulls AS pulls, d.pulled_at AS pulled_at, d.account_created AS account_created
 FROM newest AS d
-LEFT JOIN noted AS n ON n.account_id = d.account_id AND n.date = d.date
-LEFT JOIN delivered AS s ON s.account_id = d.account_id AND s.date = d.date
-SETTINGS join_use_nulls = 0;
+INNER JOIN seen AS s ON s.account_id = d.account_id AND s.date = d.date;
 
 CREATE OR REPLACE VIEW marts.meta_ads_decision_campaigns (
     source LowCardinality(String) COMMENT 'Always meta_ads',
