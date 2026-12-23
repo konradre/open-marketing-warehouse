@@ -4,6 +4,7 @@
     uv run python -m omw.pipelines.meta_ads daily [--level campaign|ad ...]
     uv run python -m omw.pipelines.meta_ads weekly
     uv run python -m omw.pipelines.meta_ads today
+    uv run python -m omw.pipelines.meta_ads decision --since 2026-01-01  # backfill
 
 The pacer wraps the SDK session (DESIGN.md §5). A pacer stop ends the run cleanly with the complete days it
 has, exit code 0, and the reason in ``ops.pacing_events``; it writes no row to the sync log, so a source
@@ -30,7 +31,7 @@ import logging
 import sys
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +46,7 @@ from omw.pipelines.sync_log import LiveGate, run_then_log
 from omw.sources.ids import id_list
 from omw.sources.meta_ads import SOURCE_NAME, InsightsLevel, SyncMode, cadence_window, check_token, meta_ads
 from omw.sources.meta_ads.cadences import cadence_today
+from omw.sources.meta_ads.decision import DECISION_RESOURCES, decision_events
 from omw.sources.meta_ads.settings import BREAKDOWNS, LEVEL_REPORT
 from omw.sources.meta_ads.token import TokenExpiredError
 from omw.sources.windows import Window
@@ -65,6 +67,9 @@ def marts_sql(level: InsightsLevel) -> Path:
 ENTITIES_SQL = SQL_DIR / "20_meta_ads_marts_entities.sql"
 AD_LIST_SQL = SQL_DIR / "20_meta_ads_marts_ad_list.sql"
 LEADS_SQL = SQL_DIR / "20_meta_ads_marts_leads.sql"
+DECISION_SQL = SQL_DIR / "20_meta_ads_marts_decision.sql"
+DECISION_CHUNK_DAYS = 28
+"""Days per account in one load of a decision backfill: what is loaded stays when a later chunk stops."""
 
 
 def breakdown_sql(breakdown: str) -> Path:
@@ -228,6 +233,7 @@ def run(
     pacer: MetaPacer | None = None,
     apply_sql: bool = True,
     record_ops: bool = True,
+    events: Mapping[str, str] | None = None,
     **source_kwargs: Any,
 ) -> RunResult:
     today = today or cadence_today(mode)
@@ -258,6 +264,7 @@ def run(
             leads=leads,
             pacer=pacer,
             today=today,
+            events=events,
             **source_kwargs,
         )
         # The sync log row is written only by a run that reached the end of its window: a stopped run
@@ -304,12 +311,74 @@ def run(
                 apply_marts(pipeline, AD_LIST_SQL)
         if leads and (result.counts.get("leads", 0) or _raw_table_exists(pipeline, "leads")):
             apply_marts(pipeline, LEADS_SQL)
+        _apply_decision_views(pipeline)
         # Insights name campaigns the list no longer holds (archived, deleted): their keys come from there.
         if result.counts.get("campaigns", 0) or result.counts.get("insights_campaigns", 0):
             sync_after_load(pipeline, SOURCE_NAME)
     if record_ops:
         _record(pipeline, result.events, apply_sql)
     return result
+
+
+def _apply_decision_views(pipeline: dlt.Pipeline) -> bool:
+    """Apply the decision views once their three raw tables exist. Returns whether they do."""
+    if all(_raw_table_exists(pipeline, name) for name in DECISION_RESOURCES):
+        apply_marts(pipeline, DECISION_SQL)
+        return True
+    return False
+
+
+def whole_days(pipeline: dlt.Pipeline, account_id: str, event: str) -> set[date]:
+    """The days the warehouse holds whole for ``event``: a backfill does not pull them again."""
+    if not _apply_decision_views(pipeline):
+        return set()
+    with pipeline.sql_client() as client:
+        rows = client.execute_sql(
+            "SELECT date FROM marts.meta_ads_decision_days WHERE whole AND account_id = %s AND event = %s",
+            account_id,
+            event,
+        )
+    return {row[0] for row in rows or []}
+
+
+def backfill_decision(
+    pipeline: dlt.Pipeline,
+    events: Mapping[str, str],
+    since: date,
+    today: date | None = None,
+    pacer: MetaPacer | None = None,
+    **source_kwargs: Any,
+) -> tuple[int, PacerStop | None]:
+    """Pull the decision data of every day from ``since`` to yesterday that is not whole yet, oldest first. It
+    writes no sync log row: a backfill says nothing about the source being up to date. Returns the days loaded
+    and the pacer's stop, after which the same command goes on where this one ended."""
+    pacer = pacer or MetaPacer()
+    window = Window(since, (today or cadence_today("daily")) - timedelta(days=1))
+    if pipeline.has_pending_data:
+        pipeline.load()
+    held = {account_id: whole_days(pipeline, account_id, event) for account_id, event in events.items()}
+    missing = {account_id: [day for day in window if day not in held[account_id]] for account_id in events}
+    loaded = 0
+    try:
+        while any(missing.values()) and pacer.stopped is None:
+            chunk = {account_id: days[:DECISION_CHUNK_DAYS] for account_id, days in missing.items()}
+            missing = {account_id: days[DECISION_CHUNK_DAYS:] for account_id, days in missing.items()}
+            source = meta_ads(
+                account_ids=list(events),
+                events=events,
+                decision_days=chunk,
+                window=window,
+                levels=(),
+                entities=(),
+                pacer=pacer,
+                **source_kwargs,
+            )
+            pipeline.run(source.with_resources(*DECISION_RESOURCES))
+            loaded += row_counts(pipeline).get("decision_days", 0)
+            _apply_decision_views(pipeline)
+    except PacerStop as stop:  # raised by the account lookup, before any resource ran
+        log.warning("meta_ads decision backfill ended before loading: %s", stop.detail)
+    return loaded, pacer.stopped
 
 
 def _table_exists(pipeline: dlt.Pipeline, level: InsightsLevel) -> bool:
@@ -343,8 +412,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Meta Ads sync")
     parser.add_argument(
         "mode",
-        choices=("daily", "weekly", "today"),
-        help="daily: 7-day re-pull; weekly: 28-day reconcile; today: yesterday and today, hourly",
+        choices=("daily", "weekly", "today", "decision"),
+        help="daily: 7-day re-pull; weekly: 28-day reconcile; today: yesterday and today, hourly; "
+        "decision: fill the decision data from --since to yesterday",
     )
     parser.add_argument(
         "--level", action="append", choices=("campaign", "ad"), help="insights level(s); default campaign"
@@ -358,10 +428,28 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--leads", action="store_true", help="also pull lead-ads submissions (needs leads_retrieval)"
     )
+    parser.add_argument("--since", type=date.fromisoformat, help="first day of a decision backfill")
     args = parser.parse_args(argv)
+    if (args.mode == "decision") != (args.since is not None):
+        parser.error("--since goes with the decision mode, which needs it")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     account_ids = id_list(dlt.config["sources.meta_ads.account_ids"])
+    # The decision data only holds days that are over, so the hourly run leaves it to the daily one.
+    events = decision_events(dlt.config.get("sources.meta_ads.decision_events", dict), account_ids)
+    if args.mode == "decision":
+        if not events:
+            parser.error("set sources.meta_ads.decision_events first (account id -> one action type)")
+        expires = check_token(
+            dlt.config.get("sources.meta_ads.token_expires_at", str), cadence_today("daily")
+        )
+        if expires.expired:
+            raise TokenExpiredError(expires)
+        days, stopped = backfill_decision(build_pipeline(), events, args.since)
+        log.info("decision backfill loaded %s day(s)", days)
+        if stopped is not None:
+            log.warning("ended early by the pacer, run it again later: %s", stopped.detail)
+        return 0
     intraday = args.mode == "today"
     # The hourly run keeps to ``today_levels`` (campaign unless set) and leaves breakdowns and leads to the
     # daily one unless asked on the command line: each level or breakdown is one more report job per day of
@@ -385,6 +473,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         breakdowns=breakdowns,
         leads=leads,
         today=cadence_today("today") if intraday else None,
+        events={} if intraday else events,
     )
     log.info("%s sync loaded %s", args.mode, result.counts)
     if result.stopped is not None:

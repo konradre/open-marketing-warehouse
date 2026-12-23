@@ -119,6 +119,23 @@ RAW_TABLES: dict[str, str] = {
         "start_time Nullable(DateTime64(6, 'UTC')), stop_time Nullable(DateTime64(6, 'UTC')), "
         "created_time Nullable(DateTime64(6, 'UTC')), updated_time Nullable(DateTime64(6, 'UTC'))"
     ),
+    "meta_ads___decision_ads": (
+        "pull_id String, account_id String, currency String, date Date, campaign_id String, "
+        "adset_id String, ad_id String, "
+        "spend Decimal(38, 9), impressions Int64, link_clicks Int64, conversions_click Int64, "
+        "conversions_view Int64"
+    ),
+    "meta_ads___decision_campaigns": (
+        "pull_id String, account_id String, currency String, date Date, campaign_id String, "
+        "spend Decimal(38, 9), impressions Int64, link_clicks Int64, conversions_click Int64, "
+        "conversions_view Int64"
+    ),
+    "meta_ads___decision_days": (
+        "pull_id String, account_id String, date Date, currency String, event String, problem String, "
+        "pulled_at DateTime64(6, 'UTC'), account_created Date, campaign_rows Int64, ad_rows Int64, "
+        "spend Decimal(38, 9), impressions Int64, link_clicks Int64, conversions_click Int64, "
+        "conversions_view Int64"
+    ),
     "meta_ads___insights_ads": (
         "source String, report String, level String, account_id String, currency String, date Date, "
         "campaign_id String, campaign_name String, adset_id String, adset_name String, ad_id String, "

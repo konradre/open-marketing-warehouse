@@ -105,7 +105,11 @@ def test_every_marts_view_is_read_by_a_report(catalog: Catalog) -> None:
     views = {name for name in read_views(SQL_DIR) if name.startswith("marts.")}
     read = {report.view for report in catalog.reports.values()}
     assert read <= views
-    # The two left out are GROUP BY roll-ups of views the catalog reads row by row.
-    assert views - read == {"marts.stripe_revenue_daily", "marts.twenty_pipeline_by_stage"}
+    # Two left out are GROUP BY roll-ups of views the catalog reads row by row. The decision views serve one
+    # reader, the program that decides on ads: they repeat the spend of the campaigns and ads reports, hold
+    # only the days that are whole, and are read with their day list or not at all.
+    roll_ups = {"marts.stripe_revenue_daily", "marts.twenty_pipeline_by_stage"}
+    decision = {f"marts.meta_ads_decision_{grain}" for grain in ("days", "campaigns", "ads")}
+    assert views - read == roll_ups | decision
     used = {metric.report_key for metric in catalog.metrics.values()}
     assert used == set(catalog.reports)

@@ -8,6 +8,8 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+from omw.checks.decision import SOURCE as DECISION_SOURCE
+from omw.checks.decision import decision_checks
 from omw.checks.expiry import DEFAULT_WARN_DAYS, expiry_checks
 from omw.checks.freshness import DEFAULT_BUDGET_HOURS, freshness_checks, intraday_freshness_checks
 from omw.checks.overcount import OVERCOUNT_RULES, overcount_checks
@@ -90,6 +92,8 @@ def run_checks(
         run.results += intraday_freshness_checks(client, now, intraday, existing)
     run.results += overcount_checks(client, today, overcount_rules, existing_views=existing)
     run.results += rowcount_checks(client, today, rowcount_rules, existing_views=existing)
+    if sources is None or DECISION_SOURCE in sources:
+        run.results += decision_checks(client, today, existing)
     if expiries is not None:
         run.results += expiry_checks(expiries, now.date(), expiry_warn_days)
     if sources is not None:

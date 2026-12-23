@@ -459,3 +459,25 @@ ids would change recorded ground truth.
 - `SEMANTICS.md` and the metric list changed, so an evaluation run from here on is not comparable with the
   recorded ones.
 - No source for call recordings.
+
+## T30 — Decision data for Meta ads (`t30-ads-decision-data`)
+
+A program that pauses ads could not use this warehouse: all clicks instead of link clicks, conversions only inside JSON,
+ad rows only for ad sets that were live at pull time, and no record of the days that were pulled. It needs to know that
+a zero is a zero. The design is in `docs/design/ads-decision-data.md`.
+
+**Added.** Three `raw` tables and three `marts` views (`meta_ads_decision_days`, `_campaigns`, `_ads`), the setting
+`sources.meta_ads.decision_events`, the command `decision --since`, and the check `decision_data`. Without the setting
+nothing is requested and nothing changes.
+
+**Found while building.**
+- Meta ignores `action_report_time` since 2025-06-10: a website conversion is dated on the day it happened. The day of
+  the ad cannot be asked for, so nothing here pretends to.
+- An account that never delivered got no tables, so no views, exactly when a first launch is decided. The tables are
+  now made without rows.
+
+**Left open.**
+- No real account has been read. Exact equality of conversions between the grains is the strict choice; if Meta's own
+  numbers differ, days stay unknown (nothing is paused) and the check says so.
+- The pacing cost on a new app's lowest tier: watch `ops.pacing_events` in the first week.
+- Three empty tables joined the evaluation's schema, so a run from here on is not comparable with the recorded ones.
