@@ -66,7 +66,8 @@ def _utc_iso(value: datetime) -> str:
     (``shapes._ts``), never in the host's local zone."""
     if value.utcoffset() is None:
         value = value.replace(tzinfo=UTC)
-    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # isoformat, not strftime: glibc's %Y does not pad a year below 1000, and Twenty would refuse the filter
+    return value.astimezone(UTC).replace(microsecond=0, tzinfo=None).isoformat() + "Z"
 
 
 def updated_at_filter(value: datetime | str) -> str:

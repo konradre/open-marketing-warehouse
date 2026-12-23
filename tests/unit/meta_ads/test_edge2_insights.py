@@ -148,7 +148,8 @@ def test_breakdowns_stay_campaign_level_beside_an_ad_level_pull(pacer: MetaPacer
     source = _source({ACCOUNT: account}, pacer, levels=["ad"], breakdowns=["countries"])
     list(source.resources["insights_countries"])
     assert {p["level"] for p in account.insight_params} == {"campaign"}
-    assert all("filtering" not in p for p in account.insight_params)  # no live-ad-set filter
+    fields = {f["field"] for p in account.insight_params for f in p["filtering"]}
+    assert fields == {"campaign.effective_status"}  # no live-ad-set filter
     keys = {
         name: [
             c

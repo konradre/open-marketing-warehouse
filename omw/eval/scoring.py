@@ -169,6 +169,8 @@ def wilson(successes: int, n: int, z: float = 1.96) -> tuple[float, float]:
     there. The interval therefore always contains the observed rate."""
     if not 0 <= successes <= n:
         raise ValueError(f"wilson needs 0 <= successes <= n, got successes={successes}, n={n}")
+    if not z >= 0:  # a negative z would swap the bounds; NaN would poison them
+        raise ValueError(f"wilson needs z >= 0, got z={z}")
     if n == 0:
         return (0.0, 0.0)
     p = successes / n

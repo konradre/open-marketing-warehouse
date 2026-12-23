@@ -88,6 +88,21 @@ def entity_columns(name: str) -> dict[str, TColumnSchema]:
     return hints
 
 
+CAMPAIGN_STATUSES = ("ACTIVE", "PAUSED", "IN_PROCESS", "WITH_ISSUES", "ARCHIVED", "DELETED")
+AD_STATUSES = (
+    *CAMPAIGN_STATUSES,
+    "CAMPAIGN_PAUSED",
+    "ADSET_PAUSED",
+    "PENDING_REVIEW",
+    "PREAPPROVED",
+    "PENDING_BILLING_INFO",
+    "DISAPPROVED",
+)
+"""Every ``effective_status`` Meta documents for a campaign and for an ad. The insights requests name them
+all: asked without a status, ``act_<id>/insights?level=campaign`` (or ``ad``) leaves the archived and the
+deleted objects out, and as every sync replaces the (account, day) slices of its window, archiving a campaign
+would delete what it had spent on those days."""
+
 INSIGHT_FIELDS = (
     "account_id",
     "campaign_id",

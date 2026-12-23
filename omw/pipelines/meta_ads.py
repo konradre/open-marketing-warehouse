@@ -44,9 +44,10 @@ from omw.pipelines.ops_log import PacingEvent, record_pacing_events, warehouse_c
 from omw.pipelines.sync_log import LiveGate, run_then_log
 from omw.sources.ids import id_list
 from omw.sources.meta_ads import SOURCE_NAME, InsightsLevel, SyncMode, cadence_window, check_token, meta_ads
+from omw.sources.meta_ads.cadences import cadence_today
 from omw.sources.meta_ads.settings import BREAKDOWNS, LEVEL_REPORT
 from omw.sources.meta_ads.token import TokenExpiredError
-from omw.sources.windows import Window, account_today, intraday_today
+from omw.sources.windows import Window
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +63,7 @@ def marts_sql(level: InsightsLevel) -> Path:
 
 
 ENTITIES_SQL = SQL_DIR / "20_meta_ads_marts_entities.sql"
+AD_LIST_SQL = SQL_DIR / "20_meta_ads_marts_ad_list.sql"
 LEADS_SQL = SQL_DIR / "20_meta_ads_marts_leads.sql"
 
 
@@ -228,9 +230,7 @@ def run(
     record_ops: bool = True,
     **source_kwargs: Any,
 ) -> RunResult:
-    # The hourly ``today`` cadence keeps the intraday live day; [daily] timezone moves only the daily and
-    # weekly windows (slices ruling #12).
-    today = today or (intraday_today() if mode == "today" else account_today())
+    today = today or cadence_today(mode)
     pacer = pacer or MetaPacer()
     result = RunResult(mode)
 
@@ -300,9 +300,12 @@ def run(
                 apply_marts(pipeline, breakdown_sql(breakdown))
         if _entities_loaded(pipeline, result.counts):
             apply_marts(pipeline, ENTITIES_SQL)
+            if result.counts.get("ads", 0) or _raw_table_exists(pipeline, "ads"):
+                apply_marts(pipeline, AD_LIST_SQL)
         if leads and (result.counts.get("leads", 0) or _raw_table_exists(pipeline, "leads")):
             apply_marts(pipeline, LEADS_SQL)
-        if result.counts.get("campaigns", 0):
+        # Insights name campaigns the list no longer holds (archived, deleted): their keys come from there.
+        if result.counts.get("campaigns", 0) or result.counts.get("insights_campaigns", 0):
             sync_after_load(pipeline, SOURCE_NAME)
     if record_ops:
         _record(pipeline, result.events, apply_sql)
@@ -381,7 +384,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         token_expires_at=expires_at,
         breakdowns=breakdowns,
         leads=leads,
-        today=intraday_today() if intraday else None,
+        today=cadence_today("today") if intraday else None,
     )
     log.info("%s sync loaded %s", args.mode, result.counts)
     if result.stopped is not None:

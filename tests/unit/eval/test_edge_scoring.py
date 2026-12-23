@@ -197,6 +197,12 @@ def test_tied_rows_in_a_ranking_may_come_in_either_order() -> None:
 # ---- the Wilson interval ----------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("z", [-1.96, float("nan")])
+def test_the_wilson_interval_refuses_a_z_that_is_not_a_width(z: float) -> None:
+    with pytest.raises(ValueError, match="z >= 0"):
+        wilson(5, 10, z)
+
+
 def test_the_wilson_interval_matches_known_values() -> None:
     assert wilson(9, 10) == pytest.approx((0.5958, 0.9821), abs=1e-4)
     assert wilson(5, 10) == pytest.approx((0.2366, 0.7634), abs=1e-4)

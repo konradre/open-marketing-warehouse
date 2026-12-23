@@ -96,6 +96,7 @@ def test_list_metrics_tells_the_agent_how_each_metric_aggregates(catalog: Catalo
 SNAPSHOTS = {
     "meta_ads.campaign_list": "marts.meta_ads_campaign_list",
     "meta_ads.ad_set_list": "marts.meta_ads_ad_set_list",
+    "meta_ads.ad_list": "marts.meta_ads_ad_list",
     "google_ads.campaign_list": "marts.google_ads_campaign_list",
     "linkedin_ads.campaign_list": "marts.linkedin_ads_campaign_list",
     "stripe.subscriptions": "marts.stripe_subscriptions",

@@ -54,7 +54,7 @@ class _StopError(Exception):
     ("module", "clock", "window_fn", "call"),
     [
         ("omw.sources.ga4.source", "account_today", "trailing_window", "ga4"),
-        ("omw.sources.meta_ads.source", "account_today", "cadence_window", "meta_ads"),
+        ("omw.sources.meta_ads.source", "cadence_today", "cadence_window", "meta_ads"),
         ("omw.sources.linkedin_ads.source", "utc_today", "trailing_window", "linkedin_ads"),
         ("omw.sources.search_console.source", "search_console_today", "daily_window", "search_console"),
     ],

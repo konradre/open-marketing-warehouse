@@ -11,6 +11,8 @@ reports:
       currency: ISO 4217 currency of the amount, empty when unset
       company_id: Twenty company id, empty when none
       company_name: Company name at the last sync
+      company_segment: segment custom field of the company, empty when absent
+      company_sub_segment: subSegment custom field of the company, empty when absent
       utm_source: utm_source attribution, opportunity then contact then company; empty when absent
       utm_medium: utm_medium attribution, same precedence
       utm_campaign: utm_campaign attribution, same precedence
@@ -19,7 +21,7 @@ reports:
     traps:
       - Opportunities are dated by creation day and reflect their current stage and amount, so past days change as deals move.
       - Stage names are the Twenty configuration. Which stages count as won or lost is configured in the pipeline (is_won, CUSTOMER by default; is_lost, none by default).
-      - An opportunity that is neither won nor lost is open. A win rate over closed deals is won / (won + lost); over opportunities it counts open ones as not won.
+      - An opportunity that is neither won nor lost is open. win_rate is won / (won + lost), and has no value until the closed-lost stages are configured.
   - name: activity
     view: marts.twenty_activity
     description: Twenty CRM notes and tasks, one row per activity and attached record, dated by creation day.
@@ -63,30 +65,60 @@ metrics:
     report: opportunities
     expr: count()
     unit: count
-    grains: [stage, is_won, is_lost, currency, company_id, company_name, utm_source, utm_medium, utm_campaign, attributed, campaign_key]
+    grains: [stage, is_won, is_lost, currency, company_id, company_name, company_segment, company_sub_segment, utm_source, utm_medium, utm_campaign, attributed, campaign_key]
     aliases: [deals, pipeline_count]
     description: Opportunities created, whatever their stage today.
   - name: pipeline_amount
     report: opportunities
     expr: sum(amount)
     unit: currency
-    grains: [stage, is_won, is_lost, currency, company_id, company_name, utm_source, utm_medium, utm_campaign, attributed, campaign_key]
+    grains: [stage, is_won, is_lost, currency, company_id, company_name, company_segment, company_sub_segment, utm_source, utm_medium, utm_campaign, attributed, campaign_key]
     aliases: [pipeline, pipeline_value]
     description: Sum of opportunity amounts in their currency, by creation day.
   - name: won_opportunities
     report: opportunities
     expr: countIf(is_won)
     unit: count
-    grains: [currency, company_id, company_name, utm_source, utm_medium, utm_campaign, attributed, campaign_key]
+    grains: [currency, company_id, company_name, company_segment, company_sub_segment, utm_source, utm_medium, utm_campaign, attributed, campaign_key]
     aliases: [closed_won, won_deals]
     description: Opportunities now in a closed-won stage (is_won; CUSTOMER unless configured), counted on their creation day.
   - name: won_amount
     report: opportunities
     expr: sumIf(amount, is_won)
     unit: currency
-    grains: [currency, company_id, company_name, utm_source, utm_medium, utm_campaign, attributed, campaign_key]
+    grains: [currency, company_id, company_name, company_segment, company_sub_segment, utm_source, utm_medium, utm_campaign, attributed, campaign_key]
     aliases: [closed_won_amount]
     description: Amount of the opportunities now in a closed-won stage (is_won; CUSTOMER unless configured), by creation day.
+  - name: lost_opportunities
+    report: opportunities
+    expr: countIf(is_lost)
+    unit: count
+    grains: [currency, company_id, company_name, company_segment, company_sub_segment, utm_source, utm_medium, utm_campaign, attributed, campaign_key]
+    aliases: [closed_lost, lost_deals]
+    description: Opportunities now in a closed-lost stage (is_lost; none unless configured), counted on their creation day.
+  - name: lost_amount
+    report: opportunities
+    expr: sumIf(amount, is_lost)
+    unit: currency
+    grains: [currency, company_id, company_name, company_segment, company_sub_segment, utm_source, utm_medium, utm_campaign, attributed, campaign_key]
+    aliases: [closed_lost_amount]
+    description: Amount of the opportunities now in a closed-lost stage (is_lost; none unless configured), by creation day.
+  - name: win_rate
+    report: opportunities
+    expr: if(any(lost_stages_set), countIf(is_won) / nullIf(countIf(is_won or is_lost), 0), NULL)
+    unit: ratio
+    aggregation: rate
+    grains: [currency, company_id, company_name, company_segment, company_sub_segment, utm_source, utm_medium, utm_campaign, attributed, campaign_key]
+    aliases: [close_rate]
+    description: Won over won plus lost (0 to 1) of the opportunities created in the period; open ones are left out, so a recent period rests on the few deals already closed. Empty when closed-lost stages are not configured.
+  - name: average_won_amount
+    report: opportunities
+    expr: sumIf(amount, is_won) / nullIf(countIf(is_won), 0)
+    unit: currency
+    aggregation: rate
+    grains: [currency, company_id, company_name, company_segment, company_sub_segment, utm_source, utm_medium, utm_campaign, attributed, campaign_key]
+    aliases: [deal_size, average_deal_size]
+    description: Average amount of a won opportunity, by creation day of the opportunity.
   - name: crm_activities
     report: activity
     expr: uniqExact(activity_id)

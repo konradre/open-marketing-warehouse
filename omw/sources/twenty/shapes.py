@@ -20,6 +20,9 @@ ATTRIBUTION_FIELDS: dict[str, str] = {
 }
 """Twenty custom fields (camelCase, as the API names them) -> warehouse columns. Optional on every object."""
 
+SEGMENT_FIELDS: dict[str, str] = {"segment": "segment", "subSegment": "sub_segment"}
+"""Custom fields read on companies only, optional like the attribution ones: which market a company is in."""
+
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -65,6 +68,7 @@ def shape_company(obj: Mapping[str, Any]) -> dict[str, Any]:
         "created_at": _ts(obj.get("createdAt")),
         "updated_at": _ts(obj.get("updatedAt")),
         "deleted_at": _ts(obj.get("deletedAt")),
+        **{col: str(obj.get(field) or "") for field, col in SEGMENT_FIELDS.items()},
         **_attribution(obj),
     }
 
@@ -82,6 +86,7 @@ COMPANY_COLUMNS: dict[str, TColumnSchema] = {
     "created_at": column("timestamp"),
     "updated_at": column("timestamp"),
     "deleted_at": column("timestamp"),
+    **{col: column("text") for col in SEGMENT_FIELDS.values()},
     **_attribution_columns(),
 }
 

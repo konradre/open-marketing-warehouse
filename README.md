@@ -163,13 +163,15 @@ the data). The daily sync replaces the whole `(property, search type, day)` slic
 
 ### Meta Ads
 
-`omw.sources.meta_ads` pulls campaigns, ad sets and ads (merged on id) and daily insights at campaign level
+`omw.sources.meta_ads` pulls the lists of campaigns, ad sets and ads and daily insights at campaign level
 (and at ad level for live ad sets, with `--level ad`), exposed as `marts.meta_ads_campaigns` and
 `marts.meta_ads_ads`; `--breakdown age_gender|countries|placements` (repeatable, or
 `sources.meta_ads.breakdowns`) pulls campaign-level breakdown presets into `marts.meta_ads_age_gender`,
 `marts.meta_ads_countries` and `marts.meta_ads_placements`, each checked against the campaigns grain;
 `marts.meta_ads_campaign_list` and `marts.meta_ads_ad_set_list` list the entities with their statuses,
-schedules and budgets in the account currency; `--leads` (or `sources.meta_ads.leads`) pulls the lead-ads
+schedules and budgets in the account currency, and `marts.meta_ads_ad_list` every ad with its status and
+creation day, also one that never delivered (each load replaces an account's lists, so an archived or deleted
+object leaves them; its spend stays in the insights); `--leads` (or `sources.meta_ads.leads`) pulls the lead-ads
 submissions of every ad into `marts.meta_ads_leads` as counts only, the answers stay in `raw`. Every API call goes through the pacer in `omw/pacing/`: it reads Meta's usage headers,
 slows down above 75% utilisation, and ends the run cleanly near 100% or on a rate-limit error, writing the
 reason to `ops.pacing_events` instead of retrying into the limit. A run that ended early loads the days it
@@ -304,7 +306,9 @@ read (`name` with `opportunityId`, and the type snapshot with `targetOpportunity
 **Twenty access**: create an API key in Twenty (Settings > Developers > API keys) and put it with the
 instance URL in `.dlt/secrets.toml` under `[sources.twenty]`. For attribution, add custom fields named
 `campaignKey`, `utmSource`, `utmMedium` and `utmCampaign` (text) to the objects your sign-up flow writes
-to; the pipeline reads them when present and leaves the columns empty otherwise.
+to; the pipeline reads them when present and leaves the columns empty otherwise. Two more, `segment` and
+`subSegment` (text or select) on companies, split `win_rate`, `average_won_amount` and the pipeline metrics by
+market.
 
 **Closed-won stages**: `marts.twenty_pipeline.is_won` marks the opportunities in a closed-won stage, and the
 `won_opportunities` and `won_amount` metrics read it. Twenty's default pipeline ends in `CUSTOMER`; a
@@ -322,7 +326,8 @@ uv run python -m omw.pipelines.twenty daily --won-stage CLOSED_WON --won-stage R
 ```
 
 `is_lost` marks the closed-lost stages the same way (`lost_stages`, `--lost-stage`). Twenty's default
-pipeline has no lost stage, so the default is none; an opportunity that is neither won nor lost is open.
+pipeline has no lost stage, so the default is none; an opportunity that is neither won nor lost is open. `win_rate` is won / (won + lost)
+and has no value until the lost stages are named.
 
 ```bash
 uv run python -m omw.pipelines.twenty daily    # everything changed since the last run

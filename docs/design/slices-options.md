@@ -267,6 +267,9 @@ ones are strict xfails or are written down below with what is missing to test th
   the current pages do not state it), then deleting a campaign removes its spend from the re-pulled window.
   The candidate adds one case: a day on which it was the only spender is now cleared rather than kept stale.
   The fix is one request parameter; it needs a check against a real account first.
+  *Settled by Meta's documentation and fixed in T29: "Manage your ad object's status" lists archived and
+  deleted objects as left out of `/<parent>/insights?level=<level>`. The requests now name every status; a real
+  deleted campaign is still to be seen in an answer (`docs/DEPLOY.md`, "Upgrade").*
 - **O4 (unverified, no test): option A's cost tolerance.** The batches must match the account total within
   0.01 per day. This holds if LinkedIn sends each element's `costInLocalCurrency` unrounded (the recorded
   fixtures do). If it rounds each element to cents, the rounding error of 15 000+ rows would fail every

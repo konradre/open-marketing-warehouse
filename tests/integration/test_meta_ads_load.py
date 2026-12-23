@@ -143,7 +143,7 @@ def test_entity_lists_carry_budgets_in_the_account_currency(
         ad_sets["Prospecting - Broad"][0] == "Widgets - Prospecting"
         and ad_sets["Prospecting - Broad"][1] == "USD"
     )
-    for view in ("campaign_list", "ad_set_list"):
+    for view in ("campaign_list", "ad_set_list", "ad_list"):
         columns = agent_client.query(
             "SELECT name, comment FROM system.columns WHERE database = 'marts' AND table = {t:String}",
             parameters={"t": f"{DATASET}_{view}"},

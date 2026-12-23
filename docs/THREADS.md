@@ -417,3 +417,45 @@ reviewers' follow-up notes.
 - Two checks against real responses, unchanged from T25: Meta deleted objects, LinkedIn cost rounding.
 
 **Tests.** No xfail is left. Counts are in the pull request.
+
+## T29 — Removed Meta objects, the ad list and the win rate (`t29-removed-ads-win-rate`)
+
+Started from what an agent that pauses ads and grades market segments would have to read, and found that the
+warehouse could not answer it, or answered it wrong.
+
+**Bugs fixed.**
+- **Archiving a Meta campaign erased its recent spend** (open item O3). Meta leaves archived and deleted
+  objects out of account insights at campaign and ad level unless the request names their status, and each
+  sync replaces its whole (account, day) window. The requests now name every documented status, at every
+  level and breakdown. A test compares the list with the SDK's, so a new status fails an upgrade first.
+- **A deleted or archived Meta object stayed `ACTIVE` in the lists for ever**, with its budget. The lists were
+  merged on id, and Meta no longer returns such an object. Each load now replaces an account's whole list; a
+  list cut short by the pacer replaces nothing.
+- **`SELECT *`, or any read of `created_time` or `updated_time`, failed on the Meta campaign and ad set
+  lists**: a plain `DateTime` declared over a Nullable raw column. An integration test now reads every column
+  of every mart.
+- A campaign archived before the first sync had spend but no campaign key; its key now comes from the insights.
+
+**Added.**
+- `marts.meta_ads_ad_list` and `meta_ad_count`: every ad with its status and creation day, delivering or not.
+- `win_rate`, `average_won_amount`, `lost_opportunities`, `lost_amount`, and the company's `segment` and
+  `subSegment` as dimensions. `win_rate` has no value until the closed-lost stages are configured.
+
+**From T28's list.** One helper (`cadence_today`) holds the Meta day rule and the source no longer looks the
+day up when a window is passed; `_utc_iso` pads years below 1000; the Wilson interval refuses z < 0. The
+evaluation generator's child ids are left as they are: a test already holds them unique per campaign, and new
+ids would change recorded ground truth.
+
+**Decisions.**
+- An account that lists nothing gets an empty list, unlike a report window that comes back empty: a list is a
+  snapshot, and the next run writes it again. The run logs a warning.
+- Archived and deleted objects are not pulled into the lists: Meta refuses `DELETED` on them, and an account may
+  hold 100 000 archived ads.
+
+**Left open.**
+- One real response with a deleted campaign in it (`docs/DEPLOY.md`, "Upgrade"); LinkedIn cost rounding (O4).
+- `win_rate` counts deals by the day they were created. By the day they closed needs a `became_lost` beside
+  `became_won` in the timeline; for a long sales cycle that is the better number over a short period.
+- `SEMANTICS.md` and the metric list changed, so an evaluation run from here on is not comparable with the
+  recorded ones.
+- No source for call recordings.

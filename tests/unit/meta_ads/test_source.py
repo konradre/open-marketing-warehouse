@@ -70,9 +70,12 @@ def test_insights_params_per_level() -> None:
     campaign = insights_params("campaign", date(2026, 10, 1), 100)
     assert campaign["time_range"] == {"since": "2026-10-01", "until": "2026-10-01"}
     assert campaign["time_increment"] == 1 and campaign["level"] == "campaign"
-    assert "filtering" not in campaign
+    (status,) = campaign["filtering"]
+    assert (status["field"], status["operator"]) == ("campaign.effective_status", "IN")
     ad = insights_params("ad", date(2026, 10, 1), 100)
-    assert ad["filtering"] == [{"field": "adset.effective_status", "operator": "IN", "value": ["ACTIVE"]}]
+    live, status = ad["filtering"]
+    assert live == {"field": "adset.effective_status", "operator": "IN", "value": ["ACTIVE"]}
+    assert (status["field"], status["operator"]) == ("ad.effective_status", "IN")
 
 
 def test_shape_insight_types_and_report() -> None:
