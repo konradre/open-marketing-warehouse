@@ -4,7 +4,7 @@ runs against ``decision_world.Graph``, so paging and errors are tested where the
 from __future__ import annotations
 
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -139,6 +139,11 @@ def test_a_day_with_conversions_alone_has_delivered_too() -> None:
     late = [AdDay(D3, "c1", "s1", "a1", 0.0, 0, 0, clicked=1)]
     record = _record(Graph(late), D3)
     assert record["whole"] and record["delivery_seen"] and record["conversions_click"] == 1
+
+
+def test_a_day_with_link_clicks_alone_has_delivered_too() -> None:
+    record = _record(Graph([AdDay(D3, "c1", "s1", "a1", 0.0, 0, 1)]), D3)
+    assert record["whole"] and record["delivery_seen"] and record["link_clicks"] == 1
 
 
 @pytest.mark.parametrize("other", [{"account_id": "999"}, {"date_start": "2026-09-30"}, {"date_stop": None}])
@@ -384,7 +389,9 @@ def test_a_day_that_always_fails_stands_behind_all_the_others() -> None:
 def test_old_days_that_cannot_be_used_are_tried_again_a_few_at_a_time() -> None:
     account = _account(Graph(WORLD, facts={"created_time": "2026-01-01T00:00:00+0000"}))
     last = date(2026, 10, 6)
-    held = {date(2026, 3, d): Held(False, EVENT, datetime(2026, 10, 1, d, tzinfo=UTC)) for d in range(1, 21)}
+    held = {
+        date(2026, 3, d): Held(False, EVENT, datetime(2026, 10, 1, d, tzinfo=UTC)) for d in range(20, 0, -1)
+    }
     daily = [t.day for t in tasks_of(account, held, last, last, again=True)]
     assert daily == [*(date(2026, 3, d) for d in range(1, 8)), last]  # the longest untried ones
     assert len(tasks_of(account, held, last, last, again=False)) == 21
@@ -403,6 +410,8 @@ def test_no_day_is_asked_for_that_meta_no_longer_has(last: date, first: date) ->
     """37 months before today, and today is the day after the last whole one."""
     old = _account(Graph(WORLD, facts={"created_time": "2019-01-01T00:00:00+0000"}))
     assert min(t.day for t in tasks_of(old, {}, date(2019, 1, 1), last, again=False)) == first == reach(last)
+    bad = {first - timedelta(days=1): Held(False, EVENT, datetime(2023, 10, 1, tzinfo=UTC))}
+    assert [t.day for t in tasks_of(old, bad, last, last, again=True)] == [last]
 
 
 @pytest.mark.parametrize(

@@ -255,7 +255,7 @@ def test_somebody_who_looked_settles_one_day_until_delivery_is_seen_again(
     # The empty answer that is there is believed from then on, without another pull, and that of no other day.
     assert {day for _, day in again.calls} == {D2.isoformat()}
     assert _state(agent_client)[D1] == (1, "") and _state(agent_client)[D2] == (0, DOUBT)
-    _daily(pipeline, clock, Graph(WORLD, failed_on=(D1, "account")))
+    _daily(pipeline, clock, Graph(WORLD, silent=[D1, D2], failed_on=(D1, "account")))
     assert "Job Failed" in _state(agent_client)[D1][1]
     _daily(pipeline, clock, Graph(WORLD, silent=[D1, D2]))
     assert _state(agent_client)[D1] == (1, "") and _state(agent_client)[D2] == (0, DOUBT)
@@ -371,6 +371,10 @@ def test_the_reader_gives_what_was_planted(
     assert data.account_created == date(2026, 9, 28) and set(data.days) == {D1, D2, D3} and data.unknown == {}
     assert data.ads[(D1, "a1")] == ("c1", "s1", Measured(Decimal("100"), 5000, 60, 3))
     assert data.campaigns[(D1, "c2")].spend == Decimal("10") and len(data.ads) == len(WORLD)
+    assert data.row_counts == {
+        day: (sum(d == day for d, _ in data.campaigns), sum(d == day for d, _ in data.ads))
+        for day in data.days
+    }
     assert len(_read(agent_client, account=OTHER).ads) == 1
     other = _read(agent_client, event="lead")
     assert other.days == other.ads == other.campaigns == {} and "counted for" in other.unknown[D1]

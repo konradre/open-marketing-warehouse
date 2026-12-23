@@ -46,6 +46,9 @@ class DecisionData:
     pulls: dict[date, str] = field(default_factory=dict)
     """The pull behind every day that was pulled. Two reads that name the same pulls saw the same data; a
     reader of several ranges compares them, and stores them with what it decides."""
+    row_counts: dict[date, tuple[int, int]] = field(default_factory=dict)
+    """How many campaigns and how many ads each usable day was stored with. The read has checked that it got
+    them all; whoever stores the rows elsewhere can check it again."""
     pulled_at: dict[date, datetime] = field(default_factory=dict)
     unknown: dict[date, str] = field(default_factory=dict)
     """Days that were pulled and cannot be used, and why. A day in neither was never pulled."""
@@ -114,11 +117,13 @@ def read_decision_data(
         if short:
             raise ChangedWhileReadError(f"{short[0]} has not all of its {name}")
     data = DecisionData(account_id, event)
-    for day, pull, whole, counted, reason, _, _, pulled_at, created, currency, zone, *measures in before:
+    for day, pull, whole, counted, reason, of_campaigns, of_ads, *rest in before:
+        pulled_at, created, currency, zone, *measures = rest
         data.currency, data.timezone, data.pulls[day] = currency, zone, pull
         data.account_created = created if created.year > 1970 else None
         if whole and counted == event:
             data.days[day], data.pulled_at[day] = Measured(*measures), pulled_at
+            data.row_counts[day] = (of_campaigns, of_ads)
         else:
             data.unknown[day] = reason or f"counted for {counted}"
     data.campaigns = {(r[0], r[2]): Measured(*r[3:]) for r in campaigns if r[0] in data.days}
