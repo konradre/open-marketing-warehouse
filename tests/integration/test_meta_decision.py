@@ -223,3 +223,20 @@ def test_days_counted_for_an_earlier_event_fail_the_check(
     backfill_decision(pipeline, {ACCOUNT_ID: EVENT}, D3, TODAY, pacer=pacer, accounts=accounts)
     (mixed,) = decision_checks(agent_client, TODAY, existing_objects(admin_client))
     assert mixed.status is Status.FAIL and "2 day(s)" in mixed.detail and "counted for lead" in mixed.detail
+
+
+def test_an_unreadable_day_is_unknown_and_says_why(pipeline: dlt.Pipeline, agent_client: Client) -> None:
+    """Its record has no rows and totals of zero, so everything else about it agrees."""
+    half = {"actions": [{"action_type": EVENT, "value": "1.5", "7d_click": "1.5"}]}
+    _fill(pipeline, patch={("ad", D1.isoformat()): half})
+    whole, why = _state(agent_client)[D1]
+    assert whole == 0 and "not a whole number" in why
+
+
+def test_an_ad_listed_twice_makes_the_day_unknown_however_small(
+    pipeline: dlt.Pipeline, agent_client: Client
+) -> None:
+    """The sums cannot tell: a second row of forty cents is inside the rounding."""
+    small = AdDay(D2, "c1", "s1", "a5", 0.4, 1, 0)
+    _fill(pipeline, rows=(*WORLD, small), twice=("a5",))
+    assert _state(agent_client)[D2] == (0, "one campaign or ad has two rows")

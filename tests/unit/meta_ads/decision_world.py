@@ -43,6 +43,8 @@ class DecisionAccount:
     timezone: str = "America/New_York"
     created: str | None = "2026-09-28T09:00:00-0400"
     lose: Sequence[str] = ()
+    twice: Sequence[str] = ()
+    """Ads whose row comes twice in the ad report, as a page boundary can do."""
     stop_on: tuple[date, str] | None = None
     patch: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
     """(grain, day) -> fields that replace those of the first row of that answer."""
@@ -95,7 +97,10 @@ class DecisionAccount:
                 found["actions"] += [
                     {"action_type": kind, "value": str(total["clicked"]), **action} for kind in (EVENT, TWIN)
                 ]
-            yield {**found, **(self.patch.get((grain, day), {}) if n == 0 else {})}
+            answer = {**found, **(self.patch.get((grain, day), {}) if n == 0 else {})}
+            yield answer
+            if grain == "ad" and ids[-1] in self.twice:
+                yield answer
 
 
 D1, D2, D3 = date(2026, 10, 1), date(2026, 10, 2), date(2026, 10, 3)

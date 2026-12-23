@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from omw.pacing import MetaPacer
+from omw.pacing import Decision, MetaPacer, PacerStop, StopReason
 from omw.pipelines.meta_ads import main
 from omw.sources.meta_ads import meta_ads
 from omw.sources.meta_ads.decision import (
@@ -173,3 +173,12 @@ def test_without_the_setting_nothing_changes() -> None:
 def test_since_and_the_backfill_go_together(argv: list[str]) -> None:
     with pytest.raises(SystemExit):
         main(argv)
+
+
+def test_a_pacer_that_stopped_before_is_not_asked_again() -> None:
+    pacer = MetaPacer(sleep=lambda _: None)
+    with pytest.raises(PacerStop):
+        pacer.apply(Decision(96.0, "x", 0.0, StopReason.UTILISATION, "simulated"))
+    account = DecisionAccount(WORLD)
+    assert _pull(account, pacer=pacer) == {"decision_campaigns": [], "decision_ads": [], "decision_days": []}
+    assert account.calls == []
