@@ -93,7 +93,7 @@ def run_checks(
         run.results += intraday_freshness_checks(client, now, intraday, existing)
     run.results += overcount_checks(client, today, overcount_rules, existing_views=existing)
     run.results += rowcount_checks(client, today, rowcount_rules, existing_views=existing)
-    if decision_events:
+    if decision_events and (sources is None or "meta_ads" in sources):
         judged = now if today == now.date() else datetime.combine(today, now.time())
         hours = (budgets or DEFAULT_BUDGET_HOURS).get("meta_ads", DEFAULT_BUDGET_HOURS["meta_ads"])
         run.results += decision_checks(client, judged, decision_events, existing, hours)

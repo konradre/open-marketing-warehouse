@@ -466,9 +466,10 @@ A program that pauses ads could not use this warehouse: all clicks instead of li
 ad rows only for ad sets that were live at pull time, and no record of the days that were pulled. It needs to know that
 a zero is a zero. The design is in `docs/design/ads-decision-data.md`.
 
-**Added.** The `raw` table `meta_ads___decision_days`, one row per account and day that holds the whole pull; three
+**Added.** The `raw` table `meta_ads___decision_days`, one row per pull that holds a whole account day; three
 `marts` views that unfold it (`meta_ads_decision_days`, `_campaigns`, `_ads`); the setting
-`sources.meta_ads.decision_events`; the command `decision --since`; the check `decision_data`. Without the setting
+`sources.meta_ads.decision_events`; the command `decision --since`; the check `decision_data`; and the reader
+`omw.decision_data.read_decision_data`. Without the setting
 nothing is requested, made or checked.
 
 **Built twice.** The first version kept the day, its campaigns and its ads in three tables and compared them in SQL at
@@ -488,6 +489,10 @@ row, and everything is checked before it is written.
 - No real account has been read. Exact equality of conversions between the grains is the strict choice; if Meta's own
   numbers differ, days stay unknown (nothing is paused) and the check says so. Whether a conversion can be counted in
   both windows is not documented either.
+- A link click more than a day after the impression may be in the `link_click` action and not in
+  `inline_link_clicks`. The larger number is taken when the field is missing, so an ad is never called dead for it.
+- Meta reports 37 months back. An older account can never have its whole history here.
+- Every pull is kept (about eleven rows per account and day in a year). Nothing prunes them yet.
 - The pacing cost on a new app's lowest tier: watch `ops.pacing_events` in the first week.
 - `ops.sync_runs` counts the rows of a run's last load, which is the decision data when it is switched on.
 - One empty table joined the evaluation's schema, so a run from here on is not comparable with the recorded ones.

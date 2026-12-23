@@ -20,7 +20,7 @@ from typing import Any
 import dlt
 
 from omw.backup.cli import add_parser as add_backup_parser
-from omw.checks.decision import configured_events
+from omw.checks.decision import checked_events
 from omw.checks.expiry import read_expiries, read_warn_days
 from omw.checks.freshness import DEFAULT_BUDGET_HOURS
 from omw.checks.runner import apply_ops_sql, run_checks
@@ -61,7 +61,7 @@ def check(args: argparse.Namespace) -> int:
         sources=wanted,
         expiries=read_expiries(enabled & wanted if wanted else enabled),
         expiry_warn_days=read_warn_days(),
-        decision_events=configured_events(enabled & wanted if wanted else enabled),
+        decision_events=checked_events(enabled & wanted if wanted else enabled),
     )
     for result in run.results:
         level = {"pass": logging.INFO, "warn": logging.WARNING, "fail": logging.ERROR}[str(result.status)]

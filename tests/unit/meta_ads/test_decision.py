@@ -13,10 +13,12 @@ import pytest
 
 from omw.pacing import MetaPacer
 from omw.pipelines.meta_ads import main
-from omw.pipelines.meta_decision import Held, Task, tasks_of
+from omw.pipelines.meta_decision import Held, Task, reach, tasks_of
+from omw.sources.meta_ads import decision
 from omw.sources.meta_ads.decision import (
     DayPull,
     DecisionAccount,
+    Known,
     UnreadableAnswerError,
     conversions,
     created_day,
@@ -29,7 +31,18 @@ from omw.sources.meta_ads.decision import (
 from omw.sources.meta_ads.helpers import JobPolling
 from omw.sources.meta_ads.settings import AD_STATUSES, CAMPAIGN_STATUSES
 from omw.sources.meta_ads.source import account_timezone
-from tests.unit.meta_ads.decision_world import ACCOUNT_ID, D1, D2, D3, EVENT, TWIN, WORLD, AdDay, Graph
+from tests.unit.meta_ads.decision_world import (
+    ACCOUNT_ID,
+    D1,
+    D2,
+    D3,
+    EVENT,
+    TWIN,
+    WORLD,
+    AdDay,
+    Graph,
+    changed,
+)
 
 NOON = datetime(2026, 10, 4, 16, tzinfo=UTC)
 WHOLE_NUMBER = "not a whole number"
@@ -40,9 +53,9 @@ def _account(graph: Graph, pacer: MetaPacer | None = None) -> DecisionAccount:
     return describe_account(ACCOUNT_ID, EVENT, graph.connect(pacer)[ACCOUNT_ID], account_timezone)
 
 
-def _pull(graph: Graph, day: date = D1, delivery_known: bool = False, page_size: int = 100) -> DayPull | None:
+def _pull(graph: Graph, day: date = D1, known: Known = Known(), page_size: int = 100) -> DayPull | None:  # noqa: B008
     account = _account(graph)
-    return pull_day(account, day, delivery_known, page_size, JobPolling(), lambda _: None, lambda: NOON)
+    return pull_day(account, day, known, page_size, JobPolling(), lambda _: None, lambda: NOON)
 
 
 def _record(graph: Graph, day: date = D1, **kwargs: Any) -> dict[str, Any]:
@@ -74,6 +87,7 @@ def test_each_request_is_exactly_this(grain: str, ids: list[str], statuses: tupl
         "account_id",
         *ids,
         "date_start",
+        "date_stop",
         "spend",
         "impressions",
         "inline_link_clicks",
@@ -114,9 +128,28 @@ def test_a_day_without_delivery_is_whole_and_zero() -> None:
 
 
 def test_silence_about_a_day_that_is_known_to_have_delivered_is_not_a_zero() -> None:
-    record = _record(Graph(WORLD, silent=[D1]), delivery_known=True)
+    record = _record(Graph(WORLD, silent=[D1]), known=Known(True))
     assert not record["whole"] and "reported before" in record["problem"]
     assert record["delivery_seen"]  # the next pull must not take the silence for a fact either
+
+
+def test_silence_that_somebody_has_checked_is_a_zero_until_delivery_shows_again() -> None:
+    checked = Known(True, empty_accepted=True)
+    record = _record(Graph(WORLD, silent=[D1]), known=checked)
+    assert record["whole"] and (record["delivery_seen"], record["empty_accepted"]) == (True, True)
+    again = _record(Graph(WORLD), known=checked)
+    assert again["whole"] and (again["delivery_seen"], again["empty_accepted"]) == (True, False)
+
+
+@pytest.mark.parametrize("broken", ["failed_on", "limited_on", "refused_on"])
+def test_a_pull_that_broke_off_remembers_the_delivery_it_saw(broken: str) -> None:
+    pull = _pull(Graph(WORLD, **{broken: (D1, "ad")}))
+    assert pull is not None and not pull.record["whole"] and pull.record["delivery_seen"]
+
+
+def test_delivery_is_remembered_from_rows_that_cannot_be_used() -> None:
+    record = _record(Graph(WORLD, patch={("account", D1.isoformat()): {"spend": "?"}}))
+    assert not record["whole"] and record["delivery_seen"]
 
 
 @pytest.mark.parametrize("size", [1, 3])
@@ -130,6 +163,13 @@ def test_an_empty_page_that_announces_another_is_not_the_end() -> None:
 
 def test_a_cursor_that_leads_back_is_a_problem_and_not_a_loop() -> None:
     assert "next page" in _record(Graph(WORLD, page_rows=1, same_cursor=True))["problem"]
+
+
+def test_a_report_that_never_ends_is_a_problem_and_not_a_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(decision, "MAX_PAGES", 5)
+    assert "does not end" in _record(Graph(WORLD, endless=True))["problem"]
+    monkeypatch.setattr(decision, "MAX_ROWS", 3)
+    assert "does not end" in _record(Graph(WORLD, page_rows=2))["problem"]
 
 
 def _event(**parts: Any) -> list[dict[str, Any]]:
@@ -154,11 +194,16 @@ def _event(**parts: Any) -> list[dict[str, Any]]:
         ("ad", {"impressions": None}, "impressions is None"),
         ("ad", {"inline_link_clicks": ""}, "inline_link_clicks is ''"),
         ("ad", {"date_start": "2026-10-02"}, "is dated"),
+        ("ad", {"date_stop": "2026-10-02"}, "is dated"),
+        ("ad", {"date_stop": None}, "is dated"),
+        ("ad", {"actions": [*_event(**{"7d_click": "2"}), {"7d_click": "1"}]}, "does not say what it is"),
+        ("ad", {"actions": [*_event(**{"7d_click": "2"}), {"action_type": " "}]}, "does not say what it is"),
         ("ad", {"ad_id": None}, "has no id"),
         ("ad", {"account_id": "999"}, "is of account '999'"),
         ("account", {"account_id": None}, "is of account None"),
         ("campaign", {"spend": "100.00"}, "the campaigns do not add up"),
         ("ad", {"campaign_id": "c2"}, "the ads of campaign c1 do not add up"),
+        ("ad", {"campaign_id": "c9"}, "no campaign c9"),
         ("ad", {"impressions": "4000"}, "the ads of campaign c1 do not add up"),
         ("ad", {"inline_link_clicks": "50"}, "the ads of campaign c1 do not add up"),
         ("ad", {"actions": _event(**{"7d_click": "3"})}, "the ads of campaign c1 do not add up"),
@@ -185,27 +230,37 @@ def test_an_ad_listed_twice_is_noticed_however_small_and_in_any_campaign(campaig
     assert "a5 has two rows" in _record(Graph((*WORLD, small), twice={"a5": campaign}))["problem"]
 
 
-def test_an_ad_of_a_campaign_that_is_in_no_other_report_is_noticed() -> None:
-    row = {"account_id": ACCOUNT_ID, "date_start": "2026-10-01", "spend": "50", "impressions": "10"}
-    stray = {**row, "campaign_id": "c9", "adset_id": "s9", "ad_id": "a9"}
-    with pytest.raises(UnreadableAnswerError, match="campaign c9"):
-        whole_day(ACCOUNT_ID, D1, EVENT, {"account": [], "campaign": [], "ad": [stray]})
+def test_what_is_below_needs_what_is_above_it_however_small() -> None:
+    row = {
+        "account_id": ACCOUNT_ID,
+        "date_start": "2026-10-01",
+        "date_stop": "2026-10-01",
+        "spend": "0.40",
+        "impressions": "1",
+    }
+    campaign, ad = {**row, "campaign_id": "c9"}, {**row, "campaign_id": "c9", "adset_id": "s9", "ad_id": "a9"}
+    with pytest.raises(UnreadableAnswerError, match="no account total"):
+        whole_day(ACCOUNT_ID, D1, EVENT, {"account": [], "campaign": [campaign], "ad": [ad]})
+    with pytest.raises(UnreadableAnswerError, match="no campaign c9"):
+        whole_day(ACCOUNT_ID, D1, EVENT, {"account": [row], "campaign": [], "ad": [ad]})
+    assert whole_day(ACCOUNT_ID, D1, EVENT, {"account": [row], "campaign": [campaign], "ad": [ad]}).delivered
 
 
-@pytest.mark.parametrize("field", ["actions", "inline_link_clicks"])
-def test_a_field_missing_from_all_three_reports_is_noticed(
-    field: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The grains agree with one another then: what tells is the other field that counts link clicks."""
-    from omw.sources.meta_ads import decision
-
+def test_actions_missing_from_all_three_reports_are_noticed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The grains agree with one another then: what tells is that there are link clicks and no such action."""
     asked = decision.decision_params
-    monkeypatch.setattr(
-        decision,
-        "decision_params",
-        lambda *a: {k: [f for f in v if f != field] if k == "fields" else v for k, v in asked(*a).items()},
-    )
-    assert f"no {field}" in _record(Graph(WORLD))["problem"]
+    without = lambda *a: {  # noqa: E731
+        k: [f for f in v if f != "actions"] if k == "fields" else v for k, v in asked(*a).items()
+    }
+    monkeypatch.setattr(decision, "decision_params", without)
+    assert "no actions" in _record(Graph(WORLD))["problem"]
+
+
+def test_an_ad_that_lost_its_link_clicks_is_no_dead_ad() -> None:
+    """Two clicks less are inside the tolerance of the campaign, and one click is what a dead ad may have."""
+    rows = (AdDay(D1, "c1", "s1", "a1", 9.0, 1500, 2), AdDay(D1, "c1", "s1", "a2", 90.0, 9000, 300))
+    record = _record(Graph(rows, patch={("ad", D1.isoformat()): {"inline_link_clicks": None}}))
+    assert record["whole"] and _ads(record)["a1"][5] == 2
 
 
 def test_rounding_and_late_impressions_are_not_a_difference() -> None:
@@ -219,6 +274,11 @@ def test_an_event_that_did_not_happen_is_zero_and_a_window_left_out_too() -> Non
     assert conversions({"actions": [{"action_type": EVENT, "1d_view": "2"}]}, EVENT) == (0, 2)
     with pytest.raises(UnreadableAnswerError):
         conversions({"actions": [{"action_type": EVENT, "value": "1"}]}, EVENT)
+
+
+def test_a_stop_after_the_first_page_leaves_the_day_unknown() -> None:
+    pull = _pull(Graph(changed("a1", D1, campaign="c0"), page_rows=1, limited_page=1))
+    assert pull is not None and "was stopped" in pull.record["problem"] and pull.record["delivery_seen"]
 
 
 def test_a_stop_before_anything_was_read_says_nothing_about_the_day() -> None:
@@ -249,7 +309,7 @@ def test_what_broke_a_pull_is_told_without_the_access_token(monkeypatch: pytest.
         raise ConnectionError("Max retries exceeded with url: /v25.0/act_1?access_token=SECRET")
 
     monkeypatch.setattr(account.api, "get_insights", broken)
-    pull = pull_day(account, D1, False, 100, JobPolling(), lambda _: None, lambda: NOON)
+    pull = pull_day(account, D1, Known(), 100, JobPolling(), lambda _: None, lambda: NOON)
     assert pull is not None and pull.record["problem"] == "the pull broke off with ConnectionError"
 
 
@@ -302,16 +362,26 @@ def test_a_day_that_always_fails_stands_behind_all_the_others() -> None:
         date(2026, 10, 2): Held(True, EVENT, read),
         date(2026, 10, 3): Held(True, EVENT, read.replace(day=8)),
         date(2026, 10, 4): Held(True, "lead", read),
-        date(2026, 10, 5): Held(delivered=True),
+        date(2026, 10, 5): Held(known=Known(True)),
+        date(2026, 9, 28): Held(True, EVENT, read, contradicted=True),
     }
     days = (date(2026, 9, 1), date(2026, 10, 6))
     assert _order(tasks_of(account, held, *days, again=True)) == [6, 5, 4, 30, 29, 28, 3, 2, 1]
     assert _order(tasks_of(account, held, *days, again=False)) == [6, 5, 4, 30, 29, 28, 1]
     assert tasks_of(account, {}, date(2026, 10, 7), date(2026, 10, 6), again=True) == []
+    late = (date(2026, 10, 6), date(2026, 10, 6))  # a daily window also repairs an older zero that is wrong
+    assert _order(tasks_of(account, held, *late, again=True)) == [6, 28]
+
+
+def test_no_day_is_asked_for_that_meta_no_longer_has() -> None:
+    old = _account(Graph(WORLD, facts={"created_time": "2019-01-01T00:00:00+0000"}))
+    tasks = tasks_of(old, {}, date(2019, 1, 1), date(2026, 10, 6), again=False)
+    assert min(t.day for t in tasks) == date(2023, 9, 7) == reach(date(2026, 10, 6))
+    assert reach(date(2027, 3, 31)) == date(2024, 2, 29)
 
 
 @pytest.mark.parametrize(
-    "argv", [["decision"], ["daily", "--since", "2026-10-01"], ["daily", "--accept-empty"]]
+    "argv", [["decision"], ["daily", "--since", "2026-10-01"], ["daily", "--accept-empty", "1:2026-10-01"]]
 )
 def test_since_and_the_backfill_go_together(argv: list[str]) -> None:
     with pytest.raises(SystemExit):

@@ -1,7 +1,7 @@
 -- sql/20_meta_ads_marts_decision.sql
 -- Decision data for Meta ads (docs/design/ads-decision-data.md). raw.meta_ads___decision_days holds one row per account
--- and day with everything one pull returned; the pull was checked before that row was written. The views here only pick
--- the newest pull of a day and unfold it. Applied by omw.pipelines.meta_decision after its load. SQL SECURITY DEFINER
+-- and pull with everything it returned of one day, checked before it was written. The views here only pick the newest pull
+-- of a day, exactly one stored copy of it, and unfold that. Applied by omw.pipelines.meta_decision after its load. SQL SECURITY DEFINER
 -- keeps raw invisible.
 CREATE OR REPLACE VIEW marts.meta_ads_decision_days (
     source LowCardinality(String) COMMENT 'Always meta_ads',
@@ -33,7 +33,7 @@ FROM (
     SELECT account_id, date, whole, problem, event, currency, timezone, spend, impressions, link_clicks, conversions_click,
            conversions_view, campaign_rows, ad_rows, pull_id, pulled_at, account_created
     FROM raw.meta_ads___decision_days
-    ORDER BY pulled_at DESC, _dlt_load_id DESC LIMIT 1 BY account_id, date
+    ORDER BY pulled_at DESC, pull_id DESC LIMIT 1 BY account_id, date
 ) AS d;
 
 CREATE OR REPLACE VIEW marts.meta_ads_decision_campaigns (
@@ -51,9 +51,12 @@ CREATE OR REPLACE VIEW marts.meta_ads_decision_campaigns (
 ) DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT 'meta_ads' AS source, 'decision_campaigns' AS report, r.account_id AS account_id, r.currency AS currency, r.date AS date,
        c.1 AS campaign_id, c.2 AS spend, c.3 AS impressions, c.4 AS link_clicks, c.5 + c.6 AS conversions, r.pull_id AS pull_id
-FROM raw.meta_ads___decision_days AS r
+FROM (
+    SELECT account_id, date, whole, currency, pull_id, campaigns FROM raw.meta_ads___decision_days
+    ORDER BY pulled_at DESC, pull_id DESC LIMIT 1 BY account_id, date
+) AS r
 ARRAY JOIN JSONExtract(r.campaigns, 'Array(Tuple(String, Decimal(38, 9), UInt64, UInt64, UInt64, UInt64))') AS c
-WHERE r.pull_id IN (SELECT pull_id FROM marts.meta_ads_decision_days WHERE whole);
+WHERE r.whole;
 
 CREATE OR REPLACE VIEW marts.meta_ads_decision_ads (
     source LowCardinality(String) COMMENT 'Always meta_ads',
@@ -73,6 +76,9 @@ CREATE OR REPLACE VIEW marts.meta_ads_decision_ads (
 SELECT 'meta_ads' AS source, 'decision_ads' AS report, r.account_id AS account_id, r.currency AS currency, r.date AS date,
        a.1 AS campaign_id, a.2 AS adset_id, a.3 AS ad_id, a.4 AS spend, a.5 AS impressions, a.6 AS link_clicks,
        a.7 + a.8 AS conversions, r.pull_id AS pull_id
-FROM raw.meta_ads___decision_days AS r
+FROM (
+    SELECT account_id, date, whole, currency, pull_id, ads FROM raw.meta_ads___decision_days
+    ORDER BY pulled_at DESC, pull_id DESC LIMIT 1 BY account_id, date
+) AS r
 ARRAY JOIN JSONExtract(r.ads, 'Array(Tuple(String, String, String, Decimal(38, 9), UInt64, UInt64, UInt64, UInt64))') AS a
-WHERE r.pull_id IN (SELECT pull_id FROM marts.meta_ads_decision_days WHERE whole);
+WHERE r.whole;

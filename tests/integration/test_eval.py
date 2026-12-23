@@ -78,6 +78,14 @@ def test_the_seed_loads_every_source_and_the_real_checks_agree(
     assert len(loaded.checks.results) >= 25 and len(loaded.checks.failed) == 1
 
 
+def test_the_decision_views_can_be_read_on_the_seeded_warehouse(
+    warehouse: tuple[World, SeedReport], agent_client: Client
+) -> None:
+    for name in ("days", "campaigns", "ads"):
+        rows = agent_client.query(f"SELECT * FROM marts.meta_ads_decision_{name}").result_rows
+        assert rows == []  # the synthetic world holds no decision data
+
+
 def test_every_marts_view_returns_what_the_ground_truth_was_computed_from(
     warehouse: tuple[World, SeedReport], agent_client: Client
 ) -> None:

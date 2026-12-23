@@ -22,10 +22,12 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 from uuid import uuid4
 
+import dlt
 from dlt.common.schema.typing import TColumnSchema
 from facebook_business.exceptions import FacebookRequestError
 
 from omw.pacing import PacerStop
+from omw.sources.ids import id_list
 from omw.sources.meta_ads.helpers import InsightsJobError, JobPolling, export, wait_for_job
 from omw.sources.meta_ads.settings import AD_STATUSES, CAMPAIGN_STATUSES
 from omw.sources.search_console.grains import column
@@ -48,6 +50,8 @@ IDS: dict[Grain, tuple[str, ...]] = {
 }
 SPEND_DECIMALS = 9
 """The scale of ``spend`` in the warehouse (dlt's default decimal)."""
+MAX_PAGES, MAX_ROWS = 2_000, 200_000
+"""Of one report. No account has that many ads on a day; an answer that goes on is not one."""
 
 
 class UnreadableAnswerError(ValueError):
@@ -103,6 +107,7 @@ def decision_params(grain: Grain, day: date, page_size: int) -> dict[str, Any]:
             "account_id",
             *IDS[grain],
             "date_start",
+            "date_stop",
             "spend",
             "impressions",
             "inline_link_clicks",
@@ -121,19 +126,25 @@ def decision_params(grain: Grain, day: date, page_size: int) -> dict[str, Any]:
     return params
 
 
-def report_rows(api: Any, run_id: str, page_size: int) -> list[dict[str, Any]]:
+def report_rows(
+    api: Any, run_id: str, page_size: int, received: Callable[[list[dict[str, Any]]], None]
+) -> list[dict[str, Any]]:
     """Every row of a finished report. The SDK's own cursor ends at an empty page even when Meta says that
     more follows (which it may: https://developers.facebook.com/docs/graph-api/results/), so the pages are
-    followed here until none is announced."""
+    followed here until none is announced. ``received`` is told of every page as it comes: what it says is
+    known even if the next one never arrives."""
     rows: list[dict[str, Any]] = []
     after, seen = "", set[str]()
-    while True:
+    for _ in range(MAX_PAGES):
         params = {"limit": page_size, **({"after": after} if after else {})}
         body = api.call("GET", (run_id, "insights"), params=params).json()
         page = body.get("data") if isinstance(body, dict) else None
         if not isinstance(page, list) or not all(isinstance(row, dict) for row in page):
             raise UnreadableAnswerError("a page has no list of rows")
+        received(page)
         rows += page
+        if len(rows) > MAX_ROWS:
+            break
         paging = body.get("paging") or {}
         if not paging.get("next"):
             return rows
@@ -141,6 +152,19 @@ def report_rows(api: Any, run_id: str, page_size: int) -> list[dict[str, Any]]:
         if not after or after in seen:
             raise UnreadableAnswerError("the next page cannot be asked for")
         seen.add(after)
+    raise UnreadableAnswerError(f"the report does not end within {MAX_PAGES} pages and {MAX_ROWS} rows")
+
+
+def shows_delivery(rows: Iterable[Mapping[str, Any]]) -> bool:
+    """Something was shown or paid for, as far as these rows can be read at all."""
+    for row in rows:
+        for name in ("spend", "impressions"):
+            try:
+                if _number(row, name) > 0:
+                    return True
+            except UnreadableAnswerError:
+                continue
+    return False
 
 
 def _number(item: Mapping[str, Any], name: str) -> Decimal:
@@ -175,6 +199,8 @@ def _action(item: Mapping[str, Any], kind: str) -> Mapping[str, Any] | None:
     actions = item.get("actions", [])
     if not isinstance(actions, list) or not all(isinstance(a, Mapping) for a in actions):
         raise UnreadableAnswerError("actions is not a list")
+    if not all(isinstance(a.get("action_type"), str) and a["action_type"].strip() for a in actions):
+        raise UnreadableAnswerError("an action does not say what it is")
     found = [a for a in actions if a.get("action_type") == kind]
     if len(found) > 1:
         raise UnreadableAnswerError(f"{kind} is listed {len(found)} times")
@@ -195,21 +221,22 @@ def conversions(item: Mapping[str, Any], event: str) -> tuple[int, int]:
 
 
 def read_measures(item: Mapping[str, Any], event: str) -> Measures:
-    """``inline_link_clicks`` is left out when there are none (``_no_field_lost`` holds that against the
-    actions); spend and impressions are in every row."""
-    clicks = _count(item, "inline_link_clicks") if "inline_link_clicks" in item else 0
+    """Spend and impressions are in every row. ``inline_link_clicks`` is left out when there are none, and it
+    may also have got lost: then the ``link_click`` action of the same row says how many there were. Too few
+    clicks would stop a good ad as a dead one."""
+    if "inline_link_clicks" in item:
+        clicks = _count(item, "inline_link_clicks")
+    else:
+        clicks = max(conversions(item, "link_click")) if _action(item, "link_click") else 0
     return Measures(_spend(item), _count(item, "impressions"), clicks, *conversions(item, event))
 
 
-def _no_field_lost(rows: Sequence[Mapping[str, Any]], measures: Iterable[Measures]) -> None:
-    """Link clicks come twice in a report: as ``inline_link_clicks`` and as the ``link_click`` action. When
-    only one of them has any in the whole report, the other field is missing from the answer, and so are the
-    conversions if it is ``actions``. Row by row the two may differ, because their windows do."""
-    clicked = any(m.link_clicks for m in measures)
-    acted = any(_action(item, "link_click") is not None for item in rows)
-    if clicked != acted:
-        lost = "actions" if clicked else "inline_link_clicks"
-        raise UnreadableAnswerError(f"the report has link clicks and no {lost}")
+def _actions_are_there(rows: Sequence[Mapping[str, Any]], measures: Iterable[Measures]) -> None:
+    """Link clicks are among the actions too. A report with link clicks and without that action has lost the
+    field ``actions``, and the conversions with it. In a single row the two may differ, because their windows
+    do; a single row that lost its conversions does not add up to its campaign."""
+    if any(m.link_clicks for m in measures) and not any(_action(item, "link_click") for item in rows):
+        raise UnreadableAnswerError("the report has link clicks and no actions")
 
 
 def _read(
@@ -221,8 +248,9 @@ def _read(
     for item in rows:
         if str(item.get("account_id") or "") != account_id:
             raise UnreadableAnswerError(f"a row is of account {item.get('account_id')!r}")
-        if str(item.get("date_start")) != day.isoformat():
-            raise UnreadableAnswerError(f"a row is dated {item.get('date_start')!r}")
+        dates = item.get("date_start"), item.get("date_stop")
+        if dates != (day.isoformat(), day.isoformat()):
+            raise UnreadableAnswerError(f"a row is dated {dates[0]!r} to {dates[1]!r}")
         ids = tuple(str(item.get(name) or "") for name in IDS[grain])
         if not all(ids):
             raise UnreadableAnswerError("a row has no id")
@@ -231,7 +259,7 @@ def _read(
             raise UnreadableAnswerError(f"{own} has two rows")
         names.add(own)
         found[ids] = read_measures(item, event)
-    _no_field_lost(rows, found.values())
+    _actions_are_there(rows, found.values())
     return found
 
 
@@ -275,10 +303,15 @@ def whole_day(
             raise UnreadableAnswerError(f"{grain}: {error}") from None
     total = _sum(read["account"].values())
     campaigns, ads = read["campaign"], read["ad"]
+    # What is below needs what is above it, however small: the tolerances compare numbers, not their absence.
+    if campaigns and not read["account"]:
+        raise UnreadableAnswerError("there are campaigns and no account total")
+    stray = sorted({ids[0] for ids in ads} - {ids[0] for ids in campaigns})
+    if stray:
+        raise UnreadableAnswerError(f"there are ads of campaign {stray[0]} and no campaign {stray[0]}")
     if not _agree(total, _sum(campaigns.values())):
         raise UnreadableAnswerError("the campaigns do not add up to the account")
-    for campaign in sorted({ids[0] for ids in (*campaigns, *ads)}):
-        own = campaigns.get((campaign,), Measures())
+    for (campaign,), own in sorted(campaigns.items()):
         if not _agree(own, _sum(m for ids, m in ads.items() if ids[0] == campaign)):
             raise UnreadableAnswerError(f"the ads of campaign {campaign} do not add up to it")
     return WholeDay(total, campaigns, ads)
@@ -295,6 +328,16 @@ def _failure(error: Exception) -> str:
 
 
 @dataclass(frozen=True)
+class Known:
+    """What was known of a day before a pull, and is stored with it again."""
+
+    delivered: bool = False
+    """A pull, a broken one included, or the campaigns report has shown impressions or spend."""
+    empty_accepted: bool = False
+    """Somebody looked at Meta and found the day empty now all the same. Delivery seen later ends it."""
+
+
+@dataclass(frozen=True)
 class DayPull:
     record: dict[str, Any]
     account_failed: bool = False
@@ -308,29 +351,34 @@ class DayPull:
 def pull_day(
     account: DecisionAccount,
     day: date,
-    delivery_known: bool,
+    known: Known,
     page_size: int,
     polling: JobPolling,
     sleep: Callable[[float], None],
     now: Callable[[], datetime],
 ) -> DayPull | None:
-    """One pull of one day as the row to store. ``delivery_known``: another report or an earlier pull showed
-    that the day delivered, so an answer that says otherwise is not believed. ``None``: the pacer stopped the
-    pull before it had read anything, so nothing is known that was not known before."""
+    """One pull of one day as the row to store. A day that is known to have delivered is not believed to be
+    empty. ``None``: the pacer stopped the pull before it had read anything, so nothing is known that was not
+    known before."""
     started = now()
     answers: dict[Grain, list[dict[str, Any]]] = {}
     found: WholeDay | None = None
     problem, account_failed = "", False
+    delivered: list[bool] = []
+
+    def received(page: list[dict[str, Any]]) -> None:
+        delivered.append(shows_delivery(page))
+
     try:
         for grain in GRAINS:
             job = account.api.get_insights(params=decision_params(grain, day, page_size), is_async=True)
             job = wait_for_job(job, polling, sleep)
-            answers[grain] = report_rows(account.api.get_api(), job["id"], page_size)
+            answers[grain] = report_rows(account.api.get_api(), job["id"], page_size, received)
         found = whole_day(account.account_id, day, account.event, answers)
-        if delivery_known and not found.delivered:
+        if known.delivered and not known.empty_accepted and not found.delivered:
             found, problem = None, "Meta answers that nothing was delivered, and it was reported before"
     except PacerStop as stop:
-        if not answers:
+        if not delivered:
             return None
         problem = f"the pull was stopped: {stop.detail}"
     except UnreadableAnswerError as error:
@@ -339,7 +387,8 @@ def pull_day(
         problem, account_failed = _failure(error), not isinstance(error, InsightsJobError)
     if problem:
         log.error("meta_ads decision data for %s on %s: %s", account.account_id, day, problem)
-    return DayPull(_record(account, day, started, found, problem, delivery_known), account_failed)
+    seen = Known(known.delivered or any(delivered), known.empty_accepted and not any(delivered))
+    return DayPull(_record(account, day, started, found, problem, seen), account_failed)
 
 
 def _packed(rows: Mapping[tuple[str, ...], Measures]) -> str:
@@ -359,7 +408,7 @@ def _record(
     started: datetime,
     found: WholeDay | None,
     problem: str,
-    delivery_known: bool,
+    known: Known,
 ) -> dict[str, Any]:
     held = found or WholeDay(Measures(), {}, {})
     return {
@@ -375,7 +424,8 @@ def _record(
         "pulled_at": started,
         "whole": found is not None,
         "problem": problem,
-        "delivery_seen": delivery_known or held.delivered,
+        "delivery_seen": known.delivered,
+        "empty_accepted": known.empty_accepted,
         **{name: getattr(held.total, name) for name in MEASURES},
         "campaign_rows": len(held.campaigns),
         "ad_rows": len(held.ads),
@@ -393,6 +443,7 @@ def day_columns() -> dict[str, TColumnSchema]:
         "pulled_at": column("timestamp"),
         "whole": column("bool"),
         "delivery_seen": column("bool"),
+        "empty_accepted": column("bool"),
         **{name: column("decimal" if name == "spend" else "bigint") for name in MEASURES},
         "campaign_rows": column("bigint"),
         "ad_rows": column("bigint"),
@@ -447,3 +498,9 @@ def decision_events(configured: Any, account_ids: Iterable[str]) -> dict[str, st
         if not isinstance(event, str) or not event.strip():
             raise ValueError(f"decision_events.{account_id} must be one action type")
     return {account_id: event.strip() for account_id, event in events.items()}
+
+
+def configured_events() -> dict[str, str]:
+    """``decision_events`` from the configuration, for the loader and the check alike."""
+    events = dlt.config.get("sources.meta_ads.decision_events", dict)
+    return decision_events(events, id_list(dlt.config["sources.meta_ads.account_ids"])) if events else {}

@@ -49,7 +49,7 @@ from omw.pipelines.sync_log import LiveGate, run_then_log
 from omw.sources.ids import id_list
 from omw.sources.meta_ads import SOURCE_NAME, InsightsLevel, SyncMode, cadence_window, check_token, meta_ads
 from omw.sources.meta_ads.cadences import CADENCES, cadence_today
-from omw.sources.meta_ads.decision import decision_events
+from omw.sources.meta_ads.decision import configured_events
 from omw.sources.meta_ads.settings import BREAKDOWNS, LEVEL_REPORT
 from omw.sources.meta_ads.token import TokenExpiredError
 from omw.sources.windows import Window
@@ -366,7 +366,7 @@ def backfill_decision(
     token_expires_at: date | str | None = None,
     record_ops: bool = True,
     now: Callable[[], datetime] = instant,
-    accept_empty: bool = False,
+    accept_empty: Collection[tuple[str, date]] = (),
     **kwargs: Any,
 ) -> DecisionResult:
     """Pull the decision data of every day from ``since`` on that is not whole yet. It writes no sync log row:
@@ -412,10 +412,24 @@ def _record(pipeline: dlt.Pipeline, events: Sequence[PacingEvent], apply_sql: bo
 
 def log_decision(result: DecisionResult) -> None:
     log.info("decision data: %s day(s) whole, %s not", result.whole, len(result.problems))
+    for account_id, first in result.out_of_reach.items():
+        log.warning(
+            "decision data: account %s is older than Meta's reports, which begin on %s: its first days "
+            "cannot be had, so nothing that needs its whole history can be decided",
+            account_id,
+            first,
+        )
     for account_id, why in result.failed.items():
         log.error("decision data: account %s ended early: %s", account_id, why)
     if result.stopped is not None:
         log.warning("decision data: ended early by the pacer, run it again later: %s", result.stopped.detail)
+
+
+def account_day(text: str) -> tuple[str, date]:
+    account, _, day = text.rpartition(":")
+    if not account:
+        raise argparse.ArgumentTypeError("needs an account id and a day, as 123:2026-10-01")
+    return account.removeprefix("act_"), date.fromisoformat(day)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -441,8 +455,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--since", type=date.fromisoformat, help="first day of a decision backfill")
     parser.add_argument(
         "--accept-empty",
-        action="store_true",
-        help="with decision: believe Meta when it now reports nothing for a day that had delivered",
+        action="append",
+        default=[],
+        type=account_day,
+        metavar="ACCOUNT:DATE",
+        help="with decision: believe Meta when it now reports nothing for this one day, which had delivered",
     )
     args = parser.parse_args(argv)
     if args.accept_empty and args.mode != "decision":
@@ -452,7 +469,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     account_ids = id_list(dlt.config["sources.meta_ads.account_ids"])
-    events = decision_events(dlt.config.get("sources.meta_ads.decision_events", dict), account_ids)
+    events = configured_events()
     expires_at = dlt.config.get("sources.meta_ads.token_expires_at", str)
     if args.mode == "decision":
         if not events:

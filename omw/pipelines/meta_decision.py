@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -25,12 +25,13 @@ from omw.sources.meta_ads.decision import (
     DECISION_TABLE,
     DayPull,
     DecisionAccount,
+    Known,
     day_columns,
     describe_account,
     pull_day,
 )
 from omw.sources.meta_ads.helpers import DEFAULT_POLLING, JobPolling
-from omw.sources.meta_ads.source import MERGE_DISPOSITION, SOURCE_NAME, account_timezone
+from omw.sources.meta_ads.source import SOURCE_NAME, account_timezone
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +41,8 @@ RAW_CAMPAIGNS = f"{SOURCE_NAME}___insights_campaigns"
 KEY = ("account_id", "date")
 CHUNK_DAYS = 28
 """Account days in one load, over all accounts: what is loaded stays when a later chunk breaks off."""
+REACH_MONTHS = 37
+"""Meta's insights go back this far and refuse an older day (error 3018)."""
 
 
 @dataclass(frozen=True)
@@ -50,8 +53,9 @@ class Held:
     event: str = ""
     pulled_at: datetime | None = None
     """``None``: never pulled; only another report knows the day."""
-    delivered: bool = False
-    """An earlier pull or the campaigns report shows that the day had impressions or spend."""
+    known: Known = Known()
+    contradicted: bool = False
+    """Stored as an empty day, and the campaigns report has delivery for it."""
 
 
 @dataclass
@@ -62,6 +66,8 @@ class DecisionResult:
     failed: dict[str, str] = field(default_factory=dict)
     """Accounts whose pull ended early for a reason of their own, and why."""
     stopped: PacerStop | None = None
+    out_of_reach: dict[str, date] = field(default_factory=dict)
+    """Accounts older than Meta's reports: the first day that can still be had."""
 
     @property
     def ok(self) -> bool:
@@ -82,12 +88,12 @@ def held_days(pipeline: dlt.Pipeline, account_id: str) -> dict[date, Held]:
         names = {row[0] for row in tables or []}
         if RAW_DAYS in names:
             rows = client.execute_sql(
-                f"SELECT date, whole, event, pulled_at, delivery_seen FROM {RAW_DAYS} WHERE account_id = %s "
-                "ORDER BY pulled_at DESC, _dlt_load_id DESC LIMIT 1 BY date",
+                f"SELECT date, whole, event, pulled_at, delivery_seen, empty_accepted FROM {RAW_DAYS} "
+                "WHERE account_id = %s ORDER BY pulled_at DESC, pull_id DESC LIMIT 1 BY date",
                 account_id,
             )
-            for day, whole, event, pulled_at, delivered in rows or []:
-                found[day] = Held(bool(whole), event, pulled_at, bool(delivered))
+            for day, whole, event, pulled_at, delivered, accepted in rows or []:
+                found[day] = Held(bool(whole), event, pulled_at, Known(bool(delivered), bool(accepted)))
         if RAW_CAMPAIGNS in names:
             rows = client.execute_sql(
                 f"SELECT DISTINCT date FROM {RAW_CAMPAIGNS} WHERE account_id = %s "
@@ -95,8 +101,10 @@ def held_days(pipeline: dlt.Pipeline, account_id: str) -> dict[date, Held]:
                 account_id,
             )
             for (day,) in rows or []:
-                known = found.get(day, Held())
-                found[day] = Held(known.whole, known.event, known.pulled_at, True)
+                held = found.get(day, Held())
+                against = held.whole and not held.known.delivered and not held.known.empty_accepted
+                known = Known(True, held.known.empty_accepted)
+                found[day] = Held(held.whole, held.event, held.pulled_at, known, against)
     return found
 
 
@@ -108,9 +116,10 @@ class Task:
 
     @property
     def order(self) -> tuple[int, float]:
-        """Days nobody pulled yet, the newest first; then the whole ones, the longest unread first; then the
-        ones that failed before, so a day that always fails never stands in the way of the others."""
-        if self.held.pulled_at is None or self.held.event != self.account.event:
+        """Days nobody pulled yet, or whose zero is contradicted, the newest first; then the whole ones, the
+        longest unread first; then the ones that failed before, so a day that always fails never stands in the
+        way of the others."""
+        if self.held.pulled_at is None or self.held.event != self.account.event or self.held.contradicted:
             return 0, -self.day.toordinal()
         return (1 if self.held.whole else 2), self.held.pulled_at.timestamp()
 
@@ -118,12 +127,24 @@ class Task:
 def tasks_of(
     account: DecisionAccount, held: Mapping[date, Held], first: date, last: date, again: bool
 ) -> list[Task]:
-    """The days of ``first``..``last`` to pull. ``again``: the whole ones too, because Meta restates them. The
-    days before the account was made hold nothing and are not asked for."""
-    first = max(first, account.created or first)
-    days = [first + timedelta(days=n) for n in range((last - first).days + 1)]
-    tasks = [Task(account, day, held.get(day, Held())) for day in days]
-    return [t for t in tasks if again or not (t.held.whole and t.held.event == account.event)]
+    """The days of ``first``..``last`` to pull, and every older one whose stored zero is contradicted.
+    ``again``: the whole ones too, because Meta restates them. The days before the account was made hold
+    nothing, and those before Meta's reach cannot be had: neither is asked for."""
+    oldest = max(reach(last), account.created or date.min)
+    first = max(first, oldest)
+    days = {first + timedelta(days=n) for n in range((last - first).days + 1)}
+    days |= {day for day, h in held.items() if h.contradicted and oldest <= day <= last}
+    tasks = [Task(account, day, held.get(day, Held())) for day in sorted(days)]
+    done = {
+        t.day for t in tasks if t.held.whole and t.held.event == account.event and not t.held.contradicted
+    }
+    return [t for t in tasks if again or t.day not in done]
+
+
+def reach(last: date) -> date:
+    """The first day Meta still reports on when ``last`` is the newest whole one."""
+    months = last.year * 12 + last.month - 1 - REACH_MONTHS
+    return date(months // 12, months % 12 + 1, 1) + timedelta(days=min(last.day, 28))
 
 
 @dlt.source(name=SOURCE_NAME, max_table_nesting=0)
@@ -132,8 +153,9 @@ def _decision_source(rows: Iterator[dict[str, Any]]) -> Iterator[DltResource]:
         dlt.resource(
             rows,
             name=DECISION_TABLE,
-            write_disposition=MERGE_DISPOSITION,
-            merge_key=list(KEY),
+            # Every pull stays: the newest of a day counts, so of two runs at once the one that began later
+            # wins whichever finishes first, and nothing is ever deleted that a reader may be reading.
+            write_disposition="append",
             columns=day_columns(),
         ),
         sort=list(KEY),
@@ -162,6 +184,16 @@ def _pull_chunk(
         yield pull.record
 
 
+def _apply_views(pipeline: dlt.Pipeline) -> None:
+    """Also after a run that had nothing to pull: the one before it may have died before it came to this."""
+    with pipeline.sql_client() as client:
+        rows = client.execute_sql(
+            "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = %s", RAW_DAYS
+        )
+    if rows and rows[0][0]:
+        apply_marts(pipeline, DECISION_SQL)
+
+
 def _missing(pipeline: dlt.Pipeline, pulled: Sequence[DayPull]) -> list[tuple[str, date]]:
     """The pulls that are not in the warehouse after their load."""
     with pipeline.sql_client() as client:
@@ -180,7 +212,7 @@ def pull_decision(
     *,
     days: int | None = None,
     since: date | None = None,
-    accept_empty: bool = False,
+    accept_empty: Collection[tuple[str, date]] = (),
     accounts: Mapping[str, Any] | None = None,
     access_token: str | None = None,
     api_version: str | None = None,
@@ -192,8 +224,8 @@ def pull_decision(
 ) -> DecisionResult:
     """Pull the decision data of every account of ``events``: its last ``days`` whole days again, or the days
     from ``since`` on that are not whole yet. A day is an account's own, and one still running is never
-    pulled. The same call goes on where a stopped one ended. ``accept_empty``: a day that is known
-    to have delivered may now be empty, because somebody looked at Meta and found it so."""
+    pulled. The same call goes on where a stopped one ended. ``accept_empty``: the
+    account days that are known to have delivered and may be empty now, because somebody looked at Meta."""
     if (days is None) == (since is None):
         raise ValueError("pull_decision takes either days or since")
     result = DecisionResult()
@@ -212,13 +244,17 @@ def pull_decision(
             continue
         last = account.last_whole_day(now())
         first = since if since is not None else last - timedelta(days=(days or 1) - 1)
-        tasks += tasks_of(account, held_days(pipeline, account_id), first, last, again=since is None)
+        if (account.created or date.min) < reach(last):
+            result.out_of_reach[account_id] = reach(last)
+        held = held_days(pipeline, account_id)
+        for day in [d for a, d in accept_empty if a == account_id and first <= d <= last]:
+            before = held.get(day, Held())
+            held[day] = Held(False, before.event, before.pulled_at, Known(before.known.delivered, True))
+        tasks += tasks_of(account, held, first, last, again=since is None)
     tasks.sort(key=lambda task: task.order)
 
     def ask(task: Task) -> DayPull | None:
-        return pull_day(
-            task.account, task.day, task.held.delivered and not accept_empty, page_size, polling, sleep, now
-        )
+        return pull_day(task.account, task.day, task.held.known, page_size, polling, sleep, now)
 
     while tasks and pacer.stopped is None:
         chunk, tasks = tasks[:CHUNK_DAYS], tasks[CHUNK_DAYS:]
@@ -235,6 +271,6 @@ def pull_decision(
                 result.whole += 1
             else:
                 result.problems[pull.key] = pull.record["problem"]
-        apply_marts(pipeline, DECISION_SQL)
+    _apply_views(pipeline)
     result.stopped = pacer.stopped
     return result

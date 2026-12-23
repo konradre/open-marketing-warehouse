@@ -66,6 +66,10 @@ class Graph:
     empty_page_at: int | None = None
     """The page that comes empty although it announces a next one."""
     same_cursor: bool = False
+    endless: bool = False
+    """Every page is empty and announces another, each with a cursor of its own."""
+    limited_page: int | None = None
+    """The page of any report whose request Meta refuses with a rate-limit error."""
     calls: list[tuple[str, str]] = field(default_factory=list)
     requests: list[dict[str, Any]] = field(default_factory=list)
     runs: dict[str, tuple[str, str, list[dict[str, Any]]]] = field(default_factory=dict)
@@ -83,6 +87,8 @@ class Graph:
             status = "Job Failed" if failed else "Job Completed"
             return 200, {"id": node, "async_status": status, "async_percent_completion": 100}
         if node in self.runs and edge == "insights":
+            if str(params.get("after") or "0:0").startswith(f"{self.limited_page}:"):
+                return RATE_LIMIT
             return 200, self._page(self.runs[node][2], params)
         return 404, {"error": {"code": 803, "message": f"unknown {call.path}"}}
 
@@ -113,8 +119,8 @@ class Graph:
     def _page(self, rows: list[dict[str, Any]], params: dict[str, Any]) -> dict[str, Any]:
         size = self.page_rows or int(params["limit"])
         number, start = (int(n) for n in str(params.get("after") or "0:0").split(":"))
-        page = [] if number == self.empty_page_at else rows[start : start + size]
-        more = start + len(page) < len(rows)
+        page = [] if number == self.empty_page_at or self.endless else rows[start : start + size]
+        more = start + len(page) < len(rows) or self.endless
         after = "0:0" if self.same_cursor else f"{number + 1}:{start + len(page)}"
         paging = {"cursors": {"after": after}} | ({"next": "https://graph.facebook.com/next"} if more else {})
         return {"data": page, "paging": paging}
@@ -170,8 +176,8 @@ class Graph:
         }
         fields = params["fields"].split(",") if isinstance(params["fields"], str) else params["fields"]
         day = params["time_range"]["since"]
-        given = {name: known[name] for name in fields if known.get(name) is not None}
-        return {**given, "date_start": day, "date_stop": day}
+        known |= {"date_start": day, "date_stop": day}
+        return {name: known[name] for name in fields if known.get(name) is not None}
 
     def connect(self, pacer: MetaPacer) -> dict[str, Any]:
         return connected(pacer, self)

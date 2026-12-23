@@ -17,7 +17,7 @@ from typing import Any, Protocol
 
 import dlt
 
-from omw.checks.decision import configured_events
+from omw.checks.decision import checked_events
 from omw.checks.expiry import read_expiries
 from omw.demo import warehouse
 from omw.demo.fixtures import Manifest
@@ -108,7 +108,7 @@ class LiveMode:
         return read_expiries([source])
 
     def decision_events(self, sources: set[str]) -> dict[str, str]:
-        return configured_events(sources)
+        return checked_events(sources)
 
     def child_args(self) -> list[str]:
         return []

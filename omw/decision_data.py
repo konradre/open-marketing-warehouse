@@ -1,0 +1,106 @@
+"""Reading the Meta decision data without mistaking a cut-short read for a zero
+(docs/design/ads-decision-data.md, "Reading it safely"). For a program that decides on ads."""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+
+from omw.checks.results import Warehouse
+
+DAYS, CAMPAIGNS, ADS = (f"marts.meta_ads_decision_{name}" for name in ("days", "campaigns", "ads"))
+PAGE_ROWS = 5_000
+"""Under the row limit of the ``agent`` profile, which cuts a longer result off without an error."""
+MEASURES = "spend, impressions, link_clicks, conversions"
+
+
+class ChangedWhileReadError(RuntimeError):
+    """A new pull arrived, or rows are missing. Read again from the start."""
+
+
+@dataclass(frozen=True)
+class Measured:
+    spend: Decimal
+    impressions: int
+    link_clicks: int
+    conversions: int
+
+
+@dataclass
+class DecisionData:
+    account_id: str
+    event: str
+    account_created: date | None = None
+    """Every day before it is known to be empty. ``None``: Meta did not say."""
+    days: dict[date, Measured] = field(default_factory=dict)
+    """The account's total on every usable day. Any other day since ``account_created`` is unknown."""
+    pulled_at: dict[date, datetime] = field(default_factory=dict)
+    unknown: dict[date, str] = field(default_factory=dict)
+    """Days that were pulled and cannot be used, and why. A day in neither was never pulled."""
+    campaigns: dict[tuple[date, str], Measured] = field(default_factory=dict)
+    ads: dict[tuple[date, str], tuple[str, str, Measured]] = field(default_factory=dict)
+    """(day, ad) -> campaign, ad set, measures. On a usable day an ad without a row delivered nothing."""
+
+
+def _text(value: str) -> str:
+    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def _pages(client: Warehouse, sql: str, order: str, page_rows: int) -> list[tuple[Any, ...]]:
+    found: list[tuple[Any, ...]] = []
+    while True:
+        page = client.query(f"{sql} ORDER BY {order} LIMIT {page_rows} OFFSET {len(found)}").result_rows
+        found += [tuple(row) for row in page]
+        if len(page) < page_rows:
+            return found
+
+
+def read_decision_data(
+    client: Warehouse, account_id: str, event: str, since: date, until: date, page_rows: int = PAGE_ROWS
+) -> DecisionData:
+    """Everything of one account for the days ``since``..``until``, all of it from the pulls that were the
+    newest before and after the read, or ``ChangedWhileReadError``."""
+    where = f"WHERE account_id = {_text(account_id)} AND date BETWEEN '{since}' AND '{until}'"
+    listing = (
+        f"SELECT date, pull_id, whole, event, reason, campaign_rows, ad_rows, pulled_at, account_created, "
+        f"{MEASURES} FROM {DAYS} {where}"
+    )
+    before = _pages(client, listing, "date", page_rows)
+    campaigns = _pages(
+        client,
+        f"SELECT date, pull_id, campaign_id, {MEASURES} FROM {CAMPAIGNS} {where}",
+        "date, campaign_id",
+        page_rows,
+    )
+    ads = _pages(
+        client,
+        f"SELECT date, pull_id, ad_id, campaign_id, adset_id, {MEASURES} FROM {ADS} {where}",
+        "date, ad_id",
+        page_rows,
+    )
+    if _pages(client, listing, "date", page_rows) != before:
+        raise ChangedWhileReadError("a new pull arrived")
+    pulls = {row[0]: row[1] for row in before}
+    if len(pulls) != len(before):
+        raise ChangedWhileReadError("a day is listed twice")
+    for name, rows, at in (("campaigns", campaigns, 5), ("ads", ads, 6)):
+        if len({row[:3] for row in rows}) != len(rows) or any(pulls.get(row[0]) != row[1] for row in rows):
+            raise ChangedWhileReadError(f"the {name} hold a row twice, or one of another pull")
+        held = Counter(row[0] for row in rows)
+        short = [day[0] for day in before if day[2] and held[day[0]] != day[at]]
+        if short:
+            raise ChangedWhileReadError(f"{short[0]} has not all of its {name}")
+    data = DecisionData(account_id, event)
+    for day, _, whole, counted, reason, _, _, pulled_at, created, *measures in before:
+        if created.year > 1970:
+            data.account_created = created
+        if whole and counted == event:
+            data.days[day], data.pulled_at[day] = Measured(*measures), pulled_at
+        else:
+            data.unknown[day] = reason or f"counted for {counted}"
+    data.campaigns = {(r[0], r[2]): Measured(*r[3:]) for r in campaigns if r[0] in data.days}
+    data.ads = {(r[0], r[2]): (r[3], r[4], Measured(*r[5:])) for r in ads if r[0] in data.days}
+    return data
