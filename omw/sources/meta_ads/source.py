@@ -1,5 +1,5 @@
-"""The dlt source: merge entities, per-level insights replacing their (account, day) slices, and a
-``sync_windows`` log."""
+"""The dlt source: entity lists replaced per account, per-level insights replacing their (account, day)
+slices, and a ``sync_windows`` log."""
 
 from __future__ import annotations
 
@@ -20,12 +20,14 @@ from dlt.extract import DltResource
 from omw.pacing import MetaPacer, PacerStop
 from omw.sources.ids import id_list
 from omw.sources.meta_ads.api import connect, paced_session
-from omw.sources.meta_ads.cadences import SyncMode, cadence_window
+from omw.sources.meta_ads.cadences import SyncMode, cadence_today, cadence_window
 from omw.sources.meta_ads.helpers import DEFAULT_POLLING, JobPolling, export, page_entities, wait_for_job
 from omw.sources.meta_ads.leads import LeadFetcher, leads_resource, sdk_lead_fetcher
 from omw.sources.meta_ads.settings import (
     ACTION_ATTRIBUTION_WINDOWS,
+    AD_STATUSES,
     BREAKDOWNS,
+    CAMPAIGN_STATUSES,
     ENTITY_RESOURCES,
     ENTITY_TEXT_DEFAULTS,
     INSIGHT_FIELDS,
@@ -38,8 +40,8 @@ from omw.sources.meta_ads.settings import (
     insights_sort_key,
 )
 from omw.sources.search_console.grains import column
-from omw.sources.slices import Fetched, replace_slices, sliced_columns
-from omw.sources.windows import Window, account_today, intraday_today
+from omw.sources.slices import Fetched, clearing_row, replace_slices, sliced_columns
+from omw.sources.windows import Window
 
 log = logging.getLogger(__name__)
 
@@ -63,23 +65,35 @@ def _paced(pacer: MetaPacer, name: str, items: Iterator[Any]) -> Iterator[Any]:
 def _entity_resource(
     name: str, accounts: Mapping[str, Any], pacer: MetaPacer, page_size: int, states: Sequence[str] | None
 ) -> DltResource:
+    """One entity list, replaced whole per account. Meta's lists leave archived and deleted objects out, so a
+    row merged on its id alone would keep the last status it had (``ACTIVE``) for ever after its removal.
+
+    An account's list is yielded only once every page is in: a pacer stop part way leaves the account's
+    earlier list as it was. An account that lists nothing has its list cleared: unlike a report window, an
+    empty list is an answer (nothing is left), and the list is a snapshot the next run writes again."""
     method_name, fields = ENTITY_RESOURCES[name]
+    columns = sliced_columns(entity_columns(name))
 
     def rows() -> Iterator[list[dict[str, Any]]]:
         for account_id, account in accounts.items():
+            listed: list[dict[str, Any]] = []
             for page in page_entities(getattr(account, method_name), fields, states, page_size):
                 for row in page:
                     row.setdefault("account_id", account_id)
                     for field in ENTITY_TEXT_DEFAULTS[name]:
                         row[field] = str(row.get(field) or "")
-                yield page
+                listed += page
+            if not listed:
+                log.warning("meta_ads %s: account %s lists none; its list is cleared", name, account_id)
+            yield listed or [clearing_row(columns, {"account_id": account_id})]
 
     resource = dlt.resource(
         lambda: _paced(pacer, name, rows()),
         name=name,
-        write_disposition="merge",
+        write_disposition=MERGE_DISPOSITION,
         primary_key="id",
-        columns=entity_columns(name),
+        merge_key="account_id",
+        columns=columns,
     )
     # ClickHouse needs the primary key (id, from the merge) to lead the sorting key.
     return clickhouse_adapter(resource, sort=["id"])
@@ -154,9 +168,15 @@ def insights_params(
     }
     if breakdown:
         params["breakdowns"] = list(BREAKDOWNS[breakdown])
+    # Every status by name: without one Meta answers for live objects only (settings.CAMPAIGN_STATUSES).
     if level == "ad":
         params["filtering"] = [
-            {"field": "adset.effective_status", "operator": "IN", "value": list(AD_LEVEL_ADSET_STATUSES)}
+            {"field": "adset.effective_status", "operator": "IN", "value": list(AD_LEVEL_ADSET_STATUSES)},
+            {"field": "ad.effective_status", "operator": "IN", "value": list(AD_STATUSES)},
+        ]
+    else:
+        params["filtering"] = [
+            {"field": "campaign.effective_status", "operator": "IN", "value": list(CAMPAIGN_STATUSES)}
         ]
     return params
 
@@ -324,10 +344,7 @@ def meta_ads(
             )
             for account_id in account_ids
         }
-    # The hourly ``today`` cadence ends on the intraday live day; [daily] timezone moves only the daily and
-    # weekly windows (slices ruling #12).
-    today = today or (intraday_today() if mode == "today" else account_today())
-    window = window or cadence_window(mode, today)
+    window = window or cadence_window(mode, today or cadence_today(mode))
     settings = {account_id: account_settings(account, leads) for account_id, account in accounts.items()}
     currencies = {account_id: currency for account_id, (currency, _) in settings.items()}
     timezones = {account_id: timezone for account_id, (_, timezone) in settings.items()}

@@ -1,19 +1,19 @@
 # Semantics for the agent
 
-What each number means and what it hides. The `query_metrics` tool answers with a mood: **serve**,
+The `query_metrics` tool answers with a mood: **serve**,
 **disclose** (read the caveats), **clarify** (pick a candidate) or **refuse** (no valid path). Every table
-is one *report grain*: filter on one `report`, never sum two grains. Rates, distinct counts and
-cross-source measures are computed at query time; never sum them yourself.
+is one *report grain*: filter on one `report`, never sum two grains. Never sum rates, distinct counts or
+cross-source measures yourself.
 **Money is never totalled across currencies**: a money measure (spend, revenue, budgets, ROAS, ...)
 without the `currency` dimension or a filter on one currency answers **clarify**.
 
 ## Ad spend and delivery
 
 - **meta_spend** (currency): Meta Ads amount spent, per account, campaign and day, in the account currency.
-  Meta restates spend and conversions for up to **28 days**; recent days change. `meta_clicks` counts every
+  Meta restates spend and conversions for up to **28 days**. `meta_clicks` counts every
   click on the ad, not only link clicks. `meta_reach` is people reached, **not additive**: ask for it
-  at its own grain only. `meta_impressions` counts ad views; `meta_cpc` and `meta_ctr` are recomputed from
-  spend, clicks and impressions. `meta_age_gender_spend`, `meta_age_gender_clicks`, `meta_country_spend`,
+  at its own grain only. `meta_impressions` are ad views; `meta_cpc` and `meta_ctr` are recomputed.
+  `meta_age_gender_spend`, `meta_age_gender_clicks`, `meta_country_spend`,
   `meta_country_clicks`, `meta_placement_spend` and `meta_placement_clicks` are breakdown grains that sum
   to campaigns on spend and clicks. `meta_ad_spend`, `meta_ad_clicks`, `meta_ad_impressions`: the ad grain,
   ad sets live at pull time only; it can undercount campaigns.
@@ -25,7 +25,7 @@ without the `currency` dimension or a filter on one currency answers **clarify**
   and `google_search_term_conversions` are the search term grain, which **undercounts** campaigns (Google
   withholds low-volume terms). `google_asset_group_spend`, `google_asset_group_clicks` and
   `google_asset_group_conversions` are the Performance Max asset group grain.
-- **linkedin_spend** (currency): LinkedIn Ads cost per sponsored account, campaign and day. Cost and
+- **linkedin_spend** (currency): LinkedIn Ads cost per account, campaign and day. Cost and
   conversions settle over a few days (the last **7 days** are re-pulled). `linkedin_clicks` are chargeable
   clicks; `linkedin_conversions` are Insight Tag conversions, post-click and post-view;
   `linkedin_impressions` and `linkedin_cpc` follow Meta's rules. `linkedin_creative_spend`,
@@ -35,9 +35,8 @@ without the `currency` dimension or a filter on one currency answers **clarify**
   `meta_daily_budget`, `google_daily_budget`, `linkedin_daily_budget` sum their daily budgets. A Meta
   budget sits on the campaign or its ad sets (`meta_ad_sets`, `meta_ad_set_daily_budget`), a LinkedIn one
   on the campaign or its group (`linkedin_group_daily_budget`, per group only); the other is 0. A shared
-  Google budget repeats on each campaign.
-- **ad_spend** = meta_spend + google_spend + linkedin_spend and **blended_cpc** = ad_spend / all clicks
-  are cross-source measures.
+  Google budget repeats on each campaign. `meta_ad_count` counts ads, delivering or not.
+- **ad_spend** = meta_spend + google_spend + linkedin_spend; **blended_cpc** = ad_spend / all clicks.
 - `spend`, `cost`, `clicks`, `impressions`, `conversions`, `ctr`, `cpc`, `leads` are ambiguous across
   platforms: name the platform (`meta_spend`, `linkedin_leads`) or the blended measure (`ad_spend`).
 
@@ -53,8 +52,8 @@ without the `currency` dimension or a filter on one currency answers **clarify**
 ## Site analytics (GA4)
 
 - **sessions**, **engaged_sessions**, **page_views**, **new_users**, **key_events** per property and day.
-  `key_events` are the property's key events (formerly conversions). **users** is distinct users
-  per day, **not additive** across days.
+  `key_events` were formerly called conversions. **users** is distinct users per day,
+  **not additive** across days.
 - **channel_sessions**, **campaign_sessions**, `landing_page_sessions` and `landing_page_key_events` (by landing
   page) are breakdown grains. GA4 folds high-cardinality values into an **(other)** row,
   kept and flagged `is_other`, so the breakdown still sums to `core`. `(not set)` means no campaign data.
@@ -62,10 +61,10 @@ without the `currency` dimension or a filter on one currency answers **clarify**
 
 ## Revenue (Stripe)
 
-- **revenue** (currency): paid invoice amounts in the invoice currency (ISO 4217 upper case), dated by
-  payment day. Refunds and voids are not netted. **paid_invoices** and
+- **revenue** (currency): paid invoice amounts in the invoice currency (ISO 4217), dated by
+  payment day. Refunds and voids are not netted. **paid_invoices**,
   **new_customers** (first subscription invoices) are counts; **paying_customers** is a distinct count:
-  right at any period and grain; rows do not add up.
+  right at any grain; rows do not add up.
 - **subscriptions** counts the subscription list (a snapshot) in every status: filter `status` (`active`).
 - **campaign_key** on revenue comes from the invoice, else the subscription, else the customer metadata
   (`campaign_key` or `utm_campaign`). Revenue without a key is real revenue: `attributed = false`, never
@@ -83,8 +82,10 @@ without the `currency` dimension or a filter on one currency answers **clarify**
 
 - **opportunities** and **pipeline_amount** (currency) count opportunities and sum their amounts by the day
   each was **created**, at its current stage and amount, so past days change as deals move.
-  **won_opportunities** and **won_amount** are the ones now in a closed-won stage (`is_won`: `CUSTOMER`
-  unless configured). `campaign_key` resolves opportunity, then contact, then
+  **won_opportunities** and **won_amount** are now in a closed-won stage (`is_won`: `CUSTOMER`
+  unless configured), **lost_opportunities** and **lost_amount** in a closed-lost one. **win_rate** = won /
+  (won + lost), empty until lost stages are configured; **average_won_amount** is the deal size. Split
+  by `company_segment`. `campaign_key` resolves opportunity, then contact, then
   company; unattributed pipeline is real pipeline.
 - **crm_activities**, **crm_notes**, **crm_tasks**: distinct notes and tasks by creation day (`activity`
   grain, one row per attached record), like `paying_customers`.
@@ -95,8 +96,7 @@ without the `currency` dimension or a filter on one currency answers **clarify**
 
 - **roas** = revenue / ad_spend, **cac** = ad_spend / new_customers, **pipeline_cac** = ad_spend /
   opportunities and **cost_per_lead** = ad_spend / (meta_leads + linkedin_leads). Each side is aggregated
-  to the common grain (date, campaign_key, currency) first, then joined; a dimension or filter on one side
-  only is refused. The campaign key joins platforms
+  to (date, campaign_key, currency) first; a dimension or filter on one side only is refused. The campaign key joins platforms
   through `marts.campaign_keys`: by default the campaign name's slug (`widgets_prospecting`), so Stripe
   and Twenty attribution must carry that slug (or a manual mapping) to join by campaign.
 

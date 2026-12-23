@@ -43,10 +43,15 @@ class CampaignTable:
     table: str
     id_column: str
     name_column: str
+    history: str = ""
+    """A daily report table (``campaign_id``, ``campaign_name``, ``date``) that still names campaigns the
+    entity table no longer holds. Meta's list leaves archived and deleted campaigns out; their spend stays."""
 
 
 CAMPAIGN_TABLES: tuple[CampaignTable, ...] = (
-    CampaignTable("meta_ads", "raw.meta_ads___campaigns", "id", "name"),
+    CampaignTable(
+        "meta_ads", "raw.meta_ads___campaigns", "id", "name", history="raw.meta_ads___insights_campaigns"
+    ),
     CampaignTable("google_ads", "raw.google_ads___campaigns", "campaign_id", "campaign_name"),
     CampaignTable("linkedin_ads", "raw.linkedin_ads___campaigns", "id", "name"),
 )
@@ -75,6 +80,10 @@ def ensure_table(client: Warehouse) -> None:
         client.command(statement)
 
 
+Stored = dict[tuple[str, str], tuple[str, str, str]]
+"""``(source, native id)`` -> ``(campaign key, campaign name, origin)`` of the mapping row in force."""
+
+
 def existing_tables(client: Warehouse) -> set[str]:
     rows = client.query(
         "SELECT database, name FROM system.tables WHERE database IN ('raw', 'marts')"
@@ -89,17 +98,27 @@ def manual_keys(client: Warehouse) -> set[tuple[str, str]]:
     return {(str(source), str(native_id)) for source, native_id in rows}
 
 
-def loaded_campaigns(client: Warehouse, table: CampaignTable) -> list[tuple[str, str]]:
-    """``(native id, name)`` of every campaign the source's entity table holds."""
+def loaded_campaigns(
+    client: Warehouse, table: CampaignTable, loaded: set[str], stored: Stored
+) -> list[tuple[str, str]]:
+    """``(native id, name)`` of every campaign the source's entity table holds, and of the ones only its
+    ``history`` still names (archived or deleted before their first sync here), under their latest name there.
+    A campaign that left the entity table with a mapping row stored keeps that row: it is not derived again
+    from an older name."""
     rows = client.query(
         f"SELECT toString({table.id_column}), {table.name_column} FROM {table.table} "
         f"WHERE {table.id_column} != ''"
     ).result_rows
-    return [(str(native_id), str(name or "")) for native_id, name in rows]
-
-
-Stored = dict[tuple[str, str], tuple[str, str, str]]
-"""``(source, native id)`` -> ``(campaign key, campaign name, origin)`` of the mapping row in force."""
+    found = {str(native_id): str(name or "") for native_id, name in rows}
+    if table.history and table.history in loaded:
+        past = client.query(
+            f"SELECT campaign_id, argMax(campaign_name, date) FROM {table.history} "
+            "WHERE campaign_id != '' GROUP BY campaign_id"
+        ).result_rows
+        for native_id, name in past:
+            if (table.source, str(native_id)) not in stored:
+                found.setdefault(str(native_id), str(name or ""))
+    return list(found.items())
 
 
 def stored_keys(client: Warehouse) -> Stored:
@@ -150,11 +169,12 @@ def derived_rows(
     protected: set[tuple[str, str]],
     now: datetime,
     stored: Stored | None = None,
+    loaded: set[str] | None = None,
 ) -> list[list[Any]]:
     stored = stored or {}
     earlier = stored_rule_keys(stored)
     out: list[list[Any]] = []
-    for native_id, name in loaded_campaigns(client, table):
+    for native_id, name in loaded_campaigns(client, table, loaded or set(), stored):
         if (table.source, native_id) in protected or not slug(name):
             continue
         key = derived_key(name, stored.get((table.source, native_id)), earlier)
@@ -184,7 +204,7 @@ def sync_campaign_keys(
             continue
         if table.table not in loaded:
             continue
-        rows = derived_rows(client, table, protected, now, stored)
+        rows = derived_rows(client, table, protected, now, stored, loaded)
         if rows:
             client.insert(CAMPAIGN_KEYS, rows, column_names=COLUMNS)
         written[table.source] = len(rows)
@@ -230,7 +250,7 @@ def plan_campaign_keys(client: Warehouse, sources: set[str] | None = None) -> li
     for table in CAMPAIGN_TABLES:
         if (sources is not None and table.source not in sources) or table.table not in loaded:
             continue
-        for native_id, name in sorted(loaded_campaigns(client, table)):
+        for native_id, name in sorted(loaded_campaigns(client, table, loaded, current)):
             own = current.get((table.source, native_id))
             key = derived_key(name, own, earlier) if slug(name) else ""
             now_key, now_name, origin = own or ("", "", "")

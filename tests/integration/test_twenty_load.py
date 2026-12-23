@@ -179,6 +179,8 @@ def test_closed_lost_stages_split_the_pipeline_into_won_lost_and_open(
     )
     assert str(agent_client.command(comment)).endswith("Closed-lost stages here: none")
     assert agent_client.command("SELECT countIf(is_lost) FROM marts.twenty_pipeline") == 0
+    rows, _ = _won(agent_client, metrics=["win_rate"])
+    assert [tuple(row) for row in rows] == [(None,)]  # unknown, never 100%
     _run(loaded, won=["PROPOSAL"], lost=["NEW"])
     try:
         assert str(agent_client.command(comment)).endswith("Closed-lost stages here: NEW")
@@ -189,6 +191,10 @@ def test_closed_lost_stages_split_the_pipeline_into_won_lost_and_open(
             agent_client, metrics=["pipeline_amount"], dimensions=["is_lost"], filters={"currency": "USD"}
         )
         assert {bool(lost): float(amount) for lost, amount in rows} == {True: 120000.0}
+        rows, _ = _won(agent_client, metrics=["win_rate", "lost_opportunities"])
+        assert [tuple(map(float, row)) for row in rows] == [
+            (0.5, 1.0)
+        ]  # one won, one lost; the open one is out
     finally:
         _run(loaded)
     assert agent_client.command("SELECT countIf(is_lost) FROM marts.twenty_pipeline") == 0

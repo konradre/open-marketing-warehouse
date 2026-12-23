@@ -98,7 +98,7 @@ reports:
       currency: ISO 4217 currency of the ad account, empty until insights were pulled
       campaign_id: Meta campaign id
       campaign_name: Campaign name at the last pull
-      status: Configured status (ACTIVE, PAUSED, DELETED or ARCHIVED)
+      status: Configured status (ACTIVE or PAUSED; archived and deleted ones are not listed)
       effective_status: Status after account and schedule rules (ACTIVE, PAUSED, CAMPAIGN_PAUSED, ...)
       objective: Campaign objective, for example OUTCOME_SALES or OUTCOME_LEADS
       buying_type: AUCTION or RESERVED
@@ -117,7 +117,7 @@ reports:
       campaign_name: Campaign name at the last pull
       adset_id: Meta ad set id
       adset_name: Ad set name at the last pull
-      status: Configured status (ACTIVE, PAUSED, DELETED or ARCHIVED)
+      status: Configured status (ACTIVE or PAUSED; archived and deleted ones are not listed)
       effective_status: Status after campaign and schedule rules
       optimization_goal: What delivery optimises for, for example OFFSITE_CONVERSIONS or LINK_CLICKS
       billing_event: What is charged (IMPRESSIONS, LINK_CLICKS, ...)
@@ -125,6 +125,26 @@ reports:
     campaign_key: "concat('meta_ads:', campaign_id)"
     traps:
       - An ad set budget is 0 when the campaign budget applies; see meta_daily_budget.
+  - name: ad_list
+    view: marts.meta_ads_ad_list
+    description: Meta ads as last synced, one row per ad, delivering or not, with status and creation day.
+    row_level: true
+    snapshot: true
+    dimensions:
+      account_id: Meta ad account id (without act_)
+      campaign_id: Meta campaign the ad belongs to
+      campaign_name: Campaign name at the last pull
+      adset_id: Meta ad set the ad belongs to
+      adset_name: Ad set name at the last pull
+      ad_id: Meta ad id
+      ad_name: Ad name at the last pull
+      status: Configured status of the ad itself (ACTIVE or PAUSED; archived and deleted ones are not listed)
+      effective_status: Status after its ad set, campaign and review (ACTIVE, PAUSED, ADSET_PAUSED, PENDING_REVIEW, DISAPPROVED, ...)
+      created_date: Day the ad was created (UTC)
+    campaign_key: "concat('meta_ads:', campaign_id)"
+    traps:
+      - effective_status ACTIVE means switched on, not delivering; an ad under an ad set or campaign past its end date still reads ACTIVE. meta_ad_impressions tells what delivered.
+      - Archived and deleted ads are not listed, so the number created on a past day shrinks as ads are retired.
 metrics:
   - name: meta_spend
     report: campaigns
@@ -261,3 +281,10 @@ metrics:
     grains: [account_id, currency, campaign_id, campaign_name, adset_id, adset_name, status, effective_status, optimization_goal, billing_event, bid_strategy, campaign_key]
     aliases: [daily_budget, budget]
     description: Daily budget set on Meta ad sets, in the account currency; 0 where the campaign holds the budget.
+  - name: meta_ad_count
+    report: ad_list
+    expr: count()
+    unit: count
+    grains: [account_id, campaign_id, campaign_name, adset_id, adset_name, ad_id, ad_name, status, effective_status, created_date, campaign_key]
+    aliases: [ads]
+    description: Meta ads as last synced, delivering or not; filter effective_status ACTIVE for the ones switched on, group by created_date for launches.

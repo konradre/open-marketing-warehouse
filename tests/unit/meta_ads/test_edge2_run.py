@@ -162,7 +162,7 @@ def called(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
     monkeypatch.setattr(pipeline_module, "run", fake_run)
     monkeypatch.setattr(pipeline_module, "build_pipeline", lambda: object())
-    monkeypatch.setattr(pipeline_module, "intraday_today", lambda: date(2028, 2, 29))
+    monkeypatch.setattr(pipeline_module, "cadence_today", lambda _mode: date(2028, 2, 29))
     return calls
 
 

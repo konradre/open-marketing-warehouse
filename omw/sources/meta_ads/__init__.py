@@ -1,7 +1,7 @@
 """Meta Ads source (docs/THREADS.md T3): entities and insights through the Marketing API, paced.
 
-Entities (``campaigns``, ``ad_sets``, ``ads``) merge on ``id``. Insights are one resource per level
-(``insights_campaigns``, ``insights_ads``), one async report job per day, and replace the
+Entity lists (``campaigns``, ``ad_sets``, ``ads``) are replaced whole per account. Insights are one resource
+per level (``insights_campaigns``, ``insights_ads``), one async report job per day, and replace the
 ``(account_id, date)`` slice they fetched. The HTTP session the SDK uses is wrapped by ``omw.pacing``;
 a pacer stop ends every resource cleanly with the complete days it has.
 

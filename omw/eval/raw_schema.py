@@ -221,8 +221,8 @@ RAW_TABLES: dict[str, str] = {
         "source String, id String, name String, domain String, employees Int64, "
         "annual_recurring_revenue Decimal(38, 9), currency String, ideal_customer_profile Bool, "
         "account_owner_id String, created_at DateTime64(6, 'UTC'), updated_at DateTime64(6, 'UTC'), "
-        "deleted_at DateTime64(6, 'UTC'), campaign_key String, utm_source String, utm_medium String, "
-        "utm_campaign String"
+        "deleted_at DateTime64(6, 'UTC'), segment String, sub_segment String, campaign_key String, "
+        "utm_source String, utm_medium String, utm_campaign String"
     ),
     "twenty___note_targets": (
         "source String, id String, note_id String, person_id String, company_id String, "

@@ -172,6 +172,15 @@ def test_the_agent_reads_the_demo_through_marts_only(loaded: Loaded, agent_clien
         agent_client.query("SELECT count() FROM raw.stripe___customers")
 
 
+def test_every_column_of_every_mart_can_be_read(loaded: Loaded, agent_client: Client) -> None:
+    """A view that declares a plain type over a Nullable raw column fails only when that column is read: the
+    Meta lists did so on ``created_time``, and with it on every ``SELECT *``."""
+    marts = {row[0] for row in agent_client.query("SHOW TABLES FROM marts").result_rows}
+    assert {"meta_ads_campaign_list", "meta_ads_ad_set_list", "meta_ads_ad_list"} <= marts
+    for mart in sorted(marts):
+        assert agent_client.query(f"SELECT * FROM marts.{mart} LIMIT 5").result_rows, mart
+
+
 def test_a_balance_transaction_loaded_as_pending_is_available_once_its_day_has_come(
     loaded: Loaded, pipeline_client: Client, agent_client: Client
 ) -> None:

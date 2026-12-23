@@ -65,6 +65,7 @@ report. A breakdown grain may undercount `core` (anonymised queries, GA4's `(oth
 
 **Restatement.** Platforms revise numbers after the fact (Meta for up to 28 days). Each sync re-fetches a
 rolling window and **replaces that `(source, report, window)` slice atomically** — never appends a duplicate.
+The request must therefore ask for everything that spent in the window, archived and deleted objects included.
 A day of the window that now comes back empty is cleared with it (`omw/sources/slices.py`); an account or
 property whose whole window comes back empty is a failed pull instead (§7), and keeps its rows. A LinkedIn
 creative day past the response cap is read in campaign batches and loads only when they add up to the

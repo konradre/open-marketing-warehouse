@@ -383,6 +383,15 @@ make scheduler && make schedule
   seeded before the pull holds the old rows until `make eval-seed` runs again. `eval/questions.json` did not
   change, and `eval/results/scripted.json` keeps every outcome (its detail strings now print the rounded
   answer).
+- **Archived and deleted Meta campaigns (T29).** The insights requests now name every status, so a campaign
+  archived or deleted since its last sync keeps its spend. Days an earlier version already lost come back with
+  the weekly reconcile, as far back as its 28 days. The first load also drops the archived and deleted objects from the
+  campaign and ad set lists, and dlt logs one warning that a `NOT NULL` column is added to a table with data:
+  ClickHouse fills it with its default. With the first real account, archive or delete a small campaign that
+  spent in the last week and compare `meta_spend` before and after the next daily sync: Meta documents the
+  status filter for `ARCHIVED` and `DELETED`, but no recorded response proves it here.
+- **Company segments in Twenty (T29).** `segment` and `subSegment` are read from companies changed since the
+  last run. Add the fields and fill them after the pull: filling them is the change that loads them.
 - The ClickHouse version is pinned in the compose file and moves with the repository. Back up before a pull
   that changes it: an upgrade in place is supported, a downgrade is not.
 - **`ops.check_results` and `ops.pacing_events` created before their 400-day TTL existed** keep everything
