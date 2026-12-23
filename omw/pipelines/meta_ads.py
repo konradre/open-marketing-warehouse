@@ -42,9 +42,9 @@ from omw.pacing import MetaPacer, PacerStop
 from omw.pipelines.destination import clickhouse
 from omw.pipelines.instants import instant
 from omw.pipelines.marts import SQL_DIR, apply_marts
-from omw.pipelines.meta_decision import DecisionResult, active_days, pull_decision
+from omw.pipelines.meta_decision import DecisionResult, pull_decision, witness_activity
 from omw.pipelines.ops_log import PacingEvent, record_pacing_events, warehouse_client
-from omw.pipelines.pending import drain
+from omw.pipelines.pending import alone, drain
 from omw.pipelines.sync_log import LiveGate, run_then_log
 from omw.sources.ids import id_list
 from omw.sources.meta_ads import SOURCE_NAME, InsightsLevel, SyncMode, cadence_window, check_token, meta_ads
@@ -246,9 +246,11 @@ def run(
     result = RunResult(mode)
 
     _check_token(pipeline, mode, account_ids, token_expires_at, today, result.events, record_ops, apply_sql)
-    drain(pipeline)
-    # An hourly run may have seen what the reports loaded below no longer show.
-    active = active_days(pipeline, events) if events and mode != "today" else set()
+    with alone(pipeline):
+        drain(pipeline)
+    # An hourly run may have seen what the reports loaded below no longer show: it goes on record first.
+    if events and mode != "today":
+        witness_activity(pipeline, events, now)
     try:
         source = meta_ads(
             account_ids=list(account_ids),
@@ -264,14 +266,16 @@ def run(
         # loads its complete days and stays out of the log, so freshness counts from the last full one.
         # A daily or weekly window must load insights for every live account; the hourly one may be quiet.
         window = source_kwargs.get("window") or cadence_window(mode, today)
-        sync = run_then_log(
-            pipeline,
-            source,
-            require_rows=None if mode == "today" else f"insights_{LEVEL_REPORT[levels[0]]}",
-            synced=lambda: pacer.stopped is None,
-            per="account_id",
-            live=live_gate(window),
-        )
+        with alone(pipeline):  # a decision backfill shares the folder: neither takes the other's package
+            drain(pipeline)
+            sync = run_then_log(
+                pipeline,
+                source,
+                require_rows=None if mode == "today" else f"insights_{LEVEL_REPORT[levels[0]]}",
+                synced=lambda: pacer.stopped is None,
+                per="account_id",
+                live=live_gate(window),
+            )
         result.counts = sync.counts
         if pacer.stopped is None:  # a stopped run explains its own missing days
             result.empty = sync.empty
@@ -284,7 +288,6 @@ def run(
             pacer,
             days=CADENCES[mode],
             now=now,
-            active_before=active,
             **_decision_kwargs(source_kwargs),
         )
     result.stopped = pacer.stopped

@@ -4,12 +4,14 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
 from omw.checks.results import Warehouse
+from omw.sources.meta_ads.finality import is_final
 
 DAYS, CAMPAIGNS, ADS = (f"marts.meta_ads_decision_{name}" for name in ("days", "campaigns", "ads"))
 PAGE_ROWS = 5_000
@@ -40,7 +42,14 @@ class DecisionData:
     currency: str = ""
     timezone: str = ""
     account_created: date | None = None
-    """Every day before it is known to be empty. ``None``: Meta did not say."""
+    """Every day before it is known to be empty. ``None``: no pull of the account ever knew it. It is the
+    account's, not the range's: any pull that knows it is enough, whichever day it was of."""
+    since: date | None = None
+    until: date | None = None
+    """The range that was read."""
+    final: set[date] = field(default_factory=set)
+    """The usable days whose pull came after Meta had stopped changing them. Any other usable day can still
+    be restated: look at ``pulled_at``."""
     days: dict[date, Measured] = field(default_factory=dict)
     """The account's total on every usable day. Any other day since ``account_created`` is unknown."""
     pulls: dict[date, str] = field(default_factory=dict)
@@ -106,17 +115,19 @@ def read_decision_data(
     where = f"WHERE account_id = {_text(account_id)} AND date BETWEEN '{since}' AND '{until}'"
     listing = (
         f"SELECT date, pull_id, whole, event, reason, campaign_rows, ad_rows, pulled_at, account_created, "
-        f"currency, timezone, pulls, "
+        f"currency, timezone, pulls, conflict, "
         f"{MEASURES} FROM {DAYS} {where}"
     )
     before = _pages(client, listing, "date", page_rows)
     rows_to_come = (len(before), *(sum(row[at] for row in before if row[2]) for at in (5, 6)))
     client.need(sum(rows // page_rows + 1 for rows in rows_to_come), f"{since} to {until}")
-    # Meta leaves the day of creation out at times. What another pull knows of it holds for all of them.
+    # Meta leaves the day of creation out at times. The view gives every day what the newest pull of the
+    # account that knows it says, and says whether the account's days agree: over all of them, not this range.
     created = {row[8] for row in before if row[8].year > 1970}
-    if len({row[9:11] for row in before}) > 1 or len(created) > 1:
+    if any(row[12] for row in before) or len({row[9:11] for row in before}) > 1 or len(created) > 1:
         raise ValueError(
-            f"account {account_id} changed its currency, time zone or creation day in this range"
+            f"the days of account {account_id} do not agree on its currency, time zone or creation day: "
+            "pull the odd ones again"
         )
     campaigns = _pages(
         client,
@@ -142,15 +153,38 @@ def read_decision_data(
         short = [day[0] for day in before if day[2] and held[day[0]] != day[at]]
         if short:
             raise ChangedWhileReadError(f"{short[0]} has not all of its {name}")
-    data = DecisionData(account_id, event, account_created=next(iter(created), None))
+    data = DecisionData(
+        account_id, event, account_created=next(iter(created), None), since=since, until=until
+    )
     for day, pull, whole, counted, reason, of_campaigns, of_ads, *rest in before:
-        pulled_at, _, currency, zone, count, *measures = rest
+        pulled_at, _, currency, zone, count, _, *measures = rest
         data.currency, data.timezone, data.pulls[day] = currency, zone, f"{pull}:{count}"
         if whole and counted == event:
             data.days[day], data.pulled_at[day] = Measured(*measures), pulled_at
             data.row_counts[day] = (of_campaigns, of_ads)
+            if is_final(day, pulled_at, zone):
+                data.final.add(day)
         else:
             data.unknown[day] = reason or f"counted for {counted}"
     data.campaigns = {(r[0], r[2]): Measured(*r[3:]) for r in campaigns if r[0] in data.days}
     data.ads = {(r[0], r[2]): (r[3], r[4], Measured(*r[5:])) for r in ads if r[0] in data.days}
     return data
+
+
+def verify_parts(warehouse: Warehouse, parts: Sequence[DecisionData]) -> None:
+    """After a long history was read in parts: the parts are of one account and event, they agree on its
+    currency, time zone and day of creation, and every range still holds exactly the pulls its part was read
+    from. ``ChangedWhileReadError``: something came in between; read again. Whoever decides from several
+    ranges calls this last, and stores the ``pulls`` of the parts with what it decides."""
+    read = [part for part in parts if part.since is not None and part.until is not None]
+    if len(read) != len(parts) or len({(part.account_id, part.event) for part in parts}) > 1:
+        raise ValueError("the parts are not ranges of one account and event, read by read_decision_data")
+    of_account = {(p.currency, p.timezone, p.account_created) for p in parts if p.pulls}
+    if len(of_account) > 1:
+        raise ChangedWhileReadError(
+            "the parts do not agree on the account's currency, time zone or day of creation"
+        )
+    for part in parts:
+        assert part.since is not None and part.until is not None
+        if read_pulls(warehouse, part.account_id, part.since, part.until) != part.pulls:
+            raise ChangedWhileReadError(f"a pull arrived in {part.since} to {part.until}")

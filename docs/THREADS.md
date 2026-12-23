@@ -499,3 +499,11 @@ out again: most of what a review found was about the order of notes and pulls. B
 - The pacing cost on a new app's lowest tier: watch `ops.pacing_events` in the first week.
 - `ops.sync_runs` counts the rows of a run's last load, which is the decision data when it is switched on.
 - One empty table joined the evaluation's schema, so a run from here on is not comparable with the recorded ones.
+- Review round five changed how doubt is kept: what the campaigns report shows of a day is stored as a witness row before
+  that report is replaced, so the view doubts an empty answer for any day, however old. The last word on a day is counted
+  by the account's calendar. One run has one budget for older days, over all its accounts. A day that was not read again
+  in time fails the check at any age, so after a long outage the check stays red until `decision --since` has caught up.
+- Two runs of the Meta source share one dlt working folder. Each load now holds it alone (30 minutes of waiting at most),
+  and the decision loads check that they carried their rows. The ordinary daily load holds the folder while it reads
+  Meta, so an hourly run behind a paced daily load can end with "busy" and is started again by the scheduler.
+

@@ -4,23 +4,31 @@ runs against ``decision_world.Graph``, so paging and errors are tested where the
 from __future__ import annotations
 
 import json
+import threading
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from omw.pacing import MetaPacer
+from omw.pacing import AnsweredStop, MetaPacer, PacerStop
 from omw.pipelines.meta_ads import main
-from omw.pipelines.meta_decision import Held, Task, reach, tasks_of
+from omw.pipelines.meta_decision import Held, Task, _load, reach, tasks_of, within_budget
+from omw.pipelines.pending import PipelineBusyError, alone
 from omw.sources.meta_ads import decision
 from omw.sources.meta_ads.decision import (
     DayPull,
     UnreadableAnswerError,
     conversions,
     pull_day,
+    report_rows,
+    shows_delivery,
     whole_day,
+    witness_record,
 )
 from omw.sources.meta_ads.decision_accounts import (
     DecisionAccount,
@@ -29,6 +37,7 @@ from omw.sources.meta_ads.decision_accounts import (
     describe_account,
     last_whole_day,
 )
+from omw.sources.meta_ads.finality import is_final
 from omw.sources.meta_ads.helpers import JobPolling
 from omw.sources.meta_ads.settings import AD_STATUSES, CAMPAIGN_STATUSES
 from omw.sources.meta_ads.source import account_timezone
@@ -178,16 +187,183 @@ def test_link_clicks_found_in_the_actions_alone_are_delivery_too() -> None:
     assert record["whole"] and record["link_clicks"] == 2 and record["delivery_seen"]
 
 
-def test_a_day_without_an_answer_is_not_empty_when_another_report_shows_activity() -> None:
-    record = _record(Graph([]), elsewhere=True)
-    assert not record["whole"] and record["delivery_seen"] and "campaigns shows" in record["problem"]
-    assert _record(Graph(WORLD), elsewhere=True)["whole"]
+def test_an_empty_answer_is_stored_as_it_came_and_a_witness_stands_against_it() -> None:
+    """Whether it is believed is the view's to say, from every row of the day (integration tests)."""
+    record = _record(Graph([]))
+    assert record["whole"] and not record["delivery_seen"] and not record["witness"]
+    seen = witness_record(ACCOUNT_ID, D1, EVENT, NOON)
+    assert seen["witness"] and seen["delivery_seen"] and not seen["whole"] and not seen["confirmed_empty"]
+    assert set(seen) == set(record) and seen["pull_id"] != record["pull_id"]
 
 
 def test_only_an_empty_answer_confirms_what_somebody_found_empty() -> None:
-    assert _record(Graph([]), elsewhere=True, confirmed=True)["confirmed_empty"]
+    assert _record(Graph([]), confirmed=True)["confirmed_empty"]
     for graph in (Graph(WORLD), Graph([], failed_on=(D1, "ad"))):
         assert not _record(graph, confirmed=True)["confirmed_empty"]
+
+
+def _row(**fields: Any) -> dict[str, Any]:
+    day = D1.isoformat()
+    return {
+        "account_id": ACCOUNT_ID,
+        "date_start": day,
+        "date_stop": day,
+        "spend": "0",
+        "impressions": "0",
+        **fields,
+    }
+
+
+def test_a_conversion_that_cannot_be_counted_is_still_a_sign_of_delivery() -> None:
+    """One window says one, the window that must hold it is missing."""
+    odd = _row(actions=[{"action_type": EVENT, "1d_click": "1", "1d_view": "0"}])
+    with pytest.raises(UnreadableAnswerError):
+        conversions(odd, EVENT)
+    assert shows_delivery([odd], ACCOUNT_ID, D1, EVENT)
+    assert shows_delivery([_row(actions=[{"action_type": "link_click", "value": 2}])], ACCOUNT_ID, D1, EVENT)
+    for quiet in (
+        _row(),
+        _row(actions=[{"action_type": TWIN, "7d_click": "3"}]),  # another event is no word of this one
+        _row(actions=[{"action_type": EVENT, "7d_click": "0", "1d_view": "?"}]),
+        _row(actions="lost", spend=None, impressions=True),
+        {**odd, "account_id": "9"},
+        {**odd, "date_stop": "2026-10-02"},
+    ):
+        assert not shows_delivery([quiet], ACCOUNT_ID, D1, EVENT)
+
+
+class _Pages:
+    def __init__(self, *bodies: Any) -> None:
+        self.bodies = list(bodies)
+
+    def call(self, *_: Any, **__: Any) -> Any:
+        body = self.bodies.pop(0)
+        if isinstance(body, Exception):
+            raise body
+        return SimpleNamespace(json=lambda: body)
+
+
+def test_the_readable_rows_of_a_broken_page_are_heard_before_it_is_refused() -> None:
+    """The day of creation and the parts of a long read."""
+    good, heard = _row(actions=[{"action_type": EVENT, "7d_click": "1"}]), []
+    with pytest.raises(UnreadableAnswerError):
+        report_rows(_Pages({"data": [good, "broken"]}), "run", 100, heard.append)
+    assert heard == [[good]]
+    with pytest.raises(UnreadableAnswerError):
+        report_rows(_Pages({"data": "none"}), "run", 100, heard.append)
+    assert heard == [[good], []]
+
+
+def _stopped_on(body: Any) -> AnsweredStop:
+    return AnsweredStop(PacerStop("limit", 99.0, "the limit is close"), SimpleNamespace(json=lambda: body))  # type: ignore[arg-type]
+
+
+def _account_that(get_insights: Any) -> Any:
+    api = SimpleNamespace(get_insights=get_insights, get_api=lambda: None)
+    return SimpleNamespace(
+        api=api, account_id=ACCOUNT_ID, event=EVENT, currency="USD", timezone_name="UTC", created=None
+    )
+
+
+def _job_that(answer: Any) -> Any:
+    def api_get() -> Any:
+        raise answer
+
+    return lambda **_: SimpleNamespace(api_get=api_get)
+
+
+def test_a_report_that_failed_is_known_even_when_the_pacer_stops_on_that_answer() -> None:
+    """Before, the day kept its earlier answer."""
+    failed = _stopped_on({"id": "1", "async_status": "Job Failed", "async_percent_completion": 0})
+    pull = pull_day(_account_that(_job_that(failed)), D1, 100, JobPolling(), lambda _: None, lambda: NOON)
+    assert pull is not None and not pull.record["whole"] and "Job Failed" in pull.record["problem"]
+    for nothing_known in (
+        _stopped_on({"id": "1", "async_status": "Job Running", "async_percent_completion": 50}),
+        _stopped_on("no report"),
+        PacerStop("limit", 99.0, "before any answer"),
+    ):
+        account = _account_that(_job_that(nothing_known))
+        assert pull_day(account, D1, 100, JobPolling(), lambda _: None, lambda: NOON) is None
+
+
+def test_a_pull_says_when_it_began_and_when_it_ended() -> None:
+    """The view orders a confirmation by these two, so they must be the pull's own."""
+    ticks = iter(NOON + timedelta(seconds=n) for n in range(100))
+    account = _account(Graph(WORLD))
+    pull = pull_day(account, D1, 100, JobPolling(), lambda _: None, lambda: next(ticks))
+    assert pull is not None and pull.record["pulled_at"] == NOON and pull.record["finished_at"] > NOON
+
+
+def _answers(account: Any = (), campaigns: Any = (), ads: Any = ()) -> dict[Any, list[dict[str, Any]]]:
+    return {"account": list(account), "campaign": list(campaigns), "ad": list(ads)}
+
+
+def test_an_account_total_of_nothing_above_a_campaign_that_delivered_is_no_answer() -> None:
+    """Forty cents and one impression are inside every tolerance."""
+    small = {"spend": "0.40", "impressions": "1"}
+    campaign = _row(campaign_id="c", **small)
+    ad = _row(campaign_id="c", adset_id="s", ad_id="a", **small)
+    with pytest.raises(UnreadableAnswerError, match="total is nothing"):
+        whole_day(ACCOUNT_ID, D1, EVENT, _answers([_row()], [campaign], [ad]))
+    with pytest.raises(UnreadableAnswerError, match="shows nothing and one of its ads"):
+        whole_day(ACCOUNT_ID, D1, EVENT, _answers([_row()], [_row(campaign_id="c")], [ad]))
+    assert not whole_day(ACCOUNT_ID, D1, EVENT, _answers([_row()], [_row(campaign_id="c")])).delivered
+    assert whole_day(ACCOUNT_ID, D1, EVENT, _answers([_row(**small)], [campaign], [ad])).delivered
+
+
+def test_the_last_word_on_a_day_is_by_the_accounts_own_calendar() -> None:
+    """A quarter past three in the morning UTC is the evening before in Los Angeles."""
+    day, read = date(2026, 10, 1), datetime(2026, 10, 30, 3, 15, tzinfo=UTC)
+    assert is_final(day, read, "UTC") and not is_final(day, read, "America/Los_Angeles")
+    assert is_final(day, read + timedelta(hours=4), "America/Los_Angeles")
+    assert is_final(day, read.replace(tzinfo=None), "UTC")  # a time without a zone is UTC
+    assert Held(True, EVENT, read, "America/Los_Angeles").last_word(day) is False
+
+
+def test_a_load_that_did_not_carry_its_rows_is_made_again_and_never_passes_in_silence() -> None:
+    """``pipeline.run`` loads a package another run left, and not what it was given."""
+
+    class Pipeline:
+        has_pending_data = False
+
+        def __init__(self, reads_from: int) -> None:
+            self.runs, self.reads_from, self.got = 0, reads_from, []
+
+        def run(self, source: Any) -> None:
+            self.runs += 1
+            if self.runs >= self.reads_from:
+                self.got += [row for resource in source.resources.values() for row in resource]
+
+    rows = [witness_record(ACCOUNT_ID, D1, EVENT, NOON)]
+    third = Pipeline(reads_from=3)
+    _load(third, iter(rows))  # type: ignore[arg-type]
+    assert third.runs == 3 and [row["pull_id"] for row in third.got if row] == [rows[0]["pull_id"]]
+    never = Pipeline(reads_from=99)
+    with pytest.raises(RuntimeError, match="another run's package"):
+        _load(never, iter(rows))  # type: ignore[arg-type]
+    assert never.runs == 3
+
+
+def test_one_run_at_a_time_has_the_folder_and_nobody_waits_for_ever(tmp_path: Path) -> None:
+    pipeline = SimpleNamespace(working_dir=str(tmp_path / "meta_ads"))
+    order: list[str] = []
+    with alone(pipeline):  # type: ignore[arg-type]
+        with alone(pipeline):  # type: ignore[arg-type]
+            order.append("inside itself")
+
+        def other() -> None:
+            try:
+                with alone(pipeline, wait_seconds=0.2):  # type: ignore[arg-type]
+                    order.append("other got in")
+            except PipelineBusyError:
+                order.append("other gave up")
+
+        waiting = threading.Thread(target=other)
+        waiting.start()
+        waiting.join()
+    with alone(pipeline, wait_seconds=0.2):  # type: ignore[arg-type]
+        order.append("free again")
+    assert order == ["inside itself", "other gave up", "free again"]
 
 
 def test_delivery_is_remembered_from_rows_that_cannot_be_used() -> None:
@@ -424,9 +600,16 @@ def test_old_days_that_cannot_be_used_are_tried_again_a_few_at_a_time() -> None:
     held = {
         date(2026, 3, d): Held(False, EVENT, datetime(2026, 10, 1, d, tzinfo=UTC)) for d in range(20, 0, -1)
     }
-    daily = [t.day for t in tasks_of(account, held, last, last, again=True)]
-    assert daily == [*(date(2026, 3, d) for d in range(1, 8)), last]  # the longest untried ones
-    assert len(tasks_of(account, held, last, last, again=False)) == 21
+    run = lambda tasks, backfill=False: sorted(t.day for t in within_budget(tasks, backfill))  # noqa: E731
+    assert run(tasks_of(account, held, last, last, again=True)) == [
+        *(date(2026, 3, d) for d in range(1, 8)),  # the longest untried ones
+        last,
+    ]
+    assert len(run(tasks_of(account, held, last, last, again=False), backfill=True)) == 21
+    # the budget is the run's, over all its accounts, not each account's
+    other = replace(account, account_id="300000000000002")
+    both = [*tasks_of(account, held, last, last, again=True), *tasks_of(other, held, last, last, again=True)]
+    assert len(run(both)) == 7 + 2 and len({t.account.account_id for t in within_budget(both, False)}) == 2
 
 
 def test_a_day_is_read_once_more_when_meta_has_stopped_changing_it() -> None:
@@ -436,16 +619,29 @@ def test_a_day_is_read_once_more_when_meta_has_stopped_changing_it() -> None:
     held = {date(2026, 9, d): Held(True, EVENT, early) for d in range(1, 13)}
     held[date(2026, 9, 1)] = Held(True, EVENT, datetime(2026, 9, 30, tzinfo=UTC))
     held[date(2026, 9, 2)] = Held(True, EVENT, datetime(2026, 9, 30, tzinfo=UTC))
-    daily = [t.day for t in tasks_of(account, held, last, last, again=True)]
-    assert daily == [*(date(2026, 9, d) for d in range(2, 9)), last]
-    older = {date(2026, 8, d): Held(True, EVENT, datetime(2026, 9, 10, tzinfo=UTC)) for d in range(20, 26)}
-    few = [t.day for t in tasks_of(account, {**held, **older}, last, last, again=True)]
-    assert few == [*older, date(2026, 9, 3), last] and len(older) == 6  # the longest unread, seven in all
-    fill = [t.day for t in tasks_of(account, held, date(2026, 9, 1), date(2026, 9, 12), again=False)]
+    run = lambda tasks, backfill=False: sorted(t.day for t in within_budget(tasks, backfill))  # noqa: E731
+    assert run(tasks_of(account, held, last, last, again=True)) == [
+        *(date(2026, 9, d) for d in range(2, 9)),
+        last,
+    ]
+    older = {date(2026, 8, d): Held(True, EVENT, datetime(2026, 9, 10, tzinfo=UTC)) for d in range(1, 26)}
+    few = run(tasks_of(account, {**held, **older}, last, last, again=True))
+    # the first twelve of August had their last read on 10 September; of the rest, the seven longest unread
+    assert few == [*(date(2026, 8, d) for d in range(13, 20)), last]
+    fill = run(tasks_of(account, held, date(2026, 9, 1), date(2026, 9, 12), again=False), backfill=True)
     assert fill == []  # on 13 September none of them is old enough
-    assert min(t.day for t in tasks_of(account, held, date(2026, 9, 9), last, again=False)) == date(
-        2026, 9, 2
-    )
+    # a backfill reads the days it names, and of the others seven like any run
+    since = date(2026, 9, 5)
+    back = run(tasks_of(account, {**held, **older}, since, last, again=False), backfill=True)
+    alone_ = run(tasks_of(account, held, since, last, again=False), backfill=True)
+    assert len(set(alone_)) == len(alone_) and len(set(back)) == len(back)  # named and due: one task
+    named = [d for d in back if d >= since]
+    assert [d for d in named if d in held] == [
+        date(2026, 9, d) for d in range(5, 9)
+    ]  # due for their last read
+    assert [d for d in back if d < since] == [date(2026, 8, d) for d in range(13, 20)] and len(
+        named
+    ) == 4 + 24
 
 
 @pytest.mark.parametrize(

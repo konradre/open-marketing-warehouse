@@ -27,7 +27,7 @@ from facebook_business.exceptions import FacebookRequestError
 
 from omw.pacing import AnsweredStop, PacerStop
 from omw.sources.meta_ads.decision_accounts import DecisionAccount
-from omw.sources.meta_ads.helpers import InsightsJobError, JobPolling, wait_for_job
+from omw.sources.meta_ads.helpers import FAILED_STATUSES, InsightsJobError, JobPolling, wait_for_job
 from omw.sources.meta_ads.settings import AD_STATUSES, CAMPAIGN_STATUSES
 from omw.sources.search_console.grains import column
 
@@ -123,6 +123,8 @@ def report_rows(
             raise
         page = body.get("data") if isinstance(body, dict) else None
         if not isinstance(page, list) or not all(isinstance(row, dict) for row in page):
+            # What its readable rows say is known all the same: one may be the only word of a conversion.
+            received([row for row in page if isinstance(row, dict)] if isinstance(page, list) else [])
             raise UnreadableAnswerError("a page has no list of rows")
         received(page)
         rows += page
@@ -148,22 +150,37 @@ def _answered(stop: AnsweredStop) -> list[Mapping[str, Any]]:
 
 
 def shows_delivery(rows: Iterable[Mapping[str, Any]], account_id: str, day: date, event: str) -> bool:
-    """Something was shown, paid for, clicked or converted, as far as these rows are of this account and day
-    and can be read at all. A row that is about something else says nothing about it."""
+    """Something was shown, paid for, clicked or converted, as far as these rows are of this account and day.
+    A row that is about something else says nothing about it.
 
-    def some(read: Callable[[], Any]) -> bool:
-        try:
-            return bool(read())
-        except UnreadableAnswerError:
+    This looks for any one number above zero, and needs nothing else of the row to make sense: an answer that
+    cannot be read as an exact count (an event with one of its windows missing, or with windows that
+    contradict each other) still says that there was something. So a day is never called empty after an
+    answer that named a conversion."""
+
+    def above_zero(value: Any) -> bool:
+        if isinstance(value, bool) or not isinstance(value, (str, int, float, Decimal)):
             return False
+        try:
+            number = Decimal(str(value))
+        except InvalidOperation:
+            return False
+        return number.is_finite() and number > 0
+
+    def acted(row: Mapping[str, Any]) -> bool:
+        actions = row.get("actions")
+        return any(
+            isinstance(action, Mapping)
+            and action.get("action_type") in (event, "link_click")
+            and any(above_zero(value) for name, value in action.items() if name != "action_type")
+            for action in (actions if isinstance(actions, list) else ())
+        )
 
     return any(
         _is_of(row, account_id, day)
         and (
-            some(lambda row=row: _number(row, "spend") > 0)  # type: ignore[misc]
-            or some(lambda row=row: _number(row, "impressions") > 0)  # type: ignore[misc]
-            or some(lambda row=row: _link_clicks(row) > 0)  # type: ignore[misc]
-            or some(lambda row=row: sum(conversions(row, event)) > 0)  # type: ignore[misc]
+            any(above_zero(row.get(name)) for name in ("spend", "impressions", "inline_link_clicks"))
+            or acted(row)
         )
         for row in rows
     )
@@ -306,7 +323,9 @@ class WholeDay:
 
     @property
     def delivered(self) -> bool:
-        return self.total != Measures()
+        """At any of the three grains: ``whole_day`` refuses a total of nothing above parts that show
+        something."""
+        return any(m != Measures() for m in (self.total, *self.campaigns.values(), *self.ads.values()))
 
 
 def whole_day(
@@ -329,9 +348,16 @@ def whole_day(
         raise UnreadableAnswerError(f"there are ads of campaign {stray[0]} and no campaign {stray[0]}")
     if not _agree(total, _sum(campaigns.values())):
         raise UnreadableAnswerError("the campaigns do not add up to the account")
+    if total == Measures() and any(m != Measures() for m in campaigns.values()):
+        raise UnreadableAnswerError("the account's total is nothing and a campaign shows delivery")
     for (campaign,), own in sorted(campaigns.items()):
-        if not _agree(own, _sum(m for ids, m in ads.items() if ids[0] == campaign)):
+        below = [m for ids, m in ads.items() if ids[0] == campaign]
+        if not _agree(own, _sum(below)):
             raise UnreadableAnswerError(f"the ads of campaign {campaign} do not add up to it")
+        if own == Measures() and any(m != Measures() for m in below):
+            raise UnreadableAnswerError(
+                f"campaign {campaign} shows nothing and one of its ads shows delivery"
+            )
     return WholeDay(total, campaigns, ads)
 
 
@@ -363,15 +389,16 @@ def pull_day(
     polling: JobPolling,
     sleep: Callable[[float], None],
     now: Callable[[], datetime],
-    elsewhere: bool = False,
     confirmed: bool = False,
 ) -> DayPull | None:
     """One pull of one day as the row to store. ``None``: the pacer stopped the pull before it had read
-    anything, so nothing is known that was not known before.
+    anything, so nothing is known that was not known before. A report that Meta says has failed is something
+    read, also when that answer is the one the pacer stopped on.
 
-    ``elsewhere``: the ordinary report of the campaigns shows activity on this day. Three empty answers agree
-    with one another, so they are not believed against it. ``confirmed``: somebody looked at Meta and found
-    the day empty; then an empty answer is believed, whatever was seen before."""
+    ``confirmed``: somebody looked at Meta and found the day empty; then an empty answer is believed,
+    whatever was seen before. Whether an empty answer is believed otherwise is not decided here: the view
+    holds it against every pull of the day and against what the report of the campaigns showed
+    (``witness_record``)."""
     started = now()
     answers: dict[Grain, list[dict[str, Any]]] = {}
     found: WholeDay | None = None
@@ -387,15 +414,13 @@ def pull_day(
             job = wait_for_job(job, polling, sleep)
             answers[grain] = report_rows(account.api.get_api(), job["id"], page_size, received)
         found = whole_day(account.account_id, day, account.event, answers)
-        if elsewhere and not confirmed and not found.delivered:
-            found, delivered = None, [True]
-            problem = (
-                "Meta answers that nothing was delivered, and the report of the campaigns shows activity"
-            )
+        if not found.delivered and any(delivered):
+            found, problem = None, "the answer adds up to nothing and one of its rows shows delivery"
     except PacerStop as stop:
-        if not delivered:
+        failed = _failed_report(stop)
+        if not delivered and not failed:
             return None
-        problem = f"the pull was stopped: {stop.detail}"
+        problem = failed or f"the pull was stopped: {stop.detail}"
     except UnreadableAnswerError as error:
         problem = str(error)
     except Exception as error:  # noqa: BLE001 - whatever broke the pull, the day must not keep an older answer
@@ -404,8 +429,54 @@ def pull_day(
         log.error("meta_ads decision data for %s on %s: %s", account.account_id, day, problem)
     record = _record(account, day, found, problem, any(delivered))
     record |= {"pulled_at": started, "finished_at": now()}
-    record["confirmed_empty"] = confirmed and found is not None and not found.delivered
+    record["confirmed_empty"] = confirmed and found is not None and not found.delivered and not any(delivered)
     return DayPull(record, account_failed)
+
+
+def _failed_report(stop: PacerStop) -> str:
+    """The pacer stopped on an answer, and the answer is that a report has failed: then the day's last pull
+    is known to have failed, like one that was not stopped."""
+    if not isinstance(stop, AnsweredStop):
+        return ""
+    try:
+        body = stop.response.json()
+    except ValueError:
+        return ""
+    status = body.get("async_status") if isinstance(body, dict) else None
+    return (
+        f"a report ended with status {status!r}, and the pull was stopped"
+        if status in FAILED_STATUSES
+        else ""
+    )
+
+
+def witness_record(account_id: str, day: date, event: str, at: datetime) -> dict[str, Any]:
+    """A row that is no pull: the ordinary report of the campaigns showed activity on this day. It is stored
+    before that report is replaced, so the word of it is never lost. It never is the day's newest pull;
+    it stands against every empty answer for the day, like a pull that saw delivery."""
+    return {
+        "source": SOURCE,
+        "report": DECISION_TABLE,
+        "account_id": account_id,
+        "date": day,
+        "event": event,
+        "currency": "",
+        "timezone": "",
+        "account_created": date(1970, 1, 1),
+        "pull_id": uuid4().hex,
+        "whole": False,
+        "witness": True,
+        "problem": "the report of the campaigns shows activity",
+        "delivery_seen": True,
+        "confirmed_empty": False,
+        "pulled_at": at,
+        "finished_at": at,
+        **{name: Decimal(0) if name == "spend" else 0 for name in MEASURES},
+        "campaign_rows": 0,
+        "ad_rows": 0,
+        "campaigns": "[]",
+        "ads": "[]",
+    }
 
 
 def _packed(rows: Mapping[tuple[str, ...], Measures]) -> str:
@@ -438,6 +509,7 @@ def _record(
         "account_created": account.created or date(1970, 1, 1),
         "pull_id": uuid4().hex,
         "whole": found is not None,
+        "witness": False,
         "problem": problem,
         "delivery_seen": delivered,
         **{name: getattr(held.total, name) for name in MEASURES},
@@ -457,6 +529,7 @@ def day_columns() -> dict[str, TColumnSchema]:
         "pulled_at": column("timestamp"),
         "finished_at": column("timestamp"),
         "whole": column("bool"),
+        "witness": column("bool"),
         "delivery_seen": column("bool"),
         "confirmed_empty": column("bool"),
         **{name: column("decimal" if name == "spend" else "bigint") for name in MEASURES},

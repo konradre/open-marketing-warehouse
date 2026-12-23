@@ -32,8 +32,13 @@ Everything one pull can show is checked before its row is written. A pull that f
 | Every announced page was read, an empty one in between included, and the report ends | The SDK's cursor stops at an empty page |
 
 **Three empty answers agree with one another**, so an empty day needs more than that. It is not usable when:
-- any pull ever showed delivery on it: an impression, spend, a link click or a conversion, on a row of this account and this day. A pull that broke off counts from its first page, also when the pacer stopped it on a good answer; or
-- the ordinary report of the campaigns shows any activity on it, before or after the run that pulls the day has loaded that report anew. Such a pull is stored as not whole and remembers the delivery.
+- any pull ever showed delivery on it: an impression, spend, a link click or a conversion, on a row of this account and this day. One number above zero is enough, also in an answer that cannot be read as an exact count (an event with a window missing), and
+  in the readable rows of a page that is otherwise broken. A pull that broke off counts from its first page, also when the pacer stopped it on a good answer; or
+- the ordinary report of the campaigns shows on it what this data counts: an impression, spend, a link click or the account's own event. **That word is stored as a row of its own, a witness, before the run replaces the report** (`witness_activity`), and again by every decision run.
+  So it outlives the replacement, a failed pull and a stopped run, and it reaches any day, however old and however final its pull: the view holds every empty answer for that day to be unknown, and the day is pulled again like any other that cannot be used.
+  A witness is never a day's newest pull; a day only a witness knows was never pulled.
+
+An answer whose account total is nothing while a campaign or an ad shows something is no answer, however small the difference: the tolerances compare numbers, not their absence. So nobody can confirm a day as empty on it.
 
 What is asked for:
 
@@ -51,7 +56,7 @@ So the spend that earned a conversion may lie up to seven days before it, and a 
 
 The newest pull of a day counts, whether or not it worked. If the platform corrected a day and the pull that saw the correction broke off, the
 earlier numbers may be wrong, so they are not shown again until a pull succeeds. Two cases keep the earlier pull: the pacer stopped the
-new one before Meta had answered with anything, and the process died before its load. Nothing is stored then that contradicts it, but it grows old, and the check says so. The pacer may also stop on an answer that was fine but came
+new one before Meta had answered with anything, and the process died before its load. (An answer that a report has failed is an answer, also when it is the one the pacer stops on: that day is unknown.) Nothing is stored then that contradicts it, but it grows old, and the check says so. The pacer may also stop on an answer that was fine but came
 close to the limit: it is read, and the day is unknown until it is pulled again.
 
 | What went wrong | What follows |
@@ -64,7 +69,14 @@ close to the limit: it is read, and the day is unknown until it is pulled again.
 Days nobody has pulled come first, the newest of them leading. Then the usable ones, the longest unread first. Days that cannot be used come last, so one that never works does not hold up the rest: a scheduled run tries the seven of
 them that waited longest, however old they are, and a backfill tries all.
 
-**The last word on a day.** Meta changes a day for 28 days, and the daily and weekly runs read it again meanwhile. Their last read may still be too early, or may have failed to come. So a day is read once more after those 28 days, by any run, seven per run at most.
+**The last word on a day.** Meta changes a day for 28 days, and the daily and weekly runs read it again meanwhile. Their last read may still be too early, or may have failed to come. So a day is read once more after those 28 days, counted
+**by the account's own calendar** (`finality.is_final`, the one rule for the loader, the check and the reader): a read at three in the morning UTC is still the evening before in Los Angeles.
+
+**The budget is the run's, not the account's.** Over all its accounts together one run takes, besides its windows, the seven unusable older days that waited longest and the seven days that waited longest for their last read: 14 days, 42 report jobs at most.
+A backfill tries every unusable day, and reads every day **that it names** that is due for its last read; of the days before `--since` it takes seven like any run. That is how a long gap is caught up: `decision --since <first day of the gap>`.
+
+**Two runs of this source share one working folder.** A package one of them has extracted and not loaded is taken by the other's load, which then returns without its own rows. So each load holds the folder alone (`pending.alone`, up to 30 minutes of waiting, then an error
+the scheduler retries; the ordinary daily load holds it for as long as it reads Meta, so behind a daily load that is being paced an hourly run can end that way), a decision run asks Meta first and holds the folder only for the load itself, every load is checked to have carried its rows and made again if not, and every pull is checked to be stored.
 
 ## Reading it safely
 
@@ -75,10 +87,12 @@ them that waited longest, however old they are, and a backfill tries all.
 2. Read `_campaigns` and `_ads` in pages with a fixed order, each page under the row limit of your user. The `agent` profile cuts a longer result off without an error.
 3. Read `_days` again. It must be the same, every row must carry the `pull_id` of its day, and every whole day must have exactly `campaign_rows` and `ad_rows` rows.
    If not, a new pull arrived or the read was cut short: start again. A pull that is on its way needs no flag: a day is one row, so you get the pull before it or the pull after it, never a part of either.
-4. The account's currency, time zone and day of creation must be the same over the whole range. The reader refuses a range in which they changed. Meta leaves the day of creation out at times; one pull that has it is enough.
+4. The account's currency, time zone and day of creation are the account's, not the range's. The view compares them over **all** its days, each as its newest pull has it (`conflict`); while they disagree no day of the account is whole, the reader refuses every range,
+   and `decision --since` pulls the days again. The day of creation is what the newest pull that knows it says, whichever day that pull was of: Meta leaves it out at times, and one pull that has it is enough for every range.
+5. `final` names the usable days whose pull was the last word. Any other usable day may still be restated.
 
-The `agent` user has 1,000 queries an hour for everything. The reader never asks more than 200: read a long history of a large account in parts, then ask `read_pulls` for the whole range and
-compare it with the `pulls` of the parts. If they differ, something came in between: read again.
+The `agent` user has 1,000 queries an hour for everything. The reader never asks more than 200: read a long history of a large account in parts, then call `verify_parts` with all of them. It checks that the parts are of one account and event, agree on its
+currency, time zone and day of creation, and that each range still holds exactly the pulls its part was read from. If not, something came in between: read again.
 
 On a usable day, an ad without a row delivered nothing.
 
@@ -87,12 +101,13 @@ On a usable day, an ad without a row delivered nothing.
 ## The check
 
 `decision_data` starts from the configured accounts. One without any day yet is a warning: it was made today, or its first run is still to come. An account that cannot be read ends its run with an error. A day is due once it has been over in the account's own zone for as
-long as the source's freshness budget. It fails for a day that is not whole, was counted for another event, or is one that the daily or the weekly run should have read again and did not (a day later than that budget).
-It warns when older days cannot be used, carry another event, or were not read again within a week after Meta stopped changing them, because whoever needs the whole history then knows nothing, and when the last 28 days show link clicks and no conversion: then the event's name is probably wrong.
+long as the source's freshness budget. It fails for a day that is not whole, was counted for another event, or is one that should have been read again and was not (a day later than that budget): by the daily run in its first week, by the weekly one after, and then once more for the last word.
+**A day that looks whole and was not read again in time fails at any age, until a read comes:** its figures are old, and nothing else shows that to whoever reads them. After a long outage that can be many days; a backfill from the first of them clears it. It fails while the account's days disagree (above).
+It warns when older days cannot be used or carry another event, because whoever needs the whole history then knows nothing, and when the last 28 days show link clicks and no conversion: then the event's name is probably wrong.
 Taking an account out of the setting ends its pulls and its check. What was stored stays.
 
 ## Cost
 
-Three report jobs per account and day: 21 for the daily window, 84 for the weekly one. A backfill needs three per missing day, in loads of 28
-days; the pacer may stop it, and the same command goes on from there. One day in memory at a time; 5,000 ads make a row of about 300 KB before compression.
+Three report jobs per account and day: 21 for the daily window, 84 for the weekly one, and up to 42 more per run for older days (above). A backfill needs three per missing day, in loads of 28
+days; the pacer may stop it, and the same command goes on from there. One load of 28 days in memory at a time; 5,000 ads make a day of about 300 KB before compression.
 Meta reports 37 months back; an older account's first days cannot be had, and the run says so.
