@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from omw.checks.results import CheckResult, Status, Warehouse
 from omw.pipelines.instants import instant
 from omw.sources.meta_ads.cadences import CADENCES
-from omw.sources.meta_ads.decision import configured_events, last_whole_day
+from omw.sources.meta_ads.decision_accounts import configured_events, last_whole_day
 
 VIEW = "marts.meta_ads_decision_days"
 SOURCE = "meta_ads"
@@ -52,47 +52,47 @@ def _check(
 ) -> CheckResult:
     # account ids are digits, but they come from a configuration file: quoted as a literal all the same
     mine = "account_id = " + _text(account_id)
-    ((pulls, first, created, timezone, other),) = client.query(
-        f"SELECT count(), min(date), max(account_created), argMax(timezone, pulled_at), "
-        f"countIf(event != {_text(event)}) FROM {VIEW} WHERE {mine}"
-    ).result_rows
-    if not pulls:
-        return _result(account_id, Status.FAIL, 0, 0, "no decision data was ever pulled")
-    deadline = now.astimezone(UTC) - timedelta(hours=budget_hours)
-    last = last_whole_day(ZoneInfo(timezone), deadline)
-    start = max(first, created, last - timedelta(days=window_days - 1))
     rows = client.query(
-        f"SELECT date, whole, reason, event, link_clicks, conversions, pulled_at FROM {VIEW} "
-        f"WHERE {mine} AND date BETWEEN '{start}' AND '{max(last, start)}'"
+        f"SELECT date, whole, reason, event, link_clicks, conversions, pulled_at, timezone, account_created "
+        f"FROM {VIEW} WHERE {mine} ORDER BY date"
     ).result_rows
-    # Every daily run reads the last days again. One it did not reach keeps old figures and still looks whole.
-    again_from = last - timedelta(days=CADENCES["daily"] - 1)
-    read_since = deadline - timedelta(days=1)
+    if not rows:
+        return _result(account_id, Status.FAIL, 0, 0, "no decision data was ever pulled")
+    newest = max(rows, key=lambda row: instant(row[6]))
+    deadline = now.astimezone(UTC) - timedelta(hours=budget_hours)
+    last = last_whole_day(ZoneInfo(newest[7]), deadline)
+    # Meta restates a day for 28 days. The daily run reads the last seven again and the weekly one all of
+    # them. A day that was not reached keeps old figures and still looks whole.
+    again = {name: timedelta(days=every) for name, every in (("daily", 1), ("weekly", 7))}
     good: dict[date, Any] = {}
     why: dict[date, str] = {}
     for row in rows:
-        day, is_whole, reason, counted, _, _, pulled_at = row
+        day, is_whole, reason, counted, _, _, pulled_at, _, _ = row
+        age = (last - day).days
+        every = again["daily" if age < CADENCES["daily"] else "weekly"]
         if not is_whole:
             why[day] = reason
         elif counted != event:
             why[day] = f"counted for {counted}, not {event}"
-        elif day >= again_from and instant(pulled_at) < read_since:
+        elif age < window_days and instant(pulled_at) < deadline - every:
             why[day] = f"not read again since {instant(pulled_at):%Y-%m-%d %H:%M} UTC"
         else:
             good[day] = row
+    start = max(rows[0][0], newest[8], last - timedelta(days=window_days - 1))
     due = [start + timedelta(days=n) for n in range(max((last - start).days + 1, 0))]
     off = [day for day in due if day not in good]
     if off:
         named = ", ".join(str(day) for day in off[-3:])
         detail = f"{len(off)} day(s) not usable, the last {named}: {why.get(off[-1], 'never pulled')}"
         return _result(account_id, Status.FAIL, len(due) - len(off), len(due), detail)
-    if other:
+    older = sorted(day for day in why if day < start)
+    if older:
         detail = (
-            f"{other} older day(s) are counted for another event than {event!r}: nothing that needs the "
-            f"whole history can be decided until `decision --since {first}` has pulled them again"
+            f"{len(older)} older day(s) not usable, the last {older[-1]}: {why[older[-1]]}. Until "
+            f"`decision --since {older[0]}` has pulled them, nothing that needs the whole history is known"
         )
         return _result(account_id, Status.WARN, len(due), len(due), detail)
-    clicks, seen = (sum(int(row[n]) for row in good.values()) for n in (4, 5))
+    clicks, seen = (sum(int(row[n]) for day, row in good.items() if day >= start) for n in (4, 5))
     if clicks and not seen:  # a name nobody reports reads as an ad that never converts
         detail = (
             f"{clicks} link clicks since {start} and no conversion of {event!r}: check the name of the event"

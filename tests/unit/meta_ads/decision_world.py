@@ -68,6 +68,8 @@ class Graph:
     same_cursor: bool = False
     endless: bool = False
     """Every page is empty and announces another, each with a cursor of its own."""
+    near_limit: tuple[date, str] | None = None
+    """(day, grain) whose first page is answered well, with headers that say the limit is all but reached."""
     limited_page: int | None = None
     """The page of any report whose request Meta refuses with a rate-limit error."""
     calls: list[tuple[str, str]] = field(default_factory=list)
@@ -89,7 +91,10 @@ class Graph:
         if node in self.runs and edge == "insights":
             if str(params.get("after") or "0:0").startswith(f"{self.limited_page}:"):
                 return RATE_LIMIT
-            return 200, self._page(self.runs[node][2], params)
+            page = self._page(self.runs[node][2], params)
+            if self.near_limit == (date.fromisoformat(self.runs[node][1]), self.runs[node][0]):
+                return 200, page, {"x-app-usage": json.dumps({"call_count": 97, "total_time": 97})}
+            return 200, page
         return 404, {"error": {"code": 803, "message": f"unknown {call.path}"}}
 
     def _facts(self, fields: Sequence[str]) -> dict[str, Any]:
@@ -157,7 +162,9 @@ class Graph:
         actions = []
         if total["inline_link_clicks"]:
             clicks = str(total["inline_link_clicks"])
-            actions.append({"action_type": "link_click", "value": clicks, "7d_click": clicks})
+            actions.append(
+                {"action_type": "link_click", "value": clicks, "1d_click": clicks, "7d_click": clicks}
+            )
         if total["clicked"] or total["viewed"]:
             parts = {"7d_click": total["clicked"], "1d_view": total["viewed"]}
             asked = params.get("action_attribution_windows", [])

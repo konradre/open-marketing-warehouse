@@ -17,18 +17,17 @@ import json
 import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta, tzinfo
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
 from uuid import uuid4
 
-import dlt
 from dlt.common.schema.typing import TColumnSchema
 from facebook_business.exceptions import FacebookRequestError
 
 from omw.pacing import PacerStop
-from omw.sources.ids import id_list
-from omw.sources.meta_ads.helpers import InsightsJobError, JobPolling, export, wait_for_job
+from omw.sources.meta_ads.decision_accounts import DecisionAccount
+from omw.sources.meta_ads.helpers import InsightsJobError, JobPolling, wait_for_job
 from omw.sources.meta_ads.settings import AD_STATUSES, CAMPAIGN_STATUSES
 from omw.sources.search_console.grains import column
 
@@ -37,11 +36,17 @@ log = logging.getLogger(__name__)
 Grain = Literal["account", "campaign", "ad"]
 GRAINS: tuple[Grain, ...] = ("account", "campaign", "ad")
 DECISION_TABLE = "decision_days"
+NOTES_TABLE = "decision_notes"
+"""What is known of a day besides its pulls: that another report shows delivery, or that somebody looked at
+Meta and found the day empty. The views weigh the notes and the pulls by time
+(``sql/20_meta_ads_marts_decision.sql``)."""
 SOURCE = "meta_ads"
 
 CLICK_WINDOW, VIEW_WINDOW = "7d_click", "1d_view"
+LINK_WINDOW = "1d_click"
 """Asked for and read by name. ``value`` follows each ad set's own attribution setting, so it is not one
-measure across an account."""
+measure across an account. ``LINK_WINDOW`` is the window of ``inline_link_clicks``, asked for as its
+witness."""
 
 IDS: dict[Grain, tuple[str, ...]] = {
     "account": (),
@@ -73,29 +78,6 @@ class Measures:
 MEASURES = ("spend", "impressions", "link_clicks", "conversions_click", "conversions_view")
 
 
-@dataclass(frozen=True)
-class DecisionAccount:
-    """An account as Meta describes it, and the one action type counted as its conversion."""
-
-    account_id: str
-    event: str
-    api: Any
-    """The SDK's ``AdAccount``."""
-    currency: str
-    timezone: tzinfo
-    timezone_name: str
-    created: date | None
-    """The day the account was made, in its own zone. Every day before it is known to hold nothing."""
-
-    def last_whole_day(self, now: datetime) -> date:
-        return last_whole_day(self.timezone, now)
-
-
-def last_whole_day(timezone: tzinfo, now: datetime) -> date:
-    """The newest day that is over in ``timezone``."""
-    return now.astimezone(timezone).date() - timedelta(days=1)
-
-
 def decision_params(grain: Grain, day: date, page_size: int) -> dict[str, Any]:
     """One day at one grain. Every status is named at the two lower grains, whatever the parent's status: an
     ad of a paused ad set has spent money too. ``action_report_time`` is left out because Meta ignores it
@@ -115,7 +97,7 @@ def decision_params(grain: Grain, day: date, page_size: int) -> dict[str, Any]:
         ],
         "time_range": {"since": day.isoformat(), "until": day.isoformat()},
         "time_increment": 1,
-        "action_attribution_windows": [CLICK_WINDOW, VIEW_WINDOW],
+        "action_attribution_windows": [LINK_WINDOW, CLICK_WINDOW, VIEW_WINDOW],
         "limit": page_size,
     }
     statuses = {"campaign": CAMPAIGN_STATUSES, "ad": AD_STATUSES}
@@ -127,7 +109,7 @@ def decision_params(grain: Grain, day: date, page_size: int) -> dict[str, Any]:
 
 
 def report_rows(
-    api: Any, run_id: str, page_size: int, received: Callable[[list[dict[str, Any]]], None]
+    api: Any, run_id: str, page_size: int, received: Callable[[Sequence[Mapping[str, Any]]], None]
 ) -> list[dict[str, Any]]:
     """Every row of a finished report. The SDK's own cursor ends at an empty page even when Meta says that
     more follows (which it may: https://developers.facebook.com/docs/graph-api/results/), so the pages are
@@ -137,7 +119,13 @@ def report_rows(
     after, seen = "", set[str]()
     for _ in range(MAX_PAGES):
         params = {"limit": page_size, **({"after": after} if after else {})}
-        body = api.call("GET", (run_id, "insights"), params=params).json()
+        try:
+            body = api.call("GET", (run_id, "insights"), params=params).json()
+        except PacerStop:
+            # The pacer also stops on an answer that was fine but came close to the limit, and then nobody
+            # sees what it said. It may have been a correction, so it counts as an answer.
+            received(())
+            raise
         page = body.get("data") if isinstance(body, dict) else None
         if not isinstance(page, list) or not all(isinstance(row, dict) for row in page):
             raise UnreadableAnswerError("a page has no list of rows")
@@ -155,16 +143,31 @@ def report_rows(
     raise UnreadableAnswerError(f"the report does not end within {MAX_PAGES} pages and {MAX_ROWS} rows")
 
 
-def shows_delivery(rows: Iterable[Mapping[str, Any]]) -> bool:
-    """Something was shown or paid for, as far as these rows can be read at all."""
-    for row in rows:
-        for name in ("spend", "impressions"):
-            try:
-                if _number(row, name) > 0:
-                    return True
-            except UnreadableAnswerError:
-                continue
-    return False
+def shows_delivery(rows: Iterable[Mapping[str, Any]], account_id: str, day: date, event: str) -> bool:
+    """Something was shown, paid for, clicked or converted, as far as these rows are of this account and day
+    and can be read at all. A row that is about something else says nothing about it."""
+
+    def some(read: Callable[[], Any]) -> bool:
+        try:
+            return bool(read())
+        except UnreadableAnswerError:
+            return False
+
+    return any(
+        _is_of(row, account_id, day)
+        and (
+            some(lambda row=row: _number(row, "spend") > 0)  # type: ignore[misc]
+            or some(lambda row=row: _number(row, "impressions") > 0)  # type: ignore[misc]
+            or some(lambda row=row: _number(row, "inline_link_clicks") > 0)  # type: ignore[misc]
+            or some(lambda row=row: sum(conversions(row, event)) > 0)  # type: ignore[misc]
+        )
+        for row in rows
+    )
+
+
+def _is_of(row: Mapping[str, Any], account_id: str, day: date) -> bool:
+    dates = row.get("date_start"), row.get("date_stop")
+    return str(row.get("account_id") or "") == account_id and dates == (day.isoformat(), day.isoformat())
 
 
 def _number(item: Mapping[str, Any], name: str) -> Decimal:
@@ -222,12 +225,17 @@ def conversions(item: Mapping[str, Any], event: str) -> tuple[int, int]:
 
 def read_measures(item: Mapping[str, Any], event: str) -> Measures:
     """Spend and impressions are in every row. ``inline_link_clicks`` is left out when there are none, and it
-    may also have got lost: then the ``link_click`` action of the same row says how many there were. Too few
-    clicks would stop a good ad as a dead one."""
+    may also have got lost: then the ``link_click`` action of the same row, in the same window, says how many
+    there were. Too few clicks would stop a good ad as a dead one."""
+    action = _action(item, "link_click")
     if "inline_link_clicks" in item:
         clicks = _count(item, "inline_link_clicks")
+    elif action is None:
+        clicks = 0
+    elif LINK_WINDOW in action:
+        clicks = _count(action, LINK_WINDOW)
     else:
-        clicks = max(conversions(item, "link_click")) if _action(item, "link_click") else 0
+        raise UnreadableAnswerError(f"link clicks came without a number for their window ({LINK_WINDOW})")
     return Measures(_spend(item), _count(item, "impressions"), clicks, *conversions(item, event))
 
 
@@ -248,9 +256,10 @@ def _read(
     for item in rows:
         if str(item.get("account_id") or "") != account_id:
             raise UnreadableAnswerError(f"a row is of account {item.get('account_id')!r}")
-        dates = item.get("date_start"), item.get("date_stop")
-        if dates != (day.isoformat(), day.isoformat()):
-            raise UnreadableAnswerError(f"a row is dated {dates[0]!r} to {dates[1]!r}")
+        if not _is_of(item, account_id, day):
+            raise UnreadableAnswerError(
+                f"a row is dated {item.get('date_start')!r} to {item.get('date_stop')!r}"
+            )
         ids = tuple(str(item.get(name) or "") for name in IDS[grain])
         if not all(ids):
             raise UnreadableAnswerError("a row has no id")
@@ -328,16 +337,6 @@ def _failure(error: Exception) -> str:
 
 
 @dataclass(frozen=True)
-class Known:
-    """What was known of a day before a pull, and is stored with it again."""
-
-    delivered: bool = False
-    """A pull, a broken one included, or the campaigns report has shown impressions or spend."""
-    empty_accepted: bool = False
-    """Somebody looked at Meta and found the day empty now all the same. Delivery seen later ends it."""
-
-
-@dataclass(frozen=True)
 class DayPull:
     record: dict[str, Any]
     account_failed: bool = False
@@ -351,23 +350,21 @@ class DayPull:
 def pull_day(
     account: DecisionAccount,
     day: date,
-    known: Known,
     page_size: int,
     polling: JobPolling,
     sleep: Callable[[float], None],
     now: Callable[[], datetime],
 ) -> DayPull | None:
-    """One pull of one day as the row to store. A day that is known to have delivered is not believed to be
-    empty. ``None``: the pacer stopped the pull before it had read anything, so nothing is known that was not
-    known before."""
+    """One pull of one day as the row to store. ``None``: the pacer stopped the pull before it had read
+    anything, so nothing is known that was not known before."""
     started = now()
     answers: dict[Grain, list[dict[str, Any]]] = {}
     found: WholeDay | None = None
     problem, account_failed = "", False
     delivered: list[bool] = []
 
-    def received(page: list[dict[str, Any]]) -> None:
-        delivered.append(shows_delivery(page))
+    def received(page: Sequence[Mapping[str, Any]]) -> None:
+        delivered.append(shows_delivery(page, account.account_id, day, account.event))
 
     try:
         for grain in GRAINS:
@@ -375,8 +372,6 @@ def pull_day(
             job = wait_for_job(job, polling, sleep)
             answers[grain] = report_rows(account.api.get_api(), job["id"], page_size, received)
         found = whole_day(account.account_id, day, account.event, answers)
-        if known.delivered and not known.empty_accepted and not found.delivered:
-            found, problem = None, "Meta answers that nothing was delivered, and it was reported before"
     except PacerStop as stop:
         if not delivered:
             return None
@@ -387,8 +382,7 @@ def pull_day(
         problem, account_failed = _failure(error), not isinstance(error, InsightsJobError)
     if problem:
         log.error("meta_ads decision data for %s on %s: %s", account.account_id, day, problem)
-    seen = Known(known.delivered or any(delivered), known.empty_accepted and not any(delivered))
-    return DayPull(_record(account, day, started, found, problem, seen), account_failed)
+    return DayPull(_record(account, day, started, found, problem, any(delivered)), account_failed)
 
 
 def _packed(rows: Mapping[tuple[str, ...], Measures]) -> str:
@@ -408,7 +402,7 @@ def _record(
     started: datetime,
     found: WholeDay | None,
     problem: str,
-    known: Known,
+    delivered: bool,
 ) -> dict[str, Any]:
     held = found or WholeDay(Measures(), {}, {})
     return {
@@ -424,8 +418,7 @@ def _record(
         "pulled_at": started,
         "whole": found is not None,
         "problem": problem,
-        "delivery_seen": known.delivered,
-        "empty_accepted": known.empty_accepted,
+        "delivery_seen": delivered,
         **{name: getattr(held.total, name) for name in MEASURES},
         "campaign_rows": len(held.campaigns),
         "ad_rows": len(held.ads),
@@ -443,64 +436,20 @@ def day_columns() -> dict[str, TColumnSchema]:
         "pulled_at": column("timestamp"),
         "whole": column("bool"),
         "delivery_seen": column("bool"),
-        "empty_accepted": column("bool"),
         **{name: column("decimal" if name == "spend" else "bigint") for name in MEASURES},
         "campaign_rows": column("bigint"),
         "ad_rows": column("bigint"),
     }
 
 
-def created_day(value: Any, timezone: tzinfo) -> date | None:
-    """The day in ``timezone`` of an account's ``created_time``; ``None`` when Meta sent nothing readable."""
-    if not value:
-        return None
-    try:
-        made = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
-    except ValueError:
-        return None
-    return (made if made.utcoffset() is not None else made.replace(tzinfo=UTC)).astimezone(timezone).date()
+def note(account_id: str, day: date, kind: Literal["delivery", "empty"], at: datetime) -> dict[str, Any]:
+    return {"account_id": account_id, "date": day, "kind": kind, "noted_at": at}
 
 
-def describe_account(
-    account_id: str, event: str, api: Any, timezone_of: Callable[[Any], tzinfo]
-) -> DecisionAccount:
-    """What the decision data needs of an account: one small API call. Without its own time zone nobody can
-    say which of its days are over, and without its currency what a number is worth, so both must be there."""
-    data = export(api.api_get(fields=["account_id", "currency", "timezone_name", "created_time"]))
-    if str(data.get("account_id") or "") != account_id:
-        raise ValueError(f"meta_ads: asked for account {account_id}, got {data.get('account_id')!r}")
-    for name in ("currency", "timezone_name"):
-        if not data.get(name):
-            raise ValueError(f"meta_ads: account {account_id} came without its {name}")
-    timezone = timezone_of(data["timezone_name"])
-    return DecisionAccount(
-        account_id,
-        event,
-        api,
-        str(data["currency"]),
-        timezone,
-        str(data["timezone_name"]),
-        created_day(data.get("created_time"), timezone),
-    )
-
-
-def decision_events(configured: Any, account_ids: Iterable[str]) -> dict[str, str]:
-    """``[sources.meta_ads.decision_events]``: account id -> the one action type counted as its conversion."""
-    if not configured:
-        return {}
-    if not isinstance(configured, Mapping):
-        raise ValueError("sources.meta_ads.decision_events must map an account id to one action type")
-    events = {str(key).removeprefix("act_"): value for key, value in configured.items()}
-    unknown = set(events) - {str(a).removeprefix("act_") for a in account_ids}
-    if unknown:
-        raise ValueError(f"decision_events names accounts that are not synced: {sorted(unknown)}")
-    for account_id, event in events.items():
-        if not isinstance(event, str) or not event.strip():
-            raise ValueError(f"decision_events.{account_id} must be one action type")
-    return {account_id: event.strip() for account_id, event in events.items()}
-
-
-def configured_events() -> dict[str, str]:
-    """``decision_events`` from the configuration, for the loader and the check alike."""
-    events = dlt.config.get("sources.meta_ads.decision_events", dict)
-    return decision_events(events, id_list(dlt.config["sources.meta_ads.account_ids"])) if events else {}
+def note_columns() -> dict[str, TColumnSchema]:
+    return {
+        "account_id": column("text"),
+        "date": column("date"),
+        "kind": column("text"),
+        "noted_at": column("timestamp"),
+    }

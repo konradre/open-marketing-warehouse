@@ -13,7 +13,11 @@ from omw.checks.results import Warehouse
 
 DAYS, CAMPAIGNS, ADS = (f"marts.meta_ads_decision_{name}" for name in ("days", "campaigns", "ads"))
 PAGE_ROWS = 5_000
+MOST_PAGE_ROWS = 9_999
 """Under the row limit of the ``agent`` profile, which cuts a longer result off without an error."""
+MOST_QUERIES = 200
+"""Of one read. The ``agent`` user has 1,000 an hour for everything it does: a longer history is read in
+parts."""
 MEASURES = "spend, impressions, link_clicks, conversions"
 
 
@@ -33,10 +37,15 @@ class Measured:
 class DecisionData:
     account_id: str
     event: str
+    currency: str = ""
+    timezone: str = ""
     account_created: date | None = None
     """Every day before it is known to be empty. ``None``: Meta did not say."""
     days: dict[date, Measured] = field(default_factory=dict)
     """The account's total on every usable day. Any other day since ``account_created`` is unknown."""
+    pulls: dict[date, str] = field(default_factory=dict)
+    """The pull behind every day that was pulled. Two reads that name the same pulls saw the same data; a
+    reader of several ranges compares them, and stores them with what it decides."""
     pulled_at: dict[date, datetime] = field(default_factory=dict)
     unknown: dict[date, str] = field(default_factory=dict)
     """Days that were pulled and cannot be used, and why. A day in neither was never pulled."""
@@ -62,13 +71,24 @@ def read_decision_data(
     client: Warehouse, account_id: str, event: str, since: date, until: date, page_rows: int = PAGE_ROWS
 ) -> DecisionData:
     """Everything of one account for the days ``since``..``until``, all of it from the pulls that were the
-    newest before and after the read, or ``ChangedWhileReadError``."""
+    newest before and after the read, or ``ChangedWhileReadError``. A pull that is on its way changes nothing:
+    each is one immutable row, so this is the data before it or the data after it."""
+    if not isinstance(page_rows, int) or not 0 < page_rows <= MOST_PAGE_ROWS:
+        raise ValueError(f"page_rows must be between 1 and {MOST_PAGE_ROWS}")
     where = f"WHERE account_id = {_text(account_id)} AND date BETWEEN '{since}' AND '{until}'"
     listing = (
         f"SELECT date, pull_id, whole, event, reason, campaign_rows, ad_rows, pulled_at, account_created, "
+        f"currency, timezone, "
         f"{MEASURES} FROM {DAYS} {where}"
     )
     before = _pages(client, listing, "date", page_rows)
+    queries = 6 + sum((row[5] + row[6]) for row in before if row[2]) // page_rows
+    if queries > MOST_QUERIES:
+        raise ValueError(f"{since} to {until} takes {queries} queries: read it in shorter ranges")
+    if len({row[8:11] for row in before}) > 1:
+        raise ValueError(
+            f"account {account_id} changed its currency, time zone or creation day in this range"
+        )
     campaigns = _pages(
         client,
         f"SELECT date, pull_id, campaign_id, {MEASURES} FROM {CAMPAIGNS} {where}",
@@ -94,9 +114,9 @@ def read_decision_data(
         if short:
             raise ChangedWhileReadError(f"{short[0]} has not all of its {name}")
     data = DecisionData(account_id, event)
-    for day, _, whole, counted, reason, _, _, pulled_at, created, *measures in before:
-        if created.year > 1970:
-            data.account_created = created
+    for day, pull, whole, counted, reason, _, _, pulled_at, created, currency, zone, *measures in before:
+        data.currency, data.timezone, data.pulls[day] = currency, zone, pull
+        data.account_created = created if created.year > 1970 else None
         if whole and counted == event:
             data.days[day], data.pulled_at[day] = Measured(*measures), pulled_at
         else:

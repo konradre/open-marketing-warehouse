@@ -49,7 +49,7 @@ from omw.pipelines.sync_log import LiveGate, run_then_log
 from omw.sources.ids import id_list
 from omw.sources.meta_ads import SOURCE_NAME, InsightsLevel, SyncMode, cadence_window, check_token, meta_ads
 from omw.sources.meta_ads.cadences import CADENCES, cadence_today
-from omw.sources.meta_ads.decision import configured_events
+from omw.sources.meta_ads.decision_accounts import configured_events
 from omw.sources.meta_ads.settings import BREAKDOWNS, LEVEL_REPORT
 from omw.sources.meta_ads.token import TokenExpiredError
 from omw.sources.windows import Window
@@ -275,7 +275,7 @@ def run(
             result.empty = sync.empty
     except PacerStop as stop:  # raised before any resource ran (for example on the currency lookup)
         log.warning("meta_ads %s ended before loading: %s", mode, stop.detail)
-    if events and mode != "today" and pacer.stopped is None:  # it only holds days that are over
+    if events and mode != "today":  # it only holds days that are over
         result.decision = pull_decision(
             pipeline, events, pacer, days=CADENCES[mode], now=now, **_decision_kwargs(source_kwargs)
         )

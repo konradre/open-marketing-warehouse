@@ -1,8 +1,8 @@
 -- sql/20_meta_ads_marts_decision.sql
 -- Decision data for Meta ads (docs/design/ads-decision-data.md). raw.meta_ads___decision_days holds one row per account
--- and pull with everything it returned of one day, checked before it was written. The views here only pick the newest pull
--- of a day, exactly one stored copy of it, and unfold that. Applied by omw.pipelines.meta_decision after its load. SQL SECURITY DEFINER
--- keeps raw invisible.
+-- and pull with everything it returned of one day, checked before it was written. Nothing in it is ever changed. The day
+-- view picks the pull that began last and holds it against everything else that was ever seen of the day; the other two unfold
+-- the pulls it accepts. Applied by omw.pipelines.meta_decision. SQL SECURITY DEFINER keeps raw invisible.
 CREATE OR REPLACE VIEW marts.meta_ads_decision_days (
     source LowCardinality(String) COMMENT 'Always meta_ads',
     report LowCardinality(String) COMMENT 'Always decision_days',
@@ -23,18 +23,35 @@ CREATE OR REPLACE VIEW marts.meta_ads_decision_days (
     pulled_at DateTime64(6, 'UTC') COMMENT 'When the pull began (UTC)',
     account_created Date COMMENT 'Day the ad account was made. Every day before it is known to hold nothing. 1970-01-01: Meta did not say'
 ) DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT 'meta_ads' AS source, 'decision_days' AS report, d.account_id AS account_id, d.date AS date, toUInt8(d.whole) AS whole,
-       d.problem AS reason, d.event AS event, d.currency AS currency, d.timezone AS timezone,
+WITH
+    -- Of two pulls that began in the same moment the failed one counts: then nobody knows.
+    newest AS (
+        SELECT account_id, date, whole, problem, delivery_seen, event, currency, timezone, spend, impressions, link_clicks,
+               conversions_click, conversions_view, campaign_rows, ad_rows, pull_id, pulled_at, account_created
+        FROM raw.meta_ads___decision_days
+        ORDER BY pulled_at DESC, whole ASC, pull_id DESC LIMIT 1 BY account_id, date
+    ),
+    noted AS (
+        SELECT account_id, date, maxIf(noted_at, kind = 'empty') AS empty_at, maxIf(noted_at, kind = 'delivery') AS other_report_at
+        FROM raw.meta_ads___decision_notes GROUP BY account_id, date
+    ),
+    delivered AS (
+        SELECT account_id, date, max(pulled_at) AS seen_at FROM raw.meta_ads___decision_days WHERE delivery_seen GROUP BY account_id, date
+    )
+SELECT 'meta_ads' AS source, 'decision_days' AS report, d.account_id AS account_id, d.date AS date, toUInt8(reason = '') AS whole,
+       multiIf(
+           NOT d.whole, if(d.problem = '', 'the pull failed', d.problem),
+           NOT d.delivery_seen AND greatest(s.seen_at, n.other_report_at) > n.empty_at,
+           'Meta answers that nothing was delivered, and delivery has been seen', '') AS reason,
+       d.event AS event, d.currency AS currency, d.timezone AS timezone,
        d.spend AS spend, toUInt64(d.impressions) AS impressions, toUInt64(d.link_clicks) AS link_clicks,
        toUInt64(d.conversions_click + d.conversions_view) AS conversions,
        toUInt64(d.campaign_rows) AS campaign_rows, toUInt64(d.ad_rows) AS ad_rows,
        d.pull_id AS pull_id, d.pulled_at AS pulled_at, d.account_created AS account_created
-FROM (
-    SELECT account_id, date, whole, problem, event, currency, timezone, spend, impressions, link_clicks, conversions_click,
-           conversions_view, campaign_rows, ad_rows, pull_id, pulled_at, account_created
-    FROM raw.meta_ads___decision_days
-    ORDER BY pulled_at DESC, pull_id DESC LIMIT 1 BY account_id, date
-) AS d;
+FROM newest AS d
+LEFT JOIN noted AS n ON n.account_id = d.account_id AND n.date = d.date
+LEFT JOIN delivered AS s ON s.account_id = d.account_id AND s.date = d.date
+SETTINGS join_use_nulls = 0;
 
 CREATE OR REPLACE VIEW marts.meta_ads_decision_campaigns (
     source LowCardinality(String) COMMENT 'Always meta_ads',
@@ -52,11 +69,10 @@ CREATE OR REPLACE VIEW marts.meta_ads_decision_campaigns (
 SELECT 'meta_ads' AS source, 'decision_campaigns' AS report, r.account_id AS account_id, r.currency AS currency, r.date AS date,
        c.1 AS campaign_id, c.2 AS spend, c.3 AS impressions, c.4 AS link_clicks, c.5 + c.6 AS conversions, r.pull_id AS pull_id
 FROM (
-    SELECT account_id, date, whole, currency, pull_id, campaigns FROM raw.meta_ads___decision_days
-    ORDER BY pulled_at DESC, pull_id DESC LIMIT 1 BY account_id, date
+    SELECT account_id, date, currency, pull_id, campaigns FROM raw.meta_ads___decision_days
+    WHERE pull_id IN (SELECT pull_id FROM marts.meta_ads_decision_days WHERE whole) LIMIT 1 BY pull_id
 ) AS r
-ARRAY JOIN JSONExtract(r.campaigns, 'Array(Tuple(String, Decimal(38, 9), UInt64, UInt64, UInt64, UInt64))') AS c
-WHERE r.whole;
+ARRAY JOIN JSONExtract(r.campaigns, 'Array(Tuple(String, Decimal(38, 9), UInt64, UInt64, UInt64, UInt64))') AS c;
 
 CREATE OR REPLACE VIEW marts.meta_ads_decision_ads (
     source LowCardinality(String) COMMENT 'Always meta_ads',
@@ -77,8 +93,7 @@ SELECT 'meta_ads' AS source, 'decision_ads' AS report, r.account_id AS account_i
        a.1 AS campaign_id, a.2 AS adset_id, a.3 AS ad_id, a.4 AS spend, a.5 AS impressions, a.6 AS link_clicks,
        a.7 + a.8 AS conversions, r.pull_id AS pull_id
 FROM (
-    SELECT account_id, date, whole, currency, pull_id, ads FROM raw.meta_ads___decision_days
-    ORDER BY pulled_at DESC, pull_id DESC LIMIT 1 BY account_id, date
+    SELECT account_id, date, currency, pull_id, ads FROM raw.meta_ads___decision_days
+    WHERE pull_id IN (SELECT pull_id FROM marts.meta_ads_decision_days WHERE whole) LIMIT 1 BY pull_id
 ) AS r
-ARRAY JOIN JSONExtract(r.ads, 'Array(Tuple(String, String, String, Decimal(38, 9), UInt64, UInt64, UInt64, UInt64))') AS a
-WHERE r.whole;
+ARRAY JOIN JSONExtract(r.ads, 'Array(Tuple(String, String, String, Decimal(38, 9), UInt64, UInt64, UInt64, UInt64))') AS a;
