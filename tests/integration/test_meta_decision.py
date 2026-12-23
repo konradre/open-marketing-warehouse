@@ -675,6 +675,19 @@ def test_a_missing_day_of_creation_is_known_from_the_other_pulls(
     }
 
 
+def test_a_day_pulled_under_another_time_zone_is_not_whole(
+    pipeline: dlt.Pipeline, clock: Clock, admin_client: Client, agent_client: Client
+) -> None:
+    """The account's days moved: what was a day before is no day of it now."""
+    _fill(pipeline, clock)
+    _copies(
+        admin_client, "REPLACE (pulled_at + 3600 AS pulled_at, 'zone' AS pull_id, 'Europe/Paris' AS timezone)"
+    )
+    state = _state(agent_client)
+    assert state[D1] == (1, "") and "time zone" in state[D2][1] and "time zone" in state[D3][1]
+    assert _read(agent_client).timezone == "Europe/Paris"
+
+
 def test_every_view_shows_one_copy_of_the_newest_pull_of_a_day(
     pipeline: dlt.Pipeline, clock: Clock, admin_client: Client, agent_client: Client
 ) -> None:
