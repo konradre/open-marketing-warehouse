@@ -125,7 +125,7 @@ def test_installed_on_a_session_it_paces_every_send_and_fails_fast_after_a_stop(
 
 @pytest.mark.parametrize(("status", "answered"), [(200, True), (500, False)])
 def test_a_stop_hands_over_the_answer_it_came_with(status: int, answered: bool) -> None:
-    """A good answer near the limit is still an answer; an error is none. What is asked later finds no old one."""
+    """A good answer near the limit is still an answer; an error is none. Later requests get no old one."""
     pacer, _ = _pacer()
     response = requests.Response()
     response.status_code, response._content = status, b'{"data": []}'
