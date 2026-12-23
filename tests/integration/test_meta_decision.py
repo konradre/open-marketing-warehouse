@@ -115,8 +115,10 @@ def _stopped() -> MetaPacer:
     return pacer
 
 
-def _daily(pipeline: dlt.Pipeline, clock: Clock, *graphs: Graph) -> RunResult:
-    """The daily run as scheduled, without the reports that are not tested here."""
+def _daily(pipeline: dlt.Pipeline, clock: Clock, *graphs: Graph, decision: bool = True) -> RunResult:
+    """The daily run as scheduled, without the reports that are not tested here. ``decision``: with the
+    decision data; without, it loads the ordinary reports and nothing else, like a run before any event was
+    configured."""
     pacer = MetaPacer(sleep=lambda _: None)
     return run(
         pipeline,
@@ -126,7 +128,7 @@ def _daily(pipeline: dlt.Pipeline, clock: Clock, *graphs: Graph) -> RunResult:
         pacer=pacer,
         accounts=connected(pacer, *graphs),
         entities=(),
-        events={g.account_id: EVENT for g in graphs},
+        events={g.account_id: EVENT for g in graphs} if decision else None,
         sleep=lambda _: None,
         now=clock,
     )
@@ -324,6 +326,13 @@ def test_the_campaigns_report_alone_is_enough_to_doubt_a_zero(
     _fill(pipeline, clock, Graph(WORLD, silent=[D1]), accept_empty=[(ACCOUNT_ID, D1)])
     _daily(pipeline, clock, Forgetful(WORLD))  # somebody looked, whatever that report still says
     assert _state(agent_client)[D1] == (1, "")
+    # A witness that is written down after that is still no pull that saw delivery.
+    late = "REPLACE ('late' AS pull_id, pulled_at + 864000 AS pulled_at, finished_at + 864000 AS finished_at)"
+    admin_client.command(
+        f"INSERT INTO {RAW} SELECT * {late} FROM {RAW} WHERE witness AND date = '{D1}' LIMIT 1"
+    )
+    assert _rows(admin_client, f"SELECT count() FROM {RAW} WHERE pull_id = 'late'") == [(1,)]
+    assert _state(agent_client)[D1] == (1, "")
 
 
 def test_what_the_reports_showed_before_the_run_replaced_them_counts(
@@ -342,14 +351,25 @@ def test_what_the_reports_showed_before_the_run_replaced_them_counts(
     assert "delivery has been seen" in _state(agent_client)[D3][1]  # the witness was stored before the load
 
 
-def _campaign_says(admin: Client, day: date, action: str = EVENT) -> None:
+def _campaign_says(admin: Client, day: date, action: str = EVENT, value: str = "1") -> None:
     """The ordinary report of the campaigns shows one action on ``day``, and no impression."""
-    actions = f'[{{"action_type":"{action}","value":"1"}}]'
+    actions = f'[{{"action_type":"{action}","value":"{value}","action_target_id":"700000000000001"}}]'
     admin.command(
         f"INSERT INTO raw.{DATASET}___insights_campaigns SELECT * REPLACE ('{day}' AS date, "
         f"0 AS impressions, 0 AS spend, '{actions}' AS actions) FROM raw.{DATASET}___insights_campaigns "
         f"WHERE date = '{D2}' LIMIT 1"
     )
+
+
+def test_an_event_that_is_named_and_counts_nothing_is_no_word_of_delivery(
+    pipeline: dlt.Pipeline, clock: Clock, admin_client: Client, agent_client: Client
+) -> None:
+    """A row of the event with a count of zero, and the id of what it was aimed at, which is a number too."""
+    _daily(pipeline, clock, Graph(WORLD))
+    for value, found in (("0", 0), ("1", 1)):
+        _campaign_says(admin_client, D3, EVENT, value)
+        assert meta_decision.witness_activity(pipeline, {ACCOUNT_ID: EVENT}, clock) == found
+    assert "delivery has been seen" in _state(agent_client)[D3][1]
 
 
 def test_a_zero_that_was_stored_long_ago_is_doubted_as_soon_as_the_campaigns_show_the_day(
@@ -429,17 +449,24 @@ def test_the_day_an_account_was_made_is_known_to_every_range_and_parts_are_verif
     assert one.final == set() and (one.since, one.until) == (D1, D1)
     with pytest.raises(ValueError, match="one account and event"):
         verify_parts(agent_client, [one, DecisionData(ACCOUNT_ID, EVENT)])
-    euro = "REPLACE ('eur' AS pull_id, pulled_at + 120 AS pulled_at, 'EUR' AS currency)"
+    euro = "REPLACE ('eur' AS pull_id, pulled_at + 3600 AS pulled_at, 'EUR' AS currency)"
     admin_client.command(f"INSERT INTO {RAW} SELECT * {euro} FROM {RAW} WHERE date = '{D3}' LIMIT 1")
     with pytest.raises(ChangedWhileReadError, match="a pull arrived"):
         verify_parts(agent_client, [one, rest])
-    for since, until in ((D1, D1), (D2, D3)):  # each range alone refuses what the whole account shows
-        with pytest.raises(ValueError, match="do not agree on its currency"):
-            read_decision_data(agent_client, ACCOUNT_ID, EVENT, since, until)
+    # The newest pull of the account says euros. The first day's own pull is the one it was read from, and the
+    # day is judged anew all the same: what is the account's changed under it.
+    with pytest.raises(ChangedWhileReadError, match="judged anew"):
+        verify_parts(agent_client, [one])
+    odd = "the day was pulled under another currency or time zone than the account has now"
+    assert _state(agent_client) == {D1: (0, odd), D2: (0, odd), D3: (1, "")}
+    now = read_decision_data(agent_client, ACCOUNT_ID, EVENT, D1, D3)
+    assert now.currency == "EUR" and set(now.days) == {D3} and set(now.unknown) == {D1, D2}
     assert _check(agent_client, admin_client).status is Status.FAIL
-    assert {whole for whole, _ in _state(agent_client).values()} == {0}  # no day of it is whole
-    # so an ordinary backfill pulls them again, and the account agrees with itself once more
-    _fill(pipeline, Clock(NOON + timedelta(hours=1)), Graph(WORLD))
+    # An ordinary backfill pulls the days that cannot be used; the day that is odd after that, the next one.
+    later = Clock(NOON + timedelta(hours=2))
+    assert _fill(pipeline, later, Graph(WORLD)).whole == 2
+    assert _state(agent_client) == {D1: (1, ""), D2: (1, ""), D3: (0, odd)}
+    assert _fill(pipeline, later, Graph(WORLD)).whole == 1
     assert read_decision_data(agent_client, ACCOUNT_ID, EVENT, D1, D3).currency == "USD"
     assert {whole for whole, _ in _state(agent_client).values()} == {1}
 
@@ -616,8 +643,8 @@ def test_the_reader_says_what_it_cannot_read_in_one_go(
         with pytest.raises(ValueError, match="page_rows"):
             _read(agent_client, rows)
     _copies(admin_client, "REPLACE (pulled_at + 60 AS pulled_at, 'eur' AS pull_id, 'EUR' AS currency)")
-    with pytest.raises(ValueError, match="do not agree on its currency"):
-        _read(agent_client)
+    euros = _read(agent_client)  # the account is in euros now, and only the day that was pulled so is usable
+    assert euros.currency == "EUR" and set(euros.days) == {D1} and "another currency" in euros.unknown[D2]
     big = "pulled_at + 120 AS pulled_at, 'big' AS pull_id, 'USD' AS currency, 1000000 AS ad_rows"
     admin_client.command(f"INSERT INTO {RAW} SELECT * REPLACE ({big}) FROM {RAW} WHERE pull_id = 'eur'")
     with pytest.raises(ValueError, match="shorter ranges"):
@@ -635,12 +662,17 @@ def test_a_missing_day_of_creation_is_known_from_the_other_pulls(
     unknown = "pulled_at + 60 AS pulled_at, '1970-01-01' AS account_created"
     _copies(admin_client, f"REPLACE ('n1' AS pull_id, {unknown})")
     assert _read(agent_client).account_created == date(2026, 9, 28)
-    _copies(
-        admin_client,
-        "REPLACE ('n2' AS pull_id, pulled_at + 120 AS pulled_at, '2026-09-01' AS account_created)",
-    )
-    with pytest.raises(ValueError, match="day of creation|creation day"):
-        _read(agent_client)
+    # The earliest day anybody ever said counts, whoever said it and whatever was said since: a later word can
+    # ask for more history and never excuse a day (two pulls of one moment cannot tie either).
+    for pull, at, said in (("n2", 120, "2026-09-01"), ("n3", 180, "2026-10-02"), ("n4", 180, "1970-01-01")):
+        _copies(
+            admin_client,
+            f"REPLACE ('{pull}' AS pull_id, pulled_at + {at} AS pulled_at, '{said}' AS account_created)",
+        )
+        assert _read(agent_client).account_created == date(2026, 9, 1)
+    assert {row[0] for row in _rows(agent_client, f"SELECT account_created FROM {DAYS}")} == {
+        date(2026, 9, 1)
+    }
 
 
 def test_every_view_shows_one_copy_of_the_newest_pull_of_a_day(
@@ -719,11 +751,48 @@ def test_a_pull_that_did_not_arrive_is_an_error(
     pipeline: dlt.Pipeline, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _fill(pipeline, clock, since=D3)
-    monkeypatch.setattr(
-        type(pipeline), "run", lambda self, source: list(next(iter(source.resources.values())))
-    )
+    monkeypatch.setattr(type(pipeline), "run", _reads_and_stores_nothing)
     with pytest.raises(RuntimeError, match="is not stored"):
         _fill(pipeline, clock)
+
+
+def _reads_and_stores_nothing(self: Any, source: Any) -> Any:
+    for resource in source.resources.values():
+        list(resource)
+    return SimpleNamespace(raise_on_failed_jobs=lambda: None)
+
+
+def test_what_a_report_showed_is_on_record_before_the_next_run_replaces_it(
+    pipeline: dlt.Pipeline, clock: Clock, admin_client: Client, agent_client: Client
+) -> None:
+    """One run loads the campaigns report, with delivery on the second day, and pulls no decision data. The
+    next gets nothing for that day from either report: three empty answers, over a report it has just
+    emptied. What the first run's report showed went on record before it was replaced."""
+    campaigns = f"SELECT count() FROM raw.{DATASET}___insights_campaigns WHERE date = '{D2}'"
+    _daily(pipeline, clock, Graph(WORLD), decision=False)
+    assert _rows(admin_client, campaigns)[0][0] > 0
+    _daily(pipeline, clock, Graph(WORLD, silent=[D2]))
+    assert _rows(admin_client, campaigns)[0][0] == 0
+    assert (D2,) in _rows(admin_client, f"SELECT date FROM {RAW} WHERE witness")
+    assert _state(agent_client)[D2] == (
+        0,
+        "Meta answers that nothing was delivered, and delivery has been seen",
+    )
+
+
+def test_nothing_is_replaced_before_what_it_showed_is_known_to_be_stored(
+    pipeline: dlt.Pipeline, clock: Clock, admin_client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    campaigns = f"SELECT count() FROM raw.{DATASET}___insights_campaigns WHERE date = '{D2}'"
+    _daily(pipeline, clock, Graph(WORLD), decision=False)
+    meta_decision.prepare(pipeline)  # the table is there; what the report shows is not on record yet
+    held = _rows(admin_client, campaigns)[0][0]
+    asked = Graph(WORLD, silent=[D2])
+    with monkeypatch.context() as patch:
+        patch.setattr(type(pipeline), "run", _reads_and_stores_nothing)
+        with pytest.raises(RuntimeError, match="is not stored"):
+            _daily(pipeline, clock, asked)
+    assert held > 0 and _rows(admin_client, campaigns)[0][0] == held and asked.calls == []
 
 
 def test_the_check_names_the_days_that_are_not_whole(

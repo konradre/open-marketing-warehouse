@@ -158,31 +158,37 @@ def shows_delivery(rows: Iterable[Mapping[str, Any]], account_id: str, day: date
     contradict each other) still says that there was something. So a day is never called empty after an
     answer that named a conversion."""
 
-    def above_zero(value: Any) -> bool:
-        if isinstance(value, bool) or not isinstance(value, (str, int, float, Decimal)):
-            return False
-        try:
-            number = Decimal(str(value))
-        except InvalidOperation:
-            return False
-        return number.is_finite() and number > 0
-
-    def acted(row: Mapping[str, Any]) -> bool:
-        actions = row.get("actions")
-        return any(
-            isinstance(action, Mapping)
-            and action.get("action_type") in (event, "link_click")
-            and any(above_zero(value) for name, value in action.items() if name != "action_type")
-            for action in (actions if isinstance(actions, list) else ())
-        )
-
     return any(
         _is_of(row, account_id, day)
         and (
-            any(above_zero(row.get(name)) for name in ("spend", "impressions", "inline_link_clicks"))
-            or acted(row)
+            any(_above_zero(row.get(name)) for name in ("spend", "impressions", "inline_link_clicks"))
+            or counted_action(row.get("actions"), event)
         )
         for row in rows
+    )
+
+
+def _above_zero(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (str, int, float, Decimal)):
+        return False
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation:
+        return False
+    return number.is_finite() and number > 0
+
+
+def counted_action(actions: Any, event: str) -> bool:
+    """One of these actions is the account's event or a link click, and one of its counts is above zero. An
+    action's counts are ``value`` and its attribution windows; every field Meta names ``action_...`` says what
+    the action was of (its type, its target, its device) and counts nothing, whatever number it holds
+    (developers.facebook.com/docs/marketing-api/reference/ads-action-stats). One rule for what a decision pull
+    read and for what the report of the campaigns shows."""
+    return any(
+        isinstance(action, Mapping)
+        and action.get("action_type") in (event, "link_click")
+        and any(_above_zero(value) for name, value in action.items() if not str(name).startswith("action_"))
+        for action in (actions if isinstance(actions, list) else ())
     )
 
 
@@ -453,7 +459,9 @@ def _failed_report(stop: PacerStop) -> str:
 def witness_record(account_id: str, day: date, event: str, at: datetime) -> dict[str, Any]:
     """A row that is no pull: the ordinary report of the campaigns showed activity on this day. It is stored
     before that report is replaced, so the word of it is never lost. It never is the day's newest pull;
-    it stands against every empty answer for the day, like a pull that saw delivery."""
+    it stands against every empty answer for the day that nobody confirmed. Once somebody looked at the day
+    and a pull agreed, only a later pull that shows delivery speaks against that: a witness says what a report
+    showed some time before it was written down, and nobody can tell from it what Meta says now."""
     return {
         "source": SOURCE,
         "report": DECISION_TABLE,

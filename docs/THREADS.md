@@ -506,4 +506,19 @@ out again: most of what a review found was about the order of notes and pulls. B
 - Two runs of the Meta source share one dlt working folder. Each load now holds it alone (30 minutes of waiting at most),
   and the decision loads check that they carried their rows. The ordinary daily load holds the folder while it reads
   Meta, so an hourly run behind a paced daily load can end with "busy" and is started again by the scheduler.
-
+- Review round six made the pieces of that one step. Every run of the Meta source, the hourly one too, puts what the
+  campaigns report shows on record, checks that the rows are stored, and only then replaces the report, in one hold of the
+  folder. The folder is held by its path, also while the pipeline is built. A witness no longer speaks against a day
+  somebody confirmed as empty; only a later pull that shows delivery does. An event that is named with a count of zero is
+  no delivery, and neither is the id of what an action was aimed at.
+- What is the account's is said by one rule each: the day it was made is the earliest any pull ever said, its currency
+  and time zone those of its newest pull. A day pulled under another currency or time zone is not whole and is pulled
+  again; there is no account-wide conflict any more. A wrong early day of creation asks for history that may be out of
+  reach.
+- The check and `decision --since` use one rule for when a day's figures are overdue (`finality.read_by`). A day that
+  missed its last daily read stays failed until it is read; before, it passed again once it was a week old.
+- `verify_parts` asks once for the whole span, and a day's `pulls` entry now also says whether it is usable and the day
+  of creation, so a pull of another day that changes either is noticed. Whoever stored the old two-part entries must
+  read again.
+- The hourly path of the Meta source is not run against the database by any test: the test account answers one day per
+  request. A unit test proves the order (record, then replace, in one hold) for all three modes.

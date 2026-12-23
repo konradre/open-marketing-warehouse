@@ -53,9 +53,11 @@ class DecisionData:
     days: dict[date, Measured] = field(default_factory=dict)
     """The account's total on every usable day. Any other day since ``account_created`` is unknown."""
     pulls: dict[date, str] = field(default_factory=dict)
-    """What every day that was pulled was judged from: its newest pull and how many there are. Two reads that
-    name the same saw the same. Whoever reads several ranges reads ``read_pulls`` over all of them at the
-    end and compares, and stores it with what it decides."""
+    """What every day that was pulled was judged from, and how: its newest pull, how many rows there are of
+    the day, whether it is usable, and the day the account was made. The last two also follow from what is
+    the account's and no day's: a new pull of ANY day can change them. Two reads that name the same saw the
+    same. Whoever reads several ranges calls ``verify_parts`` at the end, and stores this with what it
+    decides."""
     row_counts: dict[date, tuple[int, int]] = field(default_factory=dict)
     """How many campaigns and how many ads each usable day was stored with. The read has checked that it got
     them all; whoever stores the rows elsewhere can check it again."""
@@ -96,11 +98,17 @@ def _pages(client: _Queries, sql: str, order: str, page_rows: int) -> list[tuple
             return found
 
 
-def read_pulls(client: Warehouse, account_id: str, since: date, until: date) -> dict[date, str]:
-    """What ``DecisionData.pulls`` would say now, for any range, in one or a few queries."""
+def _manifest(pull: str, pulls: int, whole: Any, created: date) -> str:
+    return f"{pull}:{pulls}:{int(bool(whole))}:{created}"
+
+
+def read_pulls(client: Warehouse | _Queries, account_id: str, since: date, until: date) -> dict[date, str]:
+    """What ``DecisionData.pulls`` would say now, for any range, in one query for every ``PAGE_ROWS`` days of
+    it."""
+    queries = client if isinstance(client, _Queries) else _Queries(client)
     where = f"WHERE account_id = {_text(account_id)} AND date BETWEEN '{since}' AND '{until}'"
-    rows = _pages(_Queries(client), f"SELECT date, pull_id, pulls FROM {DAYS} {where}", "date", PAGE_ROWS)
-    return {day: f"{pull}:{pulls}" for day, pull, pulls in rows}
+    listing = f"SELECT date, pull_id, pulls, whole, account_created FROM {DAYS} {where}"
+    return {day: _manifest(*rest) for day, *rest in _pages(queries, listing, "date", PAGE_ROWS)}
 
 
 def read_decision_data(
@@ -115,20 +123,17 @@ def read_decision_data(
     where = f"WHERE account_id = {_text(account_id)} AND date BETWEEN '{since}' AND '{until}'"
     listing = (
         f"SELECT date, pull_id, whole, event, reason, campaign_rows, ad_rows, pulled_at, account_created, "
-        f"currency, timezone, pulls, conflict, "
+        f"currency, timezone, pulls, "
         f"{MEASURES} FROM {DAYS} {where}"
     )
     before = _pages(client, listing, "date", page_rows)
     rows_to_come = (len(before), *(sum(row[at] for row in before if row[2]) for at in (5, 6)))
     client.need(sum(rows // page_rows + 1 for rows in rows_to_come), f"{since} to {until}")
-    # Meta leaves the day of creation out at times. The view gives every day what the newest pull of the
-    # account that knows it says, and says whether the account's days agree: over all of them, not this range.
+    # What is the account's and not a day's the view says alike on every row: the earliest day of creation any
+    # pull ever named, the currency and time zone of its newest pull. A day pulled under another is not whole.
     created = {row[8] for row in before if row[8].year > 1970}
-    if any(row[12] for row in before) or len({row[9:11] for row in before}) > 1 or len(created) > 1:
-        raise ValueError(
-            f"the days of account {account_id} do not agree on its currency, time zone or creation day: "
-            "pull the odd ones again"
-        )
+    if len({row[9:11] for row in before}) > 1 or len(created) > 1:
+        raise ChangedWhileReadError("the account's currency, time zone or day of creation changed")
     campaigns = _pages(
         client,
         f"SELECT date, pull_id, campaign_id, {MEASURES} FROM {CAMPAIGNS} {where}",
@@ -157,8 +162,8 @@ def read_decision_data(
         account_id, event, account_created=next(iter(created), None), since=since, until=until
     )
     for day, pull, whole, counted, reason, of_campaigns, of_ads, *rest in before:
-        pulled_at, _, currency, zone, count, _, *measures = rest
-        data.currency, data.timezone, data.pulls[day] = currency, zone, f"{pull}:{count}"
+        pulled_at, made, currency, zone, count, *measures = rest
+        data.currency, data.timezone, data.pulls[day] = currency, zone, _manifest(pull, count, whole, made)
         if whole and counted == event:
             data.days[day], data.pulled_at[day] = Measured(*measures), pulled_at
             data.row_counts[day] = (of_campaigns, of_ads)
@@ -173,9 +178,12 @@ def read_decision_data(
 
 def verify_parts(warehouse: Warehouse, parts: Sequence[DecisionData]) -> None:
     """After a long history was read in parts: the parts are of one account and event, they agree on its
-    currency, time zone and day of creation, and every range still holds exactly the pulls its part was read
-    from. ``ChangedWhileReadError``: something came in between; read again. Whoever decides from several
-    ranges calls this last, and stores the ``pulls`` of the parts with what it decides."""
+    currency, time zone and day of creation, and every range still holds exactly what its part was read from:
+    the same pulls, judged alike. ``ChangedWhileReadError``: something came in between; read again. Whoever
+    decides from several ranges calls this last, and stores the ``pulls`` of the parts with what it decides.
+
+    It asks once for the whole span of the parts (a query for every ``PAGE_ROWS`` days, under one allowance
+    of ``MOST_QUERIES``, however many parts there are) and compares each range with its part here."""
     read = [part for part in parts if part.since is not None and part.until is not None]
     if len(read) != len(parts) or len({(part.account_id, part.event) for part in parts}) > 1:
         raise ValueError("the parts are not ranges of one account and event, read by read_decision_data")
@@ -184,7 +192,12 @@ def verify_parts(warehouse: Warehouse, parts: Sequence[DecisionData]) -> None:
         raise ChangedWhileReadError(
             "the parts do not agree on the account's currency, time zone or day of creation"
         )
-    for part in parts:
-        assert part.since is not None and part.until is not None
-        if read_pulls(warehouse, part.account_id, part.since, part.until) != part.pulls:
-            raise ChangedWhileReadError(f"a pull arrived in {part.since} to {part.until}")
+    if not read:
+        return
+    spans = [(part.since, part.until) for part in read if part.since and part.until]
+    now = read_pulls(
+        _Queries(warehouse), read[0].account_id, min(a for a, _ in spans), max(b for _, b in spans)
+    )
+    for part, (since, until) in zip(read, spans, strict=True):
+        if {day: m for day, m in now.items() if since <= day <= until} != part.pulls:
+            raise ChangedWhileReadError(f"a pull arrived in {since} to {until}, or its days are judged anew")

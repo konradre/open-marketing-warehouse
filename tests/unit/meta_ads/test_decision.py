@@ -329,10 +329,11 @@ def test_a_load_that_did_not_carry_its_rows_is_made_again_and_never_passes_in_si
         def __init__(self, reads_from: int) -> None:
             self.runs, self.reads_from, self.got = 0, reads_from, []
 
-        def run(self, source: Any) -> None:
+        def run(self, source: Any) -> Any:
             self.runs += 1
             if self.runs >= self.reads_from:
                 self.got += [row for resource in source.resources.values() for row in resource]
+            return SimpleNamespace(raise_on_failed_jobs=lambda: None)
 
     rows = [witness_record(ACCOUNT_ID, D1, EVENT, NOON)]
     third = Pipeline(reads_from=3)

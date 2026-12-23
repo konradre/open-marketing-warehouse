@@ -10,9 +10,8 @@ from zoneinfo import ZoneInfo
 
 from omw.checks.results import CheckResult, Status, Warehouse
 from omw.pipelines.instants import instant
-from omw.sources.meta_ads.cadences import CADENCES
 from omw.sources.meta_ads.decision_accounts import configured_events, last_whole_day
-from omw.sources.meta_ads.finality import is_final
+from omw.sources.meta_ads.finality import is_overdue
 
 VIEW = "marts.meta_ads_decision_days"
 SOURCE = "meta_ads"
@@ -58,36 +57,29 @@ def _check(
     # account ids are digits, but they come from a configuration file: quoted as a literal all the same
     mine = "account_id = " + _text(account_id)
     rows = client.query(
-        f"SELECT date, whole, reason, event, link_clicks, conversions, pulled_at, timezone, account_created, "
-        f"conflict FROM {VIEW} WHERE {mine} ORDER BY date"
+        f"SELECT date, whole, reason, event, link_clicks, conversions, pulled_at, timezone, account_created "
+        f"FROM {VIEW} WHERE {mine} ORDER BY date"
     ).result_rows
     if not rows:  # an account that cannot be read ends its run with an error; one made today has no day yet
         detail = "no day was pulled yet: the account was made today, or its first run is still to come"
         return _result(account_id, Status.WARN, 0, 0, detail)
     newest = max(rows, key=lambda row: instant(row[6]))
-    if any(row[9] for row in rows):
-        detail = (
-            "its days do not agree on its currency, time zone or day of creation: pull the odd ones again"
-        )
-        return _result(account_id, Status.FAIL, 0, len(rows), detail)
     deadline = now.astimezone(UTC) - timedelta(hours=budget_hours)
     last = last_whole_day(ZoneInfo(newest[7]), deadline)
     # Meta restates a day for 28 days. The daily run reads the last seven again and the weekly one all of
     # them; after that every run reads a few once more for the last word. A day that was not reached keeps
-    # old figures and still looks whole, so it fails until a read comes, however old it gets meanwhile.
-    again = {name: timedelta(days=every) for name, every in (("daily", 1), ("weekly", 7))}
+    # old figures and still looks whole, so it fails until a read comes, however old it gets meanwhile
+    # (``is_overdue``: one rule with the planner of ``decision --since``, which is what repairs it).
     good: dict[date, Any] = {}
     why: dict[date, str] = {}
     stale: set[date] = set()
     for row in rows:
-        day, is_whole, reason, counted, _, _, pulled_at, zone, _, _ = row
-        age = (last - day).days
-        every = again["daily" if age < CADENCES["daily"] else "weekly"]
+        day, is_whole, reason, counted, _, _, pulled_at, zone, _ = row
         if not is_whole:
             why[day] = reason
         elif counted != event:
             why[day] = f"counted for {counted}, not {event}"
-        elif not is_final(day, instant(pulled_at), zone) and instant(pulled_at) < deadline - every:
+        elif is_overdue(day, instant(pulled_at), deadline, zone):
             why[day] = (
                 f"not read again since {instant(pulled_at):%Y-%m-%d %H:%M} UTC, "
                 "and Meta could still change it then"

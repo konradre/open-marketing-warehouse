@@ -44,7 +44,7 @@ from omw.pipelines.instants import instant
 from omw.pipelines.marts import SQL_DIR, apply_marts
 from omw.pipelines.meta_decision import DecisionResult, pull_decision, witness_activity
 from omw.pipelines.ops_log import PacingEvent, record_pacing_events, warehouse_client
-from omw.pipelines.pending import alone, drain
+from omw.pipelines.pending import alone, drain, working_folder
 from omw.pipelines.sync_log import LiveGate, run_then_log
 from omw.sources.ids import id_list
 from omw.sources.meta_ads import SOURCE_NAME, InsightsLevel, SyncMode, cadence_window, check_token, meta_ads
@@ -77,14 +77,17 @@ def breakdown_sql(breakdown: str) -> Path:
 
 
 def build_pipeline(pipelines_dir: str | None = None, destination: Any = None) -> dlt.Pipeline:
-    """The source's pipeline; by default into the warehouse through ``omw.pipelines.destination``."""
+    """The source's pipeline; by default into the warehouse through ``omw.pipelines.destination``. Its folder
+    is held alone while it is built: a first build wipes a folder that has no state yet, and another run of
+    this source may be loading from it."""
     extra: dict[str, Any] = {"pipelines_dir": pipelines_dir} if pipelines_dir else {}
-    pipeline: dlt.Pipeline = dlt.pipeline(
-        pipeline_name=PIPELINE_NAME,
-        destination=clickhouse() if destination is None else destination,
-        dataset_name=SOURCE_NAME,
-        **extra,
-    )
+    with alone(working_folder(PIPELINE_NAME, pipelines_dir)):
+        pipeline: dlt.Pipeline = dlt.pipeline(
+            pipeline_name=PIPELINE_NAME,
+            destination=clickhouse() if destination is None else destination,
+            dataset_name=SOURCE_NAME,
+            **extra,
+        )
     return pipeline
 
 
@@ -248,9 +251,6 @@ def run(
     _check_token(pipeline, mode, account_ids, token_expires_at, today, result.events, record_ops, apply_sql)
     with alone(pipeline):
         drain(pipeline)
-    # An hourly run may have seen what the reports loaded below no longer show: it goes on record first.
-    if events and mode != "today":
-        witness_activity(pipeline, events, now)
     try:
         source = meta_ads(
             account_ids=list(account_ids),
@@ -266,8 +266,14 @@ def run(
         # loads its complete days and stays out of the log, so freshness counts from the last full one.
         # A daily or weekly window must load insights for every live account; the hourly one may be quiet.
         window = source_kwargs.get("window") or cadence_window(mode, today)
-        with alone(pipeline):  # a decision backfill shares the folder: neither takes the other's package
+        # One hold of the folder for all three: what the reports show now goes on record, the record is known
+        # to be stored, and only then are the reports replaced. Every run does it, the hourly one too: the
+        # hour after, the report may show nothing of yesterday's conversion any more. No other run of this
+        # source comes between, a decision backfill included.
+        with alone(pipeline):
             drain(pipeline)
+            if events:
+                witness_activity(pipeline, events, now)
             sync = run_then_log(
                 pipeline,
                 source,

@@ -34,9 +34,11 @@ Everything one pull can show is checked before its row is written. A pull that f
 **Three empty answers agree with one another**, so an empty day needs more than that. It is not usable when:
 - any pull ever showed delivery on it: an impression, spend, a link click or a conversion, on a row of this account and this day. One number above zero is enough, also in an answer that cannot be read as an exact count (an event with a window missing), and
   in the readable rows of a page that is otherwise broken. A pull that broke off counts from its first page, also when the pacer stopped it on a good answer; or
-- the ordinary report of the campaigns shows on it what this data counts: an impression, spend, a link click or the account's own event. **That word is stored as a row of its own, a witness, before the run replaces the report** (`witness_activity`), and again by every decision run.
+- the ordinary report of the campaigns shows on it what this data counts: an impression, spend, or a link click or the account's own event with a count above zero (`counted_action`: `value` and the attribution windows count; what Meta names `action_...` says what the action was of, and counts nothing). **That word is stored as a row of its own, a witness, before the run replaces the report** (`witness_activity`), by every run of the source, the hourly one too, and again by every decision run. The look at the report, the witness rows, the proof that they are in the warehouse and the load that replaces the report are one hold of the pipeline's folder: no other run writes between them, and a load that lost the rows ends the run before anything is replaced.
   So it outlives the replacement, a failed pull and a stopped run, and it reaches any day, however old and however final its pull: the view holds every empty answer for that day to be unknown, and the day is pulled again like any other that cannot be used.
-  A witness is never a day's newest pull; a day only a witness knows was never pulled.
+  A witness is never a day's newest pull; a day only a witness knows was never pulled. **A witness does not speak against a confirmation** (`--accept-empty`), whenever it was written: it repeats what a report showed before, and whoever confirmed the day had that report. Only a later pull that shows delivery does.
+
+**The pipeline's folder is held by one run at a time** (`omw.pipelines.pending.alone`), by its path, also while the pipeline is built: dlt wipes a folder that has no state yet. Whoever waits longer than 30 minutes ends with `PipelineBusyError`.
 
 An answer whose account total is nothing while a campaign or an ad shows something is no answer, however small the difference: the tolerances compare numbers, not their absence. So nobody can confirm a day as empty on it.
 
@@ -87,12 +89,15 @@ the scheduler retries; the ordinary daily load holds it for as long as it reads 
 2. Read `_campaigns` and `_ads` in pages with a fixed order, each page under the row limit of your user. The `agent` profile cuts a longer result off without an error.
 3. Read `_days` again. It must be the same, every row must carry the `pull_id` of its day, and every whole day must have exactly `campaign_rows` and `ad_rows` rows.
    If not, a new pull arrived or the read was cut short: start again. A pull that is on its way needs no flag: a day is one row, so you get the pull before it or the pull after it, never a part of either.
-4. The account's currency, time zone and day of creation are the account's, not the range's. The view compares them over **all** its days, each as its newest pull has it (`conflict`); while they disagree no day of the account is whole, the reader refuses every range,
-   and `decision --since` pulls the days again. The day of creation is what the newest pull that knows it says, whichever day that pull was of: Meta leaves it out at times, and one pull that has it is enough for every range.
+4. The account's currency, time zone and day of creation are the account's, not the range's, and the view says them alike on every row, from **every** pull of the account. **The day of creation is the earliest any pull ever said**, whichever day that pull was of
+   and whatever was said since: a later word can ask for more history and never excuse a day (Meta leaves it out at times; one pull that has it is enough). The loader asks for days from that day on too. **Currency and time zone are those of the pull that began last.**
+   A day whose own newest pull was made under another currency or time zone is not whole, and is pulled again like any day that cannot be used; a day that is the odd one after that repair, on the next run. A wrong early day of creation asks for history that may
+   be out of Meta's reach: then the account never has its whole history, and the check says which days are missing.
 5. `final` names the usable days whose pull was the last word. Any other usable day may still be restated.
 
 The `agent` user has 1,000 queries an hour for everything. The reader never asks more than 200: read a long history of a large account in parts, then call `verify_parts` with all of them. It checks that the parts are of one account and event, agree on its
-currency, time zone and day of creation, and that each range still holds exactly the pulls its part was read from. If not, something came in between: read again.
+currency, time zone and day of creation, and that each range still holds exactly what its part was read from: the same pulls, **judged alike** (`pulls` names the pull, how many rows the day has, whether it is usable and the day of creation, because a pull of any
+other day can change the last two). It asks once for the whole span, a query for every 5,000 days, however many parts there are. If not, something came in between: read again.
 
 On a usable day, an ad without a row delivered nothing.
 
@@ -102,7 +107,9 @@ On a usable day, an ad without a row delivered nothing.
 
 `decision_data` starts from the configured accounts. One without any day yet is a warning: it was made today, or its first run is still to come. An account that cannot be read ends its run with an error. A day is due once it has been over in the account's own zone for as
 long as the source's freshness budget. It fails for a day that is not whole, was counted for another event, or is one that should have been read again and was not (a day later than that budget): by the daily run in its first week, by the weekly one after, and then once more for the last word.
-**A day that looks whole and was not read again in time fails at any age, until a read comes:** its figures are old, and nothing else shows that to whoever reads them. After a long outage that can be many days; a backfill from the first of them clears it. It fails while the account's days disagree (above).
+**A day that looks whole and was not read again in time fails at any age, until a read comes:** its figures are old, and nothing else shows that to whoever reads them. One rule says when (`finality.read_by`), for the check and for the backfill alike: in its first
+week a day is read within the last day; after that within the last week, and never before its last daily read was due, so a day that missed its daily reads does not pass again by growing older. After a long outage that can be many days; `decision --since` from the
+first of them reads every one of them again and clears it. Days pulled under another currency or time zone than the account has now fail like any day that is not whole (above).
 It warns when older days cannot be used or carry another event, because whoever needs the whole history then knows nothing, and when the last 28 days show link clicks and no conversion: then the event's name is probably wrong.
 Taking an account out of the setting ends its pulls and its check. What was stored stays.
 

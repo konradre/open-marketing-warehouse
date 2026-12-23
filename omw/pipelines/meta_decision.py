@@ -8,6 +8,7 @@ the next, and two runs at once cannot undo each other."""
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from calendar import monthrange
@@ -29,12 +30,13 @@ from omw.sources.meta_ads.api import connect_all
 from omw.sources.meta_ads.decision import (
     DECISION_TABLE,
     DayPull,
+    counted_action,
     day_columns,
     pull_day,
     witness_record,
 )
 from omw.sources.meta_ads.decision_accounts import DecisionAccount, describe_account
-from omw.sources.meta_ads.finality import RESTATED_DAYS, is_final
+from omw.sources.meta_ads.finality import RESTATED_DAYS, is_final, is_overdue
 from omw.sources.meta_ads.helpers import DEFAULT_POLLING, JobPolling
 from omw.sources.meta_ads.source import SOURCE_NAME, account_timezone
 
@@ -66,6 +68,8 @@ class Held:
     event: str
     pulled_at: datetime
     zone: str = "UTC"
+    created: date | None = None
+    """The day the account was made, as the warehouse has it: the earliest any pull ever said."""
 
     def last_word(self, day: date) -> bool:
         """The day was read after Meta had stopped changing it, by the account's own calendar."""
@@ -110,16 +114,24 @@ class Task:
 
 
 def tasks_of(
-    account: DecisionAccount, held: Mapping[date, Held], first: date, last: date, again: bool
+    account: DecisionAccount,
+    held: Mapping[date, Held],
+    first: date,
+    last: date,
+    again: bool,
+    now: datetime | None = None,
 ) -> list[Task]:
     """The days of ``first``..``last`` to pull (``window``), every older one that was pulled and cannot be
     used (``repair``), and every one that was last read while Meta could still change it (``final``).
     ``again``: the usable days of the window too, because Meta restates them. The days before the account
-    was made hold nothing, and those before Meta's reach cannot be had: neither is asked for. A backfill's
-    window holds the days it names that are due for their last read too: that is how a long gap is caught
-    up. How many of the last two kinds one run takes is for the run to say (``within_budget``), over all
-    its accounts."""
-    oldest = max(reach(last), account.created or date.min)
+    was made hold nothing, and those before Meta's reach cannot be had: neither is asked for. The day it was
+    made is the earliest that Meta says now or the warehouse ever heard (the view judges by that one). A
+    backfill's window holds the days it names that are due for their last read too, and those whose figures
+    are overdue at ``now`` (``is_overdue``, the rule of the check): that is how a long gap is caught up, and
+    how the command the check names repairs what the check found. How many of the last two kinds one run
+    takes is for the run to say (``within_budget``), over all its accounts."""
+    born = [day for day in (account.created, *(h.created for h in held.values())) if day]
+    oldest = max(reach(last), min(born, default=date.min))
     first = max(first, oldest)
     known = {day: h for day, h in held.items() if oldest <= day <= last}
     final = {
@@ -133,7 +145,10 @@ def tasks_of(
         not again
     ):  # a backfill: what cannot be used yet, and what is due for its last read, of the days it names
         usable = {d for d in window if d in held and held[d].whole and held[d].event == account.event}
-        window -= usable - final
+        overdue = {
+            d for d in usable if now is not None and is_overdue(d, held[d].pulled_at, now, held[d].zone)
+        }
+        window -= usable - final - overdue
     final -= window
     kinds = (("window", window), ("repair", repair), ("final", final))
     return [Task(account, day, held.get(day), kind) for kind, days in kinds for day in sorted(days)]
@@ -178,44 +193,65 @@ def _tables(pipeline: dlt.Pipeline) -> set[str]:
     return {row[0] for row in rows or []}
 
 
-def _columns(pipeline: dlt.Pipeline) -> set[str]:
-    with pipeline.sql_client() as client:
-        rows = client.execute_sql(
-            "SELECT name FROM system.columns WHERE database = currentDatabase() AND table = %s", RAW_DAYS
-        )
-    return {row[0] for row in rows or []}
-
-
 def held_days(pipeline: dlt.Pipeline, account_id: str) -> dict[date, Held]:
     """Every day of the account that was pulled, as the view judges it now."""
     with pipeline.sql_client() as client:
         rows = client.execute_sql(
-            f"SELECT date, whole, event, pulled_at, timezone FROM {VIEW} WHERE account_id = %s", account_id
+            f"SELECT date, whole, event, pulled_at, timezone, account_created FROM {VIEW} "
+            "WHERE account_id = %s",
+            account_id,
         )
-    return {day: Held(bool(whole), event, instant(at), zone) for day, whole, event, at, zone in rows or []}
+    return {
+        day: Held(bool(whole), event, instant(at), zone, made if made.year > 1970 else None)
+        for day, whole, event, at, zone, made in rows or []
+    }
+
+
+def _columns_of(pipeline: dlt.Pipeline, table: str) -> set[str]:
+    with pipeline.sql_client() as client:
+        rows = client.execute_sql(
+            "SELECT name FROM system.columns WHERE database = currentDatabase() AND table = %s", table
+        )
+    return {row[0] for row in rows or []}
 
 
 def active_days(pipeline: dlt.Pipeline, events: Mapping[str, str]) -> set[tuple[str, date]]:
     """The account days on which the ordinary report of the campaigns shows what the decision data counts: an
-    impression, spend, a link click, or the account's own event, which a conversion on a day without an
-    impression is too. Any other action says nothing against a day of zeros."""
+    impression, spend, or a link click or the account's own event with a count above zero
+    (``counted_action``, the rule a decision pull is read by), which a conversion on a day without an
+    impression is too. Any other action, and one that is named with nothing counted, says nothing against a
+    day of zeros."""
     if RAW_CAMPAIGNS not in _tables(pipeline):
         return set()
     found: set[tuple[str, date]] = set()
-    counted = (
+    named = (
         "arrayExists(a -> JSONExtractString(a, 'action_type') IN (%s, 'link_click'), "
         "JSONExtractArrayRaw(ifNull(actions, '[]')))"
     )
+    shown = "(ifNull(impressions, 0) > 0 OR ifNull(spend, 0) > 0)"
     with pipeline.sql_client() as client:
         for account_id, event in events.items():
             rows = client.execute_sql(
-                f"SELECT DISTINCT date FROM {RAW_CAMPAIGNS} WHERE account_id = %s "
-                f"AND (impressions > 0 OR spend > 0 OR {counted})",
+                f"SELECT DISTINCT date FROM {RAW_CAMPAIGNS} WHERE account_id = %s AND {shown}", account_id
+            )
+            found |= {(account_id, row[0]) for row in rows or []}
+            rows = client.execute_sql(
+                f"SELECT date, actions FROM {RAW_CAMPAIGNS} "
+                f"WHERE account_id = %s AND NOT {shown} AND {named}",
                 account_id,
                 event,
             )
-            found |= {(account_id, row[0]) for row in rows or []}
+            found |= {
+                (account_id, day) for day, actions in rows or [] if counted_action(_json(actions), event)
+            }
     return found
+
+
+def _json(text: Any) -> Any:
+    try:
+        return json.loads(text) if isinstance(text, str) else text
+    except ValueError:
+        return None
 
 
 def settled_days(pipeline: dlt.Pipeline) -> set[tuple[str, date]]:
@@ -230,22 +266,40 @@ def settled_days(pipeline: dlt.Pipeline) -> set[tuple[str, date]]:
 
 def witness_activity(pipeline: dlt.Pipeline, events: Mapping[str, str], now: Callable[[], datetime]) -> int:
     """Store what the ordinary report of the campaigns shows now: one row for each account day with activity
-    that has none on record yet (``witness_record``). The daily run calls it BEFORE it replaces that report,
-    so an hour's word of a conversion outlives the replacement, a failed pull and a stopped run alike; every
-    decision run calls it again. From then on the view holds an empty answer for that day to be unknown,
-    whenever it was stored, and the day is pulled again like any other that cannot be used. Returns how many
-    it stored."""
-    prepare(pipeline)
-    found = sorted(active_days(pipeline, events) - settled_days(pipeline))
-    if found:
+    that has none on record yet (``witness_record``). Every run of the
+    source calls it, the hourly one too, BEFORE it replaces that report and inside the same hold of the
+    folder (``alone``), so an hour's word of a conversion outlives the replacement, a failed pull and a
+    stopped run alike; every decision run calls it again. It returns only when the rows are in the warehouse:
+    a load that lost them fails here, and nothing is replaced. From then on the view holds an empty answer for
+    that day to be unknown, whenever it was stored, and the day is pulled again like any other that cannot be
+    used. Returns how many it stored."""
+    with alone(pipeline):  # the look, the rows and their proof are one step: no other run writes between them
+        prepare(pipeline)
+        found = sorted(active_days(pipeline, events) - settled_days(pipeline))
+        if not found:
+            return 0
         at = now()
-        _load(
-            pipeline, (witness_record(account_id, day, events[account_id], at) for account_id, day in found)
-        )
-        log.warning(
-            "meta_ads decision data: the campaigns report shows activity on %d day(s) new to it", len(found)
-        )
+        rows = [witness_record(account_id, day, events[account_id], at) for account_id, day in found]
+        _load(pipeline, rows)
+        _stored(pipeline, [(row["pull_id"], (row["account_id"], row["date"])) for row in rows])
+    log.warning(
+        "meta_ads decision data: the campaigns report shows activity on %d day(s) new to it", len(found)
+    )
     return len(found)
+
+
+def _stored(pipeline: dlt.Pipeline, pulls: Sequence[tuple[str, tuple[str, date]]]) -> None:
+    """Every one of these rows is in the warehouse, or an error: a load can end without one and without a
+    word."""
+    ids = ",".join(pull_id for pull_id, _ in pulls)
+    with pipeline.sql_client() as client:
+        stored = client.execute_sql(
+            f"SELECT pull_id FROM {RAW_DAYS} WHERE has(splitByChar(',', %s), pull_id)", ids
+        )
+    held = {row[0] for row in stored or []}
+    lost = [key for pull_id, key in pulls if pull_id not in held]
+    if lost:
+        raise RuntimeError(f"meta_ads decision data was loaded and is not stored: {lost}")
 
 
 def _load(pipeline: dlt.Pipeline, rows: Iterable[dict[str, Any]]) -> None:
@@ -254,7 +308,8 @@ def _load(pipeline: dlt.Pipeline, rows: Iterable[dict[str, Any]]) -> None:
     what it was given. So the folder is held alone from the drain to the end of the load (``alone``; the
     ordinary load of ``omw.pipelines.meta_ads`` holds it too). Should a package be there all the same, left by
     something that does not ask, it is finished and the same rows are given again, untouched as they are until
-    somebody reads them; after ``LOAD_TRIES`` the run fails loudly, never quietly without its rows."""
+    somebody reads them; after ``LOAD_TRIES`` the run fails loudly, never quietly without its rows. A load
+    with a job that failed for good is an error too, whatever the configuration says of such jobs."""
     read: list[bool] = []
 
     def given() -> Iterator[dict[str, Any]]:
@@ -265,7 +320,7 @@ def _load(pipeline: dlt.Pipeline, rows: Iterable[dict[str, Any]]) -> None:
     with alone(pipeline):
         for _ in range(LOAD_TRIES):
             drain(pipeline)
-            pipeline.run(_decision_source(mine))
+            pipeline.run(_decision_source(mine)).raise_on_failed_jobs()
             if read:
                 return
     raise RuntimeError(
@@ -300,13 +355,8 @@ def _verdicts(pipeline: dlt.Pipeline, pulled: Sequence[DayPull]) -> dict[tuple[s
     """What the view says of the days just pulled: the reason a day cannot be used, or nothing. A pull that is
     not in the warehouse after its load is an error."""
     ids = ",".join(pull.record["pull_id"] for pull in pulled)
+    _stored(pipeline, [(pull.record["pull_id"], pull.key) for pull in pulled])
     with pipeline.sql_client() as client:
-        stored = client.execute_sql(
-            f"SELECT pull_id FROM {RAW_DAYS} WHERE has(splitByChar(',', %s), pull_id)", ids
-        )
-        lost = [p.key for p in pulled if p.record["pull_id"] not in {row[0] for row in stored or []}]
-        if lost:
-            raise RuntimeError(f"meta_ads decision data was pulled and is not stored: {lost}")
         rows = client.execute_sql(
             f"SELECT account_id, date, reason FROM {VIEW} WHERE has(splitByChar(',', %s), pull_id)", ids
         )
@@ -318,7 +368,7 @@ def prepare(pipeline: dlt.Pipeline) -> None:
     came to this."""
     with alone(pipeline):
         drain(pipeline)
-    if RAW_DAYS not in _tables(pipeline) or "witness" not in _columns(pipeline):
+    if RAW_DAYS not in _tables(pipeline) or "witness" not in _columns_of(pipeline, RAW_DAYS):
         _load(pipeline, ())
     apply_marts(pipeline, DECISION_SQL)
 
@@ -370,7 +420,7 @@ def pull_decision(
         if (account.created or date.min) < reach(last):
             result.out_of_reach[account_id] = reach(last)
         held = held_days(pipeline, account_id)
-        mine = tasks_of(account, held, first, last, again=since is None)
+        mine = tasks_of(account, held, first, last, again=since is None, now=now())
         asked = {day for a, day in accept_empty if a == account_id and day <= last} - {t.day for t in mine}
         tasks += [*mine, *(Task(account, day, held.get(day)) for day in sorted(asked))]
     tasks = within_budget(tasks, backfill=since is not None)

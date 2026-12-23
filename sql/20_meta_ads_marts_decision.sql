@@ -12,8 +12,8 @@ CREATE OR REPLACE VIEW marts.meta_ads_decision_days (
     whole UInt8 COMMENT '1: every ad of the day is here and the ads, the campaigns and the account agree. 0: the day is unknown, and the zeros in its row mean nothing. A day without a row here was never pulled: unknown too',
     reason String COMMENT 'Why the day is not whole, empty when it is',
     event LowCardinality(String) COMMENT 'The one Meta action type counted as a conversion in this pull',
-    currency LowCardinality(String) COMMENT 'Currency of the ad account',
-    timezone LowCardinality(String) COMMENT 'IANA time zone of the ad account, whose days these are',
+    currency LowCardinality(String) COMMENT 'Currency of the ad account, as its newest pull says, whichever day that pull was of',
+    timezone LowCardinality(String) COMMENT 'IANA time zone of the ad account, as its newest pull says. A day that was pulled under another currency or time zone is not whole',
     spend Decimal(38, 9) COMMENT 'The account total Meta reports for the day, in the account currency. Means nothing unless whole = 1',
     impressions UInt64 COMMENT 'The account total. Means nothing unless whole = 1',
     link_clicks UInt64 COMMENT 'The account total of clicks on links (inline_link_clicks, 1-day click window). Means nothing unless whole = 1',
@@ -23,8 +23,7 @@ CREATE OR REPLACE VIEW marts.meta_ads_decision_days (
     pull_id String COMMENT 'Identity of the pull. The rows of one pull never change, and a new pull has a new id',
     pulls UInt64 COMMENT 'How many rows of the day are stored, pulls and witnesses. Together with pull_id it names what this row was judged from: the same two values, the same row',
     pulled_at DateTime64(6, 'UTC') COMMENT 'When the pull began (UTC)',
-    account_created Date COMMENT 'Day the ad account was made, as the newest pull of the account that knows it says, whichever day that pull was of. Every day before it is known to hold nothing. 1970-01-01: no pull ever knew',
-    conflict UInt8 COMMENT '1: the days of this account, each as its newest pull has it, do not agree on its currency, time zone or day of creation. Then no day of it is whole, and decision --since pulls them all again'
+    account_created Date COMMENT 'Day the ad account was made: the EARLIEST day any pull of the account ever said, whichever day that pull was of and whether or not a newer pull replaced it. Every day before it is known to hold nothing. 1970-01-01: no pull ever knew'
 ) DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     -- Of two pulls that began in the same moment the failed one counts: then nobody knows.
@@ -35,37 +34,37 @@ WITH
         ORDER BY pulled_at DESC, whole ASC, pull_id DESC LIMIT 1 BY account_id, date
     ),
     -- An empty answer is believed when no pull of the day and no witness ever showed delivery, or when somebody confirmed the
-    -- day and everything that showed any had ended before the pull that confirmed it began.
+    -- day and every PULL that showed any had ended before the pull that confirmed it began. A witness does not speak against a
+    -- confirmation, whenever it was written: it repeats what a report showed before, and whoever confirmed had that report.
     seen AS (
         SELECT account_id, date, uniqExact(pull_id) AS pulls, countIf(delivery_seen) AS deliveries,
-               maxIf(finished_at, delivery_seen) AS seen_at, maxIf(pulled_at, confirmed_empty) AS confirmed_at
+               countIf(confirmed_empty) AS confirmations, maxIf(pulled_at, confirmed_empty) AS confirmed_at,
+               maxIf(finished_at, delivery_seen AND NOT ifNull(witness, false)) AS pull_seen_at
         FROM raw.meta_ads___decision_days GROUP BY account_id, date
     ),
-    -- The day an account was made is the same for all its days: the newest pull that knows it speaks for every one of them.
+    -- What is the account's and not a day's, from EVERY pull of it, one rule each, and no two pulls can tie. The day it was
+    -- made is the earliest any pull ever said: a later word can only ask for more history, never excuse a day. Its currency
+    -- and time zone are those of the pull that began last (of two in one moment, the one with the greater id).
     known AS (
-        SELECT account_id, argMaxIf(account_created, pulled_at, account_created > toDate('1970-01-01')) AS created
+        SELECT account_id, minIf(account_created, account_created > toDate('1970-01-01')) AS created,
+               argMax(currency, (pulled_at, pull_id)) AS currency, argMax(timezone, (pulled_at, pull_id)) AS timezone
         FROM raw.meta_ads___decision_days WHERE NOT ifNull(witness, false) GROUP BY account_id
-    ),
-    agreed AS (
-        SELECT account_id, toUInt8(uniqExact(currency) > 1 OR uniqExact(timezone) > 1
-                                   OR uniqExactIf(account_created, account_created > toDate('1970-01-01')) > 1) AS conflict
-        FROM newest GROUP BY account_id
     )
 SELECT 'meta_ads' AS source, 'decision_days' AS report, d.account_id AS account_id, d.date AS date, toUInt8(reason = '') AS whole,
        multiIf(
-           a.conflict, 'the days of this account do not agree on its currency, time zone or day of creation',
+           d.currency != k.currency OR d.timezone != k.timezone,
+           'the day was pulled under another currency or time zone than the account has now',
            NOT d.whole, if(d.problem = '', 'the pull failed', d.problem),
-           NOT d.delivery_seen AND s.deliveries > 0 AND s.seen_at >= s.confirmed_at,
+           NOT d.delivery_seen AND s.deliveries > 0 AND (s.confirmations = 0 OR s.pull_seen_at >= s.confirmed_at),
            'Meta answers that nothing was delivered, and delivery has been seen', '') AS reason,
-       d.event AS event, d.currency AS currency, d.timezone AS timezone,
+       d.event AS event, k.currency AS currency, k.timezone AS timezone,
        d.spend AS spend, toUInt64(d.impressions) AS impressions, toUInt64(d.link_clicks) AS link_clicks,
        toUInt64(d.conversions_click + d.conversions_view) AS conversions,
        toUInt64(d.campaign_rows) AS campaign_rows, toUInt64(d.ad_rows) AS ad_rows,
-       d.pull_id AS pull_id, s.pulls AS pulls, d.pulled_at AS pulled_at, k.created AS account_created, a.conflict AS conflict
+       d.pull_id AS pull_id, s.pulls AS pulls, d.pulled_at AS pulled_at, k.created AS account_created
 FROM newest AS d
 INNER JOIN seen AS s ON s.account_id = d.account_id AND s.date = d.date
-INNER JOIN known AS k ON k.account_id = d.account_id
-INNER JOIN agreed AS a ON a.account_id = d.account_id;
+INNER JOIN known AS k ON k.account_id = d.account_id;
 
 CREATE OR REPLACE VIEW marts.meta_ads_decision_campaigns (
     source LowCardinality(String) COMMENT 'Always meta_ads',
