@@ -193,8 +193,9 @@ uv run python -m omw.pipelines.meta_ads decision --since 2026-01-01   # fill the
 **Decision data** is for a program that pauses ads. Name the one conversion of each account under
 `sources.meta_ads.decision_events` (find it with `SELECT DISTINCT JSONExtractString(arrayJoin(JSONExtractArrayRaw(actions)),
 'action_type') FROM marts.meta_ads_campaigns`), and the daily and weekly runs also fill
-`marts.meta_ads_decision_days`, `_campaigns` and `_ads`. A day counts only when `whole = 1`: all of its rows are stored
-and the ads, the campaigns and the account's own total agree. Any other day is unknown, never zero.
+`marts.meta_ads_decision_days`, `_campaigns` and `_ads`. A day counts only when `whole = 1`: every ad is there, and the
+ads, the campaigns and the account's own total agree. Any other day is unknown, whatever its row says. How a program
+reads this safely is in `docs/design/ads-decision-data.md`.
 
 ### Google Ads
 

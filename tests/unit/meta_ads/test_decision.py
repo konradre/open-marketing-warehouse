@@ -1,8 +1,9 @@
-"""The decision data as it leaves Meta: which requests are made, what is counted, and what is refused."""
+"""The decision data as it leaves Meta: which requests are made, what is counted, and what is refused. The SDK
+runs against ``decision_world.Graph``, so paging and errors are tested where they happen."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import json
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
@@ -10,141 +11,269 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from omw.pacing import Decision, MetaPacer, PacerStop, StopReason
+from omw.pacing import MetaPacer
 from omw.pipelines.meta_ads import main
-from omw.sources.meta_ads import meta_ads
+from omw.pipelines.meta_decision import Held, Task, tasks_of
 from omw.sources.meta_ads.decision import (
+    DayPull,
+    DecisionAccount,
     UnreadableAnswerError,
     conversions,
     created_day,
     decision_events,
-    decision_params,
-    decision_resources,
+    describe_account,
+    last_whole_day,
+    pull_day,
+    whole_day,
 )
 from omw.sources.meta_ads.helpers import JobPolling
-from omw.sources.meta_ads.settings import AD_STATUSES
-from omw.sources.meta_ads.source import decision_facts
-from omw.sources.slices import is_cleared
-from omw.sources.windows import Window
-from tests.unit.meta_ads.decision_world import ACCOUNT_ID, D1, D2, D3, EVENT, TWIN, WORLD, DecisionAccount
+from omw.sources.meta_ads.settings import AD_STATUSES, CAMPAIGN_STATUSES
+from omw.sources.meta_ads.source import account_timezone
+from tests.unit.meta_ads.decision_world import ACCOUNT_ID, D1, D2, D3, EVENT, TWIN, WORLD, AdDay, Graph
 
-WINDOW = Window(D1, D3)
 NOON = datetime(2026, 10, 4, 16, tzinfo=UTC)
+WHOLE_NUMBER = "not a whole number"
 
 
-def _pull(
-    account: DecisionAccount,
-    days: Window | dict[str, Sequence[date]] = WINDOW,
-    now: datetime = NOON,
-    pacer: MetaPacer | None = None,
-) -> dict[str, list[dict[str, Any]]]:
+def _account(graph: Graph, pacer: MetaPacer | None = None) -> DecisionAccount:
     pacer = pacer or MetaPacer(sleep=lambda _: None)
-    account.pacer = pacer
-    resources = decision_resources(
-        {ACCOUNT_ID: account},
-        {ACCOUNT_ID: decision_facts(account)},
-        {ACCOUNT_ID: EVENT},
-        days,
-        pacer,
-        100,
-        JobPolling(),
-        lambda _: None,
-        lambda: now,
-    )
-    return {r.name: [row for row in r if isinstance(row, dict) and not is_cleared(row)] for r in resources}
+    return describe_account(ACCOUNT_ID, EVENT, graph.connect(pacer)[ACCOUNT_ID], account_timezone)
 
 
-def test_every_ad_is_asked_for_whatever_the_status_of_its_set() -> None:
-    (only,) = decision_params("ad", D1, 100)["filtering"]
-    assert only["field"] == "ad.effective_status" and set(only["value"]) == set(AD_STATUSES)
-    assert "filtering" not in decision_params("account", D1, 100)
-    rows = _pull(DecisionAccount(WORLD))["decision_ads"]
-    assert {r["ad_id"] for r in rows if r["date"] == D1} == {"a1", "a2", "a3", "a4"}
+def _pull(graph: Graph, day: date = D1, delivery_known: bool = False, page_size: int = 100) -> DayPull | None:
+    account = _account(graph)
+    return pull_day(account, day, delivery_known, page_size, JobPolling(), lambda _: None, lambda: NOON)
 
 
-def test_no_request_relies_on_a_report_time_meta_ignores() -> None:
-    params = decision_params("ad", D1, 100)
-    assert "action_report_time" not in params and "use_unified_attribution_setting" not in params
-    assert params["action_attribution_windows"] == ["7d_click", "1d_view"]
+def _record(graph: Graph, day: date = D1, **kwargs: Any) -> dict[str, Any]:
+    pull = _pull(graph, day, **kwargs)
+    assert pull is not None
+    return pull.record
 
 
-def test_one_event_is_counted_by_its_named_windows() -> None:
-    first = next(r for r in _pull(DecisionAccount(WORLD))["decision_ads"] if r["ad_id"] == "a1")
-    assert (first["conversions_click"], first["conversions_view"]) == (2, 1)  # not `value`, not the twin
-    assert first["link_clicks"] == 60 and first["spend"] == Decimal("100.00")
-
-
-def test_a_day_without_delivery_is_a_record_of_zero_and_not_a_gap() -> None:
-    days = {r["date"]: r for r in _pull(DecisionAccount(WORLD))["decision_days"]}
-    assert set(days) == {D1, D2, D3}
-    assert (days[D3]["spend"], days[D3]["ad_rows"], days[D3]["problem"]) == (0, 0, "")
-    assert (days[D1]["campaign_rows"], days[D1]["ad_rows"], days[D1]["conversions_click"]) == (2, 4, 2)
-
-
-def test_every_row_carries_the_pull_of_its_day() -> None:
-    got = _pull(DecisionAccount(WORLD))
-    pulls = {r["date"]: r["pull_id"] for r in got["decision_days"]}
-    assert len(set(pulls.values())) == 3
-    for name in ("decision_ads", "decision_campaigns"):
-        assert all(r["pull_id"] == pulls[r["date"]] for r in got[name])
-
-
-def test_each_grain_is_fetched_once_for_the_three_tables() -> None:
-    account = DecisionAccount(WORLD)
-    _pull(account)
-    assert len(account.calls) == len(set(account.calls)) == 9
+def _ads(record: dict[str, Any]) -> dict[str, list[Any]]:
+    return {row[2]: row for row in json.loads(record["ads"])}
 
 
 @pytest.mark.parametrize(
-    ("now", "last"),
+    ("grain", "ids", "statuses"),
     [
-        (datetime(2026, 10, 4, 3, 59, tzinfo=UTC), D2),  # still 3 October in New York
-        (datetime(2026, 10, 4, 4, 0, tzinfo=UTC), D3),
+        ("account", [], None),
+        ("campaign", ["campaign_id"], CAMPAIGN_STATUSES),
+        ("ad", ["campaign_id", "adset_id", "ad_id"], AD_STATUSES),
     ],
 )
-def test_a_day_is_pulled_only_once_it_is_over_in_the_account_zone(now: datetime, last: date) -> None:
-    days = [r["date"] for r in _pull(DecisionAccount(WORLD), now=now)["decision_days"]]
-    assert max(days) == last
+def test_each_request_is_exactly_this(grain: str, ids: list[str], statuses: tuple[str, ...] | None) -> None:
+    """Every status by name, of the grain itself only: an ad of a paused ad set has spent money too. And no
+    ``action_report_time``, which Meta ignores."""
+    graph = Graph(WORLD)
+    _pull(graph)
+    (sent,) = [r for r in graph.requests if r["level"] == grain]
+    fields = sent.pop("fields")
+    assert fields == [
+        "account_id",
+        *ids,
+        "date_start",
+        "spend",
+        "impressions",
+        "inline_link_clicks",
+        "actions",
+    ]
+    where = [{"field": f"{grain}.effective_status", "operator": "IN", "value": list(statuses or ())}]
+    assert sent == {
+        "level": grain,
+        "time_range": {"since": "2026-10-01", "until": "2026-10-01"},
+        "time_increment": "1",
+        "action_attribution_windows": ["7d_click", "1d_view"],
+        "limit": "100",
+        **({"filtering": where} if statuses else {}),
+    } | {k: v for k, v in sent.items() if k in ("access_token", "is_async")}
 
 
-def test_a_stop_in_the_middle_of_a_day_leaves_that_day_out_everywhere() -> None:
-    account = DecisionAccount(WORLD, stop_on=(D2, "ad"))
-    got = _pull(account)
-    assert {r["date"] for rows in got.values() for r in rows} == {D1}
-    assert ("account", D3.isoformat()) not in account.calls
+def test_a_pull_is_one_row_with_every_ad_whatever_the_status_of_its_set() -> None:
+    record = _record(Graph(WORLD))
+    assert (record["whole"], record["problem"], record["delivery_seen"]) == (True, "", True)
+    assert record["spend"] == Decimal("185.50") and record["impressions"] == 11300
+    assert (record["link_clicks"], record["conversions_click"], record["conversions_view"]) == (73, 2, 1)
+    assert (record["campaign_rows"], record["ad_rows"]) == (2, 4)
+    assert _ads(record) == {
+        "a1": ["c1", "s1", "a1", "100.00", 5000, 60, 2, 1],  # not `value`, not the twin
+        "a2": ["c1", "s1", "a2", "50.50", 4000, 1, 0, 0],
+        "a3": ["c1", "s2", "a3", "25.00", 1500, 12, 0, 0],
+        "a4": ["c2", "s3", "a4", "10.00", 800, 0, 0, 0],
+    }
+    assert json.loads(record["campaigns"])[1] == ["c2", "10.00", 800, 0, 0, 0]
+    assert (record["source"], record["report"]) == ("meta_ads", "decision_days")
+    assert (record["timezone"], record["currency"], record["event"]) == ("America/New_York", "USD", EVENT)
+
+
+def test_a_day_without_delivery_is_whole_and_zero() -> None:
+    record = _record(Graph(WORLD), D3)
+    assert record["whole"] and not record["delivery_seen"]
+    assert (record["spend"], record["ad_rows"], record["ads"]) == (0, 0, "[]")
+
+
+def test_silence_about_a_day_that_is_known_to_have_delivered_is_not_a_zero() -> None:
+    record = _record(Graph(WORLD, silent=[D1]), delivery_known=True)
+    assert not record["whole"] and "reported before" in record["problem"]
+    assert record["delivery_seen"]  # the next pull must not take the silence for a fact either
+
+
+@pytest.mark.parametrize("size", [1, 3])
+def test_every_page_is_read(size: int) -> None:
+    assert len(_ads(_record(Graph(WORLD), page_size=size))) == 4
+
+
+def test_an_empty_page_that_announces_another_is_not_the_end() -> None:
+    assert len(_ads(_record(Graph(WORLD, page_rows=1, empty_page_at=2)))) == 4
+
+
+def test_a_cursor_that_leads_back_is_a_problem_and_not_a_loop() -> None:
+    assert "next page" in _record(Graph(WORLD, page_rows=1, same_cursor=True))["problem"]
+
+
+def _event(**parts: Any) -> list[dict[str, Any]]:
+    return [{"action_type": "link_click", "value": "60"}, {"action_type": EVENT, **parts}]
 
 
 @pytest.mark.parametrize(
     ("grain", "patch", "said"),
     [
-        (
-            "ad",
-            {"actions": [{"action_type": EVENT, "value": "1.5", "7d_click": "1.5"}]},
-            "not a whole number",
-        ),
-        ("ad", {"actions": [{"action_type": EVENT, "value": "3"}]}, "came without its"),
-        ("campaign", {"actions": [{"action_type": EVENT, "7d_click": "1"}] * 2}, "listed 2 times"),
+        ("ad", {"actions": _event(**{"value": "1.5", "7d_click": "1.5"})}, WHOLE_NUMBER),
+        ("ad", {"actions": _event(value="3")}, "came without its"),
+        ("ad", {"actions": _event()}, "came without its"),
+        ("ad", {"actions": _event(**{"value": "3", "7d_click": ""})}, "7d_click is ''"),
+        ("ad", {"actions": _event(**{"7d_click": "2", "1d_view": None})}, "1d_view is None"),
+        ("campaign", {"actions": _event(**{"7d_click": "1"}) * 2}, "listed 2 times"),
+        ("ad", {"actions": "none"}, "actions is not a list"),
         ("account", {"spend": "-1"}, "spend is"),
         ("account", {"spend": "NaN"}, "spend is"),
+        ("account", {"spend": ""}, "spend is ''"),
+        ("account", {"spend": None}, "spend is None"),
+        ("ad", {"spend": "0.0000000001"}, "finer than"),
+        ("ad", {"impressions": None}, "impressions is None"),
+        ("ad", {"inline_link_clicks": ""}, "inline_link_clicks is ''"),
         ("ad", {"date_start": "2026-10-02"}, "is dated"),
         ("ad", {"ad_id": None}, "has no id"),
+        ("ad", {"account_id": "999"}, "is of account '999'"),
+        ("account", {"account_id": None}, "is of account None"),
+        ("campaign", {"spend": "100.00"}, "the campaigns do not add up"),
+        ("ad", {"campaign_id": "c2"}, "the ads of campaign c1 do not add up"),
+        ("ad", {"impressions": "4000"}, "the ads of campaign c1 do not add up"),
+        ("ad", {"inline_link_clicks": "50"}, "the ads of campaign c1 do not add up"),
+        ("ad", {"actions": _event(**{"7d_click": "3"})}, "the ads of campaign c1 do not add up"),
+        ("campaign", {"actions": _event(**{"7d_click": "3"})}, "the campaigns do not add up"),
     ],
 )
-def test_an_answer_that_cannot_be_read_exactly_gives_a_problem_and_no_rows(
+def test_an_answer_that_is_not_whole_and_exact_leaves_no_number(
     grain: str, patch: dict[str, Any], said: str
 ) -> None:
-    got = _pull(DecisionAccount(WORLD, patch={(grain, D1.isoformat()): patch}))
-    bad = next(r for r in got["decision_days"] if r["date"] == D1)
-    assert said in bad["problem"] and bad["problem"].startswith(grain)
-    assert D1 not in {r["date"] for r in got["decision_ads"] + got["decision_campaigns"]}
-    assert D2 in {r["date"] for r in got["decision_ads"]}
+    """The last two move a conversion from the view to the click: three stay three."""
+    record = _record(Graph(WORLD, patch={(grain, D1.isoformat()): patch}))
+    assert said in record["problem"] and not record["whole"]
+    assert (record["spend"], record["ad_rows"], record["ads"], record["campaigns"]) == (0, 0, "[]", "[]")
 
 
-def test_an_event_that_did_not_happen_is_zero() -> None:
+@pytest.mark.parametrize("ad", ["a1", "a2", "a3", "a4"])
+def test_an_ad_missing_from_the_ad_report_alone_is_noticed(ad: str) -> None:
+    assert "do not add up" in _record(Graph(WORLD, lose=[ad]))["problem"]
+
+
+@pytest.mark.parametrize("campaign", ["c1", "c2"])
+def test_an_ad_listed_twice_is_noticed_however_small_and_in_any_campaign(campaign: str) -> None:
+    small = AdDay(D1, "c1", "s1", "a5", 0.4, 1, 0)
+    assert "a5 has two rows" in _record(Graph((*WORLD, small), twice={"a5": campaign}))["problem"]
+
+
+def test_an_ad_of_a_campaign_that_is_in_no_other_report_is_noticed() -> None:
+    row = {"account_id": ACCOUNT_ID, "date_start": "2026-10-01", "spend": "50", "impressions": "10"}
+    stray = {**row, "campaign_id": "c9", "adset_id": "s9", "ad_id": "a9"}
+    with pytest.raises(UnreadableAnswerError, match="campaign c9"):
+        whole_day(ACCOUNT_ID, D1, EVENT, {"account": [], "campaign": [], "ad": [stray]})
+
+
+@pytest.mark.parametrize("field", ["actions", "inline_link_clicks"])
+def test_a_field_missing_from_all_three_reports_is_noticed(
+    field: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The grains agree with one another then: what tells is the other field that counts link clicks."""
+    from omw.sources.meta_ads import decision
+
+    asked = decision.decision_params
+    monkeypatch.setattr(
+        decision,
+        "decision_params",
+        lambda *a: {k: [f for f in v if f != field] if k == "fields" else v for k, v in asked(*a).items()},
+    )
+    assert f"no {field}" in _record(Graph(WORLD))["problem"]
+
+
+def test_rounding_and_late_impressions_are_not_a_difference() -> None:
+    late = {"spend": "201.90", "impressions": "9080"}
+    assert _record(Graph(WORLD, patch={("account", D2.isoformat()): late}), D2)["whole"]
+
+
+def test_an_event_that_did_not_happen_is_zero_and_a_window_left_out_too() -> None:
     assert conversions({"actions": [{"action_type": TWIN, "7d_click": "4"}]}, EVENT) == (0, 0)
     assert conversions({}, EVENT) == (0, 0)
+    assert conversions({"actions": [{"action_type": EVENT, "1d_view": "2"}]}, EVENT) == (0, 2)
     with pytest.raises(UnreadableAnswerError):
         conversions({"actions": [{"action_type": EVENT, "value": "1"}]}, EVENT)
+
+
+def test_a_stop_before_anything_was_read_says_nothing_about_the_day() -> None:
+    assert _pull(Graph(WORLD, limited_on=(D1, "account"))) is None
+
+
+@pytest.mark.parametrize("grain", ["campaign", "ad"])
+def test_a_stop_after_an_answer_leaves_the_day_unknown(grain: str) -> None:
+    pull = _pull(Graph(WORLD, limited_on=(D1, grain)))
+    assert pull is not None and not pull.record["whole"] and "was stopped" in pull.record["problem"]
+    assert not pull.account_failed
+
+
+def test_a_failed_report_is_a_matter_of_that_day_and_a_refusal_of_the_account() -> None:
+    failed, refused = (
+        _pull(Graph(WORLD, failed_on=(D1, "ad"))),
+        _pull(Graph(WORLD, refused_on=(D1, "account"))),
+    )
+    assert failed is not None and refused is not None
+    assert "Job Failed" in failed.record["problem"] and not failed.account_failed
+    assert refused.record["problem"] == "Meta refused with error 100 (HTTP 400)" and refused.account_failed
+
+
+def test_what_broke_a_pull_is_told_without_the_access_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    account = _account(Graph(WORLD))
+
+    def broken(*_: Any, **__: Any) -> None:
+        raise ConnectionError("Max retries exceeded with url: /v25.0/act_1?access_token=SECRET")
+
+    monkeypatch.setattr(account.api, "get_insights", broken)
+    pull = pull_day(account, D1, False, 100, JobPolling(), lambda _: None, lambda: NOON)
+    assert pull is not None and pull.record["problem"] == "the pull broke off with ConnectionError"
+
+
+@pytest.mark.parametrize("name", ["currency", "timezone_name", "account_id"])
+def test_an_account_that_does_not_say_who_and_where_it_is_has_no_decision_data(name: str) -> None:
+    with pytest.raises(ValueError, match=f"{name}|got None"):
+        _account(Graph(WORLD, facts={name: None}))
+
+
+@pytest.mark.parametrize(
+    ("zone", "now", "last"),
+    [
+        ("America/New_York", datetime(2026, 10, 4, 3, 59, tzinfo=UTC), D2),
+        ("America/New_York", datetime(2026, 10, 4, 4, 0, tzinfo=UTC), D3),
+        ("America/New_York", datetime(2026, 11, 2, 4, 30, tzinfo=UTC), date(2026, 10, 31)),  # 25 hours long
+        ("America/New_York", datetime(2026, 11, 2, 5, 0, tzinfo=UTC), date(2026, 11, 1)),
+        ("America/New_York", datetime(2027, 3, 15, 3, 59, tzinfo=UTC), date(2027, 3, 13)),  # 23 hours long
+        ("America/New_York", datetime(2027, 3, 15, 4, 0, tzinfo=UTC), date(2027, 3, 14)),
+        ("Pacific/Kiritimati", datetime(2026, 12, 22, 15, 0, tzinfo=UTC), date(2026, 12, 22)),
+        ("Pacific/Pago_Pago", datetime(2026, 12, 22, 10, 59, tzinfo=UTC), date(2026, 12, 20)),
+    ],
+)
+def test_a_day_is_over_when_it_is_over_in_the_account_zone(zone: str, now: datetime, last: date) -> None:
+    assert last_whole_day(ZoneInfo(zone), now) == last
 
 
 def test_the_account_day_of_its_creation_is_in_its_own_zone() -> None:
@@ -161,24 +290,29 @@ def test_the_setting_names_one_event_for_accounts_that_are_synced() -> None:
             decision_events(wrong, ["1"])
 
 
-def test_without_the_setting_nothing_changes() -> None:
-    account = DecisionAccount(WORLD)
-    source = meta_ads(
-        account_ids=[ACCOUNT_ID], accounts={ACCOUNT_ID: account}, window=Window(D1, D3), entities=()
-    )
-    assert set(source.resources) == {"insights_campaigns", "sync_windows"}
+def _order(tasks: list[Task]) -> list[int]:
+    return [task.day.day for task in sorted(tasks, key=lambda t: t.order)]
 
 
-@pytest.mark.parametrize("argv", [["decision"], ["daily", "--since", "2026-10-01"]])
+def test_a_day_that_always_fails_stands_behind_all_the_others() -> None:
+    account = _account(Graph(WORLD))
+    read = datetime(2026, 10, 9, tzinfo=UTC)
+    held = {
+        date(2026, 10, 1): Held(False, EVENT, read),
+        date(2026, 10, 2): Held(True, EVENT, read),
+        date(2026, 10, 3): Held(True, EVENT, read.replace(day=8)),
+        date(2026, 10, 4): Held(True, "lead", read),
+        date(2026, 10, 5): Held(delivered=True),
+    }
+    days = (date(2026, 9, 1), date(2026, 10, 6))
+    assert _order(tasks_of(account, held, *days, again=True)) == [6, 5, 4, 30, 29, 28, 3, 2, 1]
+    assert _order(tasks_of(account, held, *days, again=False)) == [6, 5, 4, 30, 29, 28, 1]
+    assert tasks_of(account, {}, date(2026, 10, 7), date(2026, 10, 6), again=True) == []
+
+
+@pytest.mark.parametrize(
+    "argv", [["decision"], ["daily", "--since", "2026-10-01"], ["daily", "--accept-empty"]]
+)
 def test_since_and_the_backfill_go_together(argv: list[str]) -> None:
     with pytest.raises(SystemExit):
         main(argv)
-
-
-def test_a_pacer_that_stopped_before_is_not_asked_again() -> None:
-    pacer = MetaPacer(sleep=lambda _: None)
-    with pytest.raises(PacerStop):
-        pacer.apply(Decision(96.0, "x", 0.0, StopReason.UTILISATION, "simulated"))
-    account = DecisionAccount(WORLD)
-    assert _pull(account, pacer=pacer) == {"decision_campaigns": [], "decision_ads": [], "decision_days": []}
-    assert account.calls == []

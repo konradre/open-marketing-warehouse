@@ -466,18 +466,28 @@ A program that pauses ads could not use this warehouse: all clicks instead of li
 ad rows only for ad sets that were live at pull time, and no record of the days that were pulled. It needs to know that
 a zero is a zero. The design is in `docs/design/ads-decision-data.md`.
 
-**Added.** Three `raw` tables and three `marts` views (`meta_ads_decision_days`, `_campaigns`, `_ads`), the setting
-`sources.meta_ads.decision_events`, the command `decision --since`, and the check `decision_data`. Without the setting
-nothing is requested and nothing changes.
+**Added.** The `raw` table `meta_ads___decision_days`, one row per account and day that holds the whole pull; three
+`marts` views that unfold it (`meta_ads_decision_days`, `_campaigns`, `_ads`); the setting
+`sources.meta_ads.decision_events`; the command `decision --since`; the check `decision_data`. Without the setting
+nothing is requested, made or checked.
+
+**Built twice.** The first version kept the day, its campaigns and its ads in three tables and compared them in SQL at
+every read. A review found eleven serious ways for one day's truth to come apart between the three. Now a day is one
+row, and everything is checked before it is written.
 
 **Found while building.**
 - Meta ignores `action_report_time` since 2025-06-10: a website conversion is dated on the day it happened. The day of
   the ad cannot be asked for, so nothing here pretends to.
-- An account that never delivered got no tables, so no views, exactly when a first launch is decided. The tables are
-  now made without rows.
+- The SDK's cursor ends at an empty page even when Meta announces another. The decision reports are paged here instead.
+- `pipeline.load()` leaves a package that was extracted and not normalized, and the next `pipeline.run(source)` then loads
+  that one and returns without reading `source`. The Meta runs now use `omw.pipelines.pending.drain`.
 
 **Left open.**
+- The other seven sources still call `pipeline.load()` alone before a run (see the last point above). A crash between
+  extract and normalize makes their next run load the old package only; the one after it is right again.
 - No real account has been read. Exact equality of conversions between the grains is the strict choice; if Meta's own
-  numbers differ, days stay unknown (nothing is paused) and the check says so.
+  numbers differ, days stay unknown (nothing is paused) and the check says so. Whether a conversion can be counted in
+  both windows is not documented either.
 - The pacing cost on a new app's lowest tier: watch `ops.pacing_events` in the first week.
-- Three empty tables joined the evaluation's schema, so a run from here on is not comparable with the recorded ones.
+- `ops.sync_runs` counts the rows of a run's last load, which is the decision data when it is switched on.
+- One empty table joined the evaluation's schema, so a run from here on is not comparable with the recorded ones.

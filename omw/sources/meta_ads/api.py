@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import requests
@@ -67,3 +68,21 @@ def connect(
     api = FacebookAdsApi.init(access_token=access_token, api_version=api_version, timeout=timeout)
     api._session.requests = session or paced_session(pacer, access_token, timeout)
     return AdAccount(f"act_{account_id.removeprefix('act_')}", api=api)
+
+
+def connect_all(
+    account_ids: Sequence[str],
+    access_token: str | None,
+    pacer: MetaPacer,
+    api_version: str | None = None,
+    session: requests.Session | None = None,
+) -> dict[str, Any]:
+    """Account id (without ``act_``) -> its connected ``AdAccount``. ``session`` replaces the HTTP session
+    under the SDK (fixture mode): it is paced once and shared by every account."""
+    if not access_token:
+        raise ValueError("meta_ads needs access_token (sources.meta_ads.access_token)")
+    paced = paced_session(pacer, access_token, session=session) if session is not None else None
+    return {
+        account_id.removeprefix("act_"): connect(account_id, access_token, pacer, api_version, session=paced)
+        for account_id in account_ids
+    }

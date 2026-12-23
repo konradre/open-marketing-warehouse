@@ -19,9 +19,8 @@ from dlt.extract import DltResource
 
 from omw.pacing import MetaPacer, PacerStop
 from omw.sources.ids import id_list
-from omw.sources.meta_ads.api import connect, paced_session
+from omw.sources.meta_ads.api import connect_all
 from omw.sources.meta_ads.cadences import SyncMode, cadence_today, cadence_window
-from omw.sources.meta_ads.decision import AccountFacts, created_day, decision_events, decision_resources
 from omw.sources.meta_ads.helpers import DEFAULT_POLLING, JobPolling, export, page_entities, wait_for_job
 from omw.sources.meta_ads.leads import LeadFetcher, leads_resource, sdk_lead_fetcher
 from omw.sources.meta_ads.settings import (
@@ -281,15 +280,6 @@ def account_settings(account: Any, with_timezone: bool = False) -> tuple[str, tz
     return str(data.get("currency") or ""), timezone
 
 
-def decision_facts(account: Any) -> AccountFacts:
-    """What the decision data needs of an account: one small API call."""
-    data = export(account.api_get(fields=["currency", "timezone_name", "created_time"]))
-    timezone = account_timezone(data.get("timezone_name"))
-    return AccountFacts(
-        str(data.get("currency") or ""), timezone, created_day(data.get("created_time"), timezone)
-    )
-
-
 @dlt.source(name=SOURCE_NAME, max_table_nesting=0)
 def meta_ads(
     account_ids: Sequence[str] = dlt.config.value,
@@ -310,8 +300,6 @@ def meta_ads(
     leads: bool = False,
     lead_fetcher: LeadFetcher = sdk_lead_fetcher,
     session: requests.Session | None = None,
-    events: Mapping[str, str] | None = None,
-    decision_days: Mapping[str, Sequence[date]] | None = None,
 ) -> Iterator[DltResource]:
     """Meta Ads entities and insights for ``window`` (default: the cadence's trailing window).
 
@@ -320,8 +308,7 @@ def meta_ads(
     its own table. ``leads`` also pulls the lead-ads submissions per ad (needs ``leads_retrieval``).
     ``accounts`` injects SDK-like account objects for tests; otherwise each account is connected through
     a session wrapped by ``pacer``. ``session`` replaces the HTTP session under the SDK (fixture mode): it
-    is paced once and shared by every account. ``events`` (account id -> one action type) adds the decision
-    data (``decision.py``) of those accounts for the window, or for the ``decision_days`` of each account.
+    is paced once and shared by every account.
     """
     import time
 
@@ -348,15 +335,7 @@ def meta_ads(
     levels = list(dict.fromkeys(levels))
     breakdowns = list(dict.fromkeys(breakdowns))
     if accounts is None:
-        if not access_token:
-            raise ValueError("meta_ads needs access_token (sources.meta_ads.access_token)")
-        paced = paced_session(pacer, access_token, session=session) if session is not None else None
-        accounts = {
-            account_id.removeprefix("act_"): connect(
-                account_id, access_token, pacer, api_version, session=paced
-            )
-            for account_id in account_ids
-        }
+        accounts = connect_all(account_ids, access_token, pacer, api_version, session)
     window = window or cadence_window(mode, today or cadence_today(mode))
     settings = {account_id: account_settings(account, leads) for account_id, account in accounts.items()}
     currencies = {account_id: currency for account_id, (currency, _) in settings.items()}
@@ -374,17 +353,6 @@ def meta_ads(
         yield leads_resource(
             accounts, page_size, lambda name, items: _paced(pacer, name, items), lead_fetcher, timezones
         )
-    chosen = decision_events(events, account_ids)
-    if chosen:
-        yield from decision_resources(
-            accounts,
-            {account_id: decision_facts(accounts[account_id]) for account_id in chosen},
-            chosen,
-            window if decision_days is None else decision_days,
-            pacer,
-            page_size,
-            polling,
-            sleep,
-        )
-    logged = [*levels, *breakdowns, *(["leads"] if leads else []), *(["decision"] if chosen else [])]
-    yield _sync_windows_resource(list(accounts), window, mode, logged)
+    yield _sync_windows_resource(
+        list(accounts), window, mode, [*levels, *breakdowns, *(["leads"] if leads else [])]
+    )

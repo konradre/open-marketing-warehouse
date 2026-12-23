@@ -104,7 +104,8 @@ and `intraday_freshness` judges them on a budget of their own.
 
 **Decision data (T30, off unless `decision_events` names an account's conversion).** What a program needs to pause an
 ad: every ad whatever its set's status, link clicks, one conversion event, the account's own total, and which days are
-whole. Three report jobs per account and day, so 21 a day and 84 on the weekly reconcile, on top of the rest
+whole. One row holds one pull of one day, checked before it is written. Three report jobs per account and day, so 21 a
+day and 84 on the weekly reconcile, on top of the rest
 (`docs/design/ads-decision-data.md`).
 
 **Token:** a system-user token. Record its expiry if known, and fail the freshness check (§7) rather than going

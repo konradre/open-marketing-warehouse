@@ -4,7 +4,7 @@ reads as zero. Loaded as `pipeline`, read as `agent`."""
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -14,55 +14,143 @@ import pytest
 from clickhouse_connect.driver.client import Client
 
 from omw.checks.decision import decision_checks
-from omw.checks.results import Status
-from omw.checks.runner import existing_objects
+from omw.checks.results import CheckResult, Status
+from omw.checks.runner import existing_objects, run_checks
 from omw.pacing import MetaPacer
-from omw.pipelines.meta_ads import backfill_decision, run
+from omw.pipelines import meta_decision
+from omw.pipelines.meta_ads import RunResult, backfill_decision, run
+from omw.pipelines.meta_decision import DecisionResult
 from tests.integration.test_meta_ads_load import DATASET, _destination, _drop_everything
-from tests.unit.meta_ads.decision_world import ACCOUNT_ID, D1, D2, D3, EVENT, WORLD, AdDay, DecisionAccount
+from tests.unit.meta_ads.decision_world import (
+    ACCOUNT_ID,
+    D1,
+    D2,
+    D3,
+    EVENT,
+    WORLD,
+    AdDay,
+    Graph,
+    connected,
+)
 
 pytestmark = pytest.mark.integration
 
-TODAY = date(2026, 10, 4)
+NOON = datetime(2026, 10, 4, 16, tzinfo=UTC)
 DAYS = f"marts.{DATASET}_decision_days"
 ADS = f"marts.{DATASET}_decision_ads"
 CAMPAIGNS = f"marts.{DATASET}_decision_campaigns"
-RAW_ADS = f"raw.{DATASET}___decision_ads"
+RAW = f"raw.{DATASET}___decision_days"
+OTHER = "300000000000002"
 
 
 @pytest.fixture
 def pipeline(admin_client: Client, tmp_path: Path) -> Iterator[dlt.Pipeline]:
     _drop_everything(admin_client)
-    yield dlt.pipeline(
-        pipeline_name="meta_decision_it",
-        destination=_destination(),
-        dataset_name=DATASET,
-        pipelines_dir=str(tmp_path),
-    )
+    yield _pipeline(tmp_path)
     _drop_everything(admin_client)
 
 
-def _fill(
-    pipeline: dlt.Pipeline, rows: Sequence[AdDay] = WORLD, since: date = D1, event: str = EVENT, **fields: Any
-) -> tuple[int, DecisionAccount]:
-    pacer = MetaPacer(sleep=lambda _: None)
-    account = DecisionAccount(rows, pacer=pacer, **fields)
-    loaded, _ = backfill_decision(
-        pipeline, {ACCOUNT_ID: event}, since, TODAY, pacer=pacer, accounts={ACCOUNT_ID: account}
+def _pipeline(directory: Path) -> dlt.Pipeline:
+    return dlt.pipeline(
+        pipeline_name="meta_decision_it",
+        destination=_destination(),
+        dataset_name=DATASET,
+        pipelines_dir=str(directory),
     )
-    return loaded, account
+
+
+class Clock:
+    """Every pull a minute after the one before it: the newest pull of a day is the one that counts."""
+
+    def __init__(self, start: datetime = NOON) -> None:
+        self.at = start
+
+    def __call__(self) -> datetime:
+        self.at += timedelta(minutes=1)
+        return self.at
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
+
+
+def _fill(
+    pipeline: dlt.Pipeline,
+    clock: Clock,
+    *graphs: Graph,
+    since: date = D1,
+    event: str = EVENT,
+    **kwargs: Any,
+) -> DecisionResult:
+    graphs = graphs or (Graph(WORLD),)
+    pacer = MetaPacer(sleep=lambda _: None)
+    return backfill_decision(
+        pipeline,
+        {g.account_id: event for g in graphs},
+        since,
+        pacer=pacer,
+        accounts=connected(pacer, *graphs),
+        sleep=lambda _: None,
+        now=clock,
+        **kwargs,
+    )
+
+
+def _daily(pipeline: dlt.Pipeline, clock: Clock, *graphs: Graph) -> RunResult:
+    """The daily run as scheduled, without the reports that are not tested here."""
+    pacer = MetaPacer(sleep=lambda _: None)
+    return run(
+        pipeline,
+        "daily",
+        [g.account_id for g in graphs],
+        today=date(2026, 10, 4),
+        pacer=pacer,
+        accounts=connected(pacer, *graphs),
+        entities=(),
+        events={g.account_id: EVENT for g in graphs},
+        sleep=lambda _: None,
+        now=clock,
+    )
 
 
 def _rows(client: Client, sql: str) -> list[tuple[Any, ...]]:
     return [tuple(row) for row in client.query(sql).result_rows]
 
 
-def _state(client: Client) -> dict[date, tuple[int, str]]:
-    return {d: (whole, why) for d, whole, why in _rows(client, f"SELECT date, whole, reason FROM {DAYS}")}
+def _state(client: Client, account: str = ACCOUNT_ID) -> dict[date, tuple[int, str]]:
+    rows = _rows(client, f"SELECT date, whole, reason FROM {DAYS} WHERE account_id = '{account}'")
+    return {d: (whole, why) for d, whole, why in rows}
 
 
-def test_every_planted_number_comes_back(pipeline: dlt.Pipeline, agent_client: Client) -> None:
-    assert _fill(pipeline)[0] == 3
+def _check(client: Client, admin: Client, now: datetime = NOON, event: str = EVENT) -> CheckResult:
+    (found,) = decision_checks(client, now, {ACCOUNT_ID: event}, existing_objects(admin), 6.0)
+    return found
+
+
+def read_ads(client: Client, page: int) -> dict[tuple[date, str], Decimal] | None:
+    """The reader of docs/design/ads-decision-data.md: pages in order, and nothing at all unless every row
+    that the day list promises is there, of the same pull."""
+    want = {d: (p, n) for d, p, n in _rows(client, f"SELECT date, pull_id, ad_rows FROM {DAYS} WHERE whole")}
+    got: list[tuple[Any, ...]] = []
+    while True:
+        rows = _rows(
+            client,
+            f"SELECT date, ad_id, pull_id, spend FROM {ADS} "
+            f"ORDER BY account_id, date, ad_id LIMIT {page} OFFSET {len(got)}",
+        )
+        got += rows
+        if len(rows) < page:
+            break
+    for day, (pull, count) in want.items():
+        if sum(1 for d, _, p, _ in got if (d, p) == (day, pull)) != count:
+            return None
+    return {(d, ad): spend for d, ad, _, spend in got}
+
+
+def test_every_planted_number_comes_back(pipeline: dlt.Pipeline, clock: Clock, agent_client: Client) -> None:
+    result = _fill(pipeline, clock)
+    assert (result.whole, result.problems, result.ok) == (3, {}, True)
     assert _state(agent_client) == {D1: (1, ""), D2: (1, ""), D3: (1, "")}
     got = _rows(agent_client, f"SELECT ad_id, date, spend, impressions, link_clicks, conversions FROM {ADS}")
     want = [
@@ -71,172 +159,305 @@ def test_every_planted_number_comes_back(pipeline: dlt.Pipeline, agent_client: C
     ]
     assert sorted(got) == sorted(want)
     totals = _rows(
-        agent_client, f"SELECT date, spend, conversions, event, account_created FROM {DAYS} ORDER BY date"
+        agent_client,
+        f"SELECT date, spend, conversions, event, account_created, campaign_rows, ad_rows, timezone "
+        f"FROM {DAYS} ORDER BY date",
     )
-    made = date(2026, 9, 28)
+    made, zone = date(2026, 9, 28), "America/New_York"
     assert totals == [
-        (D1, Decimal("185.5"), 3, EVENT, made),
-        (D2, Decimal("200"), 1, EVENT, made),
-        (D3, Decimal("0"), 0, EVENT, made),
+        (D1, Decimal("185.5"), 3, EVENT, made, 2, 4, zone),
+        (D2, Decimal("200"), 1, EVENT, made, 1, 1, zone),
+        (D3, Decimal("0"), 0, EVENT, made, 0, 0, zone),
     ]
     by_campaign = f"SELECT campaign_id, sum(spend) FROM {CAMPAIGNS} GROUP BY ALL ORDER BY ALL"
     assert _rows(agent_client, by_campaign) == [("c1", Decimal("375.5")), ("c2", Decimal("10"))]
 
 
-def test_an_ad_with_the_only_conversion_missing_makes_the_day_unknown(
-    pipeline: dlt.Pipeline, agent_client: Client
+def test_large_and_fine_amounts_survive_the_packing(
+    pipeline: dlt.Pipeline, clock: Clock, agent_client: Client
 ) -> None:
-    """The campaign and the account still agree; only the ad grain tells."""
-    _fill(pipeline, lose=("a1",))
+    amount = "12345678901234.123456789"
+    patch = {(grain, D2.isoformat()): {"spend": amount} for grain in ("account", "campaign", "ad")}
+    _fill(pipeline, clock, Graph(WORLD, patch=patch))
+    for view in (DAYS, ADS, CAMPAIGNS):
+        assert _rows(agent_client, f"SELECT spend FROM {view} WHERE date = '{D2}'") == [(Decimal(amount),)]
+
+
+def test_a_day_that_is_not_whole_keeps_no_number(
+    pipeline: dlt.Pipeline, clock: Clock, agent_client: Client
+) -> None:
+    result = _fill(pipeline, clock, Graph(WORLD, lose=("a1",)))
+    assert result.whole == 1 and set(result.problems) == {(ACCOUNT_ID, D1), (ACCOUNT_ID, D2)}
     state = _state(agent_client)
-    assert state[D1] == state[D2] == (0, "the ads of a campaign do not add up to it")
-    assert state[D3] == (1, "")
+    assert state[D1] == state[D2] == (0, "the ads of campaign c1 do not add up to it")
+    nothing = f"SELECT spend, impressions, link_clicks, conversions FROM {DAYS} WHERE NOT whole"
+    assert _rows(agent_client, nothing) == [(0, 0, 0, 0)] * 2
     assert _rows(agent_client, f"SELECT count() FROM {ADS}") == [(0,)]
 
 
-def test_a_conversion_lost_alone_is_enough(pipeline: dlt.Pipeline, agent_client: Client) -> None:
-    whole = {"actions": [{"action_type": "link_click", "value": "60"}]}
-    _fill(pipeline, patch={("ad", D1.isoformat()): whole})
-    assert _state(agent_client)[D1] == (0, "the ads of a campaign do not add up to it")
-
-
-def test_campaigns_that_miss_part_of_the_account_make_the_day_unknown(
-    pipeline: dlt.Pipeline, agent_client: Client
+def test_a_failed_pull_takes_the_place_of_the_earlier_one(
+    pipeline: dlt.Pipeline, clock: Clock, agent_client: Client
 ) -> None:
-    _fill(pipeline, patch={("account", D2.isoformat()): {"spend": "250.00"}})
-    assert _state(agent_client)[D2] == (0, "the campaigns do not add up to the account")
+    """Meta corrected the day, and the pull that saw the correction broke off: the old zero is not true."""
+    _fill(pipeline, clock)
+    result = _daily(pipeline, clock, Graph(WORLD, failed_on=(D2, "ad")))
+    assert result.decision is not None and result.decision.ok and result.ok
+    state = _state(agent_client)
+    assert state[D2][0] == 0 and "Job Failed" in state[D2][1] and state[D1] == state[D3] == (1, "")
+    assert _rows(agent_client, f"SELECT count() FROM {ADS} WHERE date = '{D2}'") == [(0,)]
+    assert _rows(agent_client, f"SELECT count() FROM {DAYS} WHERE date = '{D2}'") == [(1,)]
 
 
-def test_rounding_and_late_impressions_are_not_a_difference(
-    pipeline: dlt.Pipeline, agent_client: Client
+def test_a_rate_limit_keeps_what_it_did_not_contradict(
+    pipeline: dlt.Pipeline, clock: Clock, admin_client: Client, agent_client: Client
 ) -> None:
-    _fill(pipeline, patch={("account", D2.isoformat()): {"spend": "201.90", "impressions": "9080"}})
-    assert _state(agent_client)[D2] == (1, "")
+    _fill(pipeline, clock)
+    before = _rows(agent_client, f"SELECT date, pull_id FROM {DAYS} ORDER BY ALL")
+    unread = _daily(pipeline, clock, Graph(WORLD, limited_on=(D3, "account"), facts={"created_time": None}))
+    assert unread.ok and unread.stopped is not None
+    after = dict(_rows(agent_client, f"SELECT date, pull_id FROM {DAYS} ORDER BY ALL"))
+    assert after[D3] == dict(before)[D3]
+    _daily(pipeline, clock, Graph(WORLD, limited_on=(D3, "ad")))
+    assert "was stopped" in _state(agent_client)[D3][1]
+    stops = "SELECT count() FROM ops.pacing_events WHERE source = 'meta_ads' AND event = 'stopped'"
+    assert _rows(admin_client, stops)[0][0] >= 2
 
 
-def test_a_row_lost_after_the_load_shows_at_the_next_read(
-    pipeline: dlt.Pipeline, admin_client: Client, agent_client: Client
+def test_a_backfill_leaves_its_stop_in_ops(
+    pipeline: dlt.Pipeline, clock: Clock, admin_client: Client
 ) -> None:
-    """A load in progress looks the same: the day's record is there and its rows are not, or not all."""
-    _fill(pipeline)
-    admin_client.command(f"DELETE FROM {RAW_ADS} WHERE ad_id = 'a2'")
-    assert _state(agent_client)[D1] == (0, "stored rows are not the ones that were pulled")
-    admin_client.command(
-        f"INSERT INTO {RAW_ADS} SELECT * FROM {RAW_ADS} WHERE ad_id = 'a1' AND date = '{D2}'"
-    )
-    assert _state(agent_client)[D2] == (0, "stored rows are not the ones that were pulled")
+    logged = "SELECT count() FROM ops.pacing_events WHERE mode = 'decision' AND event = 'stopped'"
+    _fill(pipeline, clock)
+    before = _rows(admin_client, logged)[0][0]
+    stopped = _fill(pipeline, clock, Graph(WORLD, limited_on=(D3, "account")), event="lead")
+    assert stopped.stopped is not None and stopped.whole == 0
+    assert _rows(admin_client, logged)[0][0] == before + 1
 
 
-def test_a_backfill_pulls_only_what_is_not_whole(pipeline: dlt.Pipeline, agent_client: Client) -> None:
-    _fill(pipeline, lose=("a2",))
-    loaded, account = _fill(pipeline)
-    assert loaded == 1 and {day for _, day in account.calls} == {D1.isoformat()}
+def test_silence_does_not_erase_a_day_that_delivered(
+    pipeline: dlt.Pipeline, clock: Clock, agent_client: Client
+) -> None:
+    _fill(pipeline, clock)
+    for _ in range(2):  # the second pull still knows, although the first left no number
+        _daily(pipeline, clock, Graph(WORLD, silent=[D1, D2, D3]))
+        state = _state(agent_client)
+        assert state[D1][0] == state[D2][0] == 0 and "reported before" in state[D1][1]
+        assert state[D3] == (1, "")
+    _daily(pipeline, clock, Graph(WORLD))
     assert _state(agent_client)[D1] == (1, "")
-    assert _fill(pipeline)[0] == 0
+    _daily(pipeline, clock, Graph(WORLD, silent=[D1]))
+    _fill(pipeline, clock, Graph(WORLD, silent=[D1]), accept_empty=True)  # somebody looked, and it is so
+    _daily(pipeline, clock, Graph(WORLD, silent=[D1]))
+    assert _state(agent_client)[D1] == (1, "")
 
 
-def test_another_event_is_pulled_again_from_the_start(pipeline: dlt.Pipeline, agent_client: Client) -> None:
-    _fill(pipeline)
-    assert _fill(pipeline, event="lead")[0] == 3
+def test_the_campaigns_report_alone_is_enough_to_doubt_a_zero(
+    pipeline: dlt.Pipeline, clock: Clock, admin_client: Client, agent_client: Client
+) -> None:
+    """The first pull ever: only the ordinary report of the same run says that the day delivered."""
+
+    class Forgetful(Graph):
+        def _start(self, params: dict[str, Any]) -> Any:
+            decision = "inline_link_clicks" in params["fields"]
+            self.silent = [D1] if decision else ()
+            return super()._start(params)
+
+    _daily(pipeline, clock, Forgetful(WORLD))
+    assert _rows(admin_client, f"SELECT count() FROM raw.{DATASET}___insights_campaigns")[0][0] == 3
+    assert "reported before" in _state(agent_client)[D1][1] and _state(agent_client)[D2] == (1, "")
+
+
+def test_a_backfill_pulls_only_what_is_not_whole(
+    pipeline: dlt.Pipeline, clock: Clock, agent_client: Client
+) -> None:
+    _fill(pipeline, clock, Graph(WORLD, lose=("a2",)))
+    again = Graph(WORLD)
+    assert _fill(pipeline, clock, again).whole == 1 and {day for _, day in again.calls} == {D1.isoformat()}
+    assert _state(agent_client)[D1] == (1, "")
+    idle = Graph(WORLD)
+    assert _fill(pipeline, clock, idle).whole == 0 and idle.calls == []
+
+
+def test_a_day_that_always_fails_does_not_hold_up_the_rest(
+    pipeline: dlt.Pipeline, clock: Clock, agent_client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Loads of one day, a quota of one day per run, and the newest day can never be read."""
+    monkeypatch.setattr(meta_decision, "CHUNK_DAYS", 1)
+    patch = {("account", D3.isoformat()): {"spend": "-"}}
+    broken = [AdDay(D3, "c1", "s1", "a1", 1.0, 1, 0), *WORLD]
+    for limited in (D2, D1):
+        _fill(pipeline, clock, Graph(broken, patch=patch, limited_on=(limited, "account")))
+    _fill(pipeline, clock, Graph(broken, patch=patch, limited_on=(D3, "account")))
+    state = _state(agent_client)
+    assert state[D1] == state[D2] == (1, "") and state[D3][0] == 0
+
+
+def test_another_event_is_pulled_again_from_the_start(
+    pipeline: dlt.Pipeline, clock: Clock, agent_client: Client
+) -> None:
+    _fill(pipeline, clock)
+    assert _fill(pipeline, clock, event="lead").whole == 3
     assert _rows(agent_client, f"SELECT DISTINCT event, conversions FROM {DAYS}") == [("lead", 0)]
 
 
-def test_a_stop_keeps_the_days_before_it_and_the_next_run_goes_on(
-    pipeline: dlt.Pipeline, agent_client: Client
-) -> None:
-    assert _fill(pipeline, stop_on=(D2, "campaign"))[0] == 1
-    assert set(_state(agent_client)) == {D1}
-    assert _fill(pipeline)[0] == 2 and len(_state(agent_client)) == 3
-
-
 def test_an_account_that_never_delivered_is_whole_and_zero(
-    pipeline: dlt.Pipeline, agent_client: Client
+    pipeline: dlt.Pipeline, clock: Clock, agent_client: Client
 ) -> None:
-    _fill(pipeline, rows=())
+    _fill(pipeline, clock, Graph(()))
     assert _rows(agent_client, f"SELECT count(), sum(whole), sum(spend) FROM {DAYS}") == [(3, 3, Decimal(0))]
 
 
-def test_the_daily_run_restates_a_day_in_place(pipeline: dlt.Pipeline, agent_client: Client) -> None:
-    def daily(rows: Sequence[AdDay]) -> None:
-        pacer = MetaPacer(sleep=lambda _: None)
-        account = DecisionAccount(rows, pacer=pacer)
-        run(
-            pipeline,
-            "daily",
-            [ACCOUNT_ID],
-            today=TODAY,
-            pacer=pacer,
-            accounts={ACCOUNT_ID: account},
-            entities=(),
-            events={ACCOUNT_ID: EVENT},
-        )
+def test_one_account_that_cannot_be_read_does_not_hold_up_the_other(
+    pipeline: dlt.Pipeline, clock: Clock, agent_client: Client
+) -> None:
+    _fill(pipeline, clock, Graph(WORLD), Graph(WORLD, account_id=OTHER))
+    refused = Graph(WORLD, refused_on=(D3, "account"))
+    result = _daily(pipeline, clock, refused, Graph(WORLD, account_id=OTHER))
+    assert result.decision is not None and set(result.decision.failed) == {ACCOUNT_ID} and not result.ok
+    # D3 was read first by the backfill, so it is the first to be read again. No other day is tried then.
+    assert not {D1.isoformat(), D2.isoformat()} & {day for grain, day in refused.calls if grain == "account"}
+    assert _state(agent_client)[D3] == (0, "Meta refused with error 100 (HTTP 400)")
+    assert _state(agent_client)[D1] == (1, "")
+    assert set(_state(agent_client, OTHER).values()) == {(1, "")}
+    nowhere = Graph(WORLD, facts={"timezone_name": None})
+    lost = _fill(pipeline, clock, nowhere, Graph(WORLD, account_id=OTHER), event="lead")
+    assert "timezone_name" in lost.failed[ACCOUNT_ID] and nowhere.calls == [] and lost.whole == 3
 
-    daily(WORLD)
+
+def test_a_day_changes_as_a_whole_and_the_reader_notices(
+    pipeline: dlt.Pipeline, clock: Clock, admin_client: Client, agent_client: Client
+) -> None:
+    _fill(pipeline, clock)
     before = _rows(agent_client, f"SELECT pull_id FROM {DAYS} ORDER BY ALL")
-    daily(WORLD[1:])  # Meta took the first ad's day back
+    _daily(pipeline, clock, Graph(WORLD[1:]))  # Meta took the first ad's day back
     assert _rows(agent_client, f"SELECT pull_id FROM {DAYS} ORDER BY ALL") != before
-    assert set(_state(agent_client).values()) == {(1, "")} and len(_state(agent_client)) == 7
     assert _rows(agent_client, f"SELECT sum(spend) FROM {ADS} WHERE date = '{D1}'") == [(Decimal("85.5"),)]
+    assert _rows(admin_client, f"SELECT count(), uniqExact(date) FROM {RAW}") == [(6, 6)]  # one row per day
+    found = [read_ads(agent_client, page) for page in (1, 2, 100)]
+    assert found[0] == found[1] == found[2] and found[0] is not None and len(found[0]) == 4
+
+
+def test_two_pulls_of_a_day_side_by_side_read_as_the_newer_one(
+    pipeline: dlt.Pipeline, clock: Clock, admin_client: Client, agent_client: Client
+) -> None:
+    """What a reader meets while a merge runs: the new row is in and the old one is not gone yet."""
+    _fill(pipeline, clock)
+    admin_client.command(
+        f"INSERT INTO {RAW} SELECT * REPLACE ('older' AS pull_id, pulled_at - 3600 AS pulled_at) "
+        f"FROM {RAW} WHERE date = '{D1}'"
+    )
+    assert _rows(agent_client, f"SELECT countIf(pull_id = 'older'), count() FROM {DAYS}") == [(0, 3)]
+    found = read_ads(agent_client, 100)
+    assert found is not None and len(found) == len(WORLD)
+
+
+def test_a_run_that_died_before_normalizing_is_finished_first(
+    pipeline: dlt.Pipeline, clock: Clock, agent_client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = type(pipeline).normalize
+
+    def die(*_: Any, **__: Any) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(type(pipeline), "normalize", die)
+    with pytest.raises(KeyboardInterrupt):
+        _fill(pipeline, clock, since=D3)
+    monkeypatch.setattr(type(pipeline), "normalize", real)
+    assert pipeline.has_pending_data
+    assert _fill(pipeline, clock).whole == 2  # D3 came from the package that was left
+    assert set(_state(agent_client)) == {D1, D2, D3} and not pipeline.has_pending_data
+
+
+def test_a_pull_that_did_not_arrive_is_an_error(
+    pipeline: dlt.Pipeline, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fill(pipeline, clock, since=D3)
+    monkeypatch.setattr(type(pipeline), "run", lambda self, source: list(source.resources["decision_days"]))
+    with pytest.raises(RuntimeError, match="is not stored"):
+        _fill(pipeline, clock)
 
 
 def test_the_check_names_the_days_that_are_not_whole(
-    pipeline: dlt.Pipeline, admin_client: Client, agent_client: Client
+    pipeline: dlt.Pipeline, clock: Clock, admin_client: Client, agent_client: Client
 ) -> None:
-    _fill(pipeline)
-    (good,) = decision_checks(agent_client, TODAY, existing_objects(admin_client))
+    assert "ever pulled" in _check(agent_client, admin_client).detail
+    _fill(pipeline, clock)
+    good = _check(agent_client, admin_client)
     assert good.status is Status.PASS and good.expected == 3
-    (late,) = decision_checks(agent_client, TODAY + timedelta(days=2), existing_objects(admin_client))
+    late = _check(agent_client, admin_client, NOON + timedelta(days=2))
     assert late.status is Status.FAIL and "2 day(s)" in late.detail and "never pulled" in late.detail
-    admin_client.command(f"DELETE FROM {RAW_ADS} WHERE ad_id = 'a2'")
-    (bad,) = decision_checks(agent_client, TODAY, existing_objects(admin_client))
-    assert bad.status is Status.FAIL and str(D1) in bad.detail and "stored rows" in bad.detail
-    assert decision_checks(agent_client, TODAY, set()) == []
+    _daily(pipeline, clock, Graph(WORLD, lose=("a2",)))
+    bad = _check(agent_client, admin_client)
+    assert bad.status is Status.FAIL and str(D1) in bad.detail and "do not add up" in bad.detail
+    (never,) = decision_checks(agent_client, NOON, {OTHER: EVENT}, existing_objects(admin_client), 6.0)
+    assert never.status is Status.FAIL and never.report == OTHER
+
+
+def test_a_day_is_due_by_the_account_clock_and_after_the_budget(
+    pipeline: dlt.Pipeline, clock: Clock, admin_client: Client, agent_client: Client
+) -> None:
+    _fill(pipeline, clock)
+    over = datetime(2026, 10, 5, 4, tzinfo=UTC)  # 4 October ends in New York
+    assert _check(agent_client, admin_client, over + timedelta(hours=5, minutes=59)).status is Status.PASS
+    assert "2026-10-04" in _check(agent_client, admin_client, over + timedelta(hours=6)).detail
 
 
 def test_the_check_warns_of_an_event_nobody_has_seen(
-    pipeline: dlt.Pipeline, admin_client: Client, agent_client: Client
+    pipeline: dlt.Pipeline, clock: Clock, admin_client: Client, agent_client: Client
 ) -> None:
-    _fill(pipeline, event="offsite_conversion.custom.typo")
-    (warned,) = decision_checks(agent_client, TODAY, existing_objects(admin_client))
+    _fill(pipeline, clock, event="offsite_conversion.custom.typo")
+    warned = _check(agent_client, admin_client, event="offsite_conversion.custom.typo")
     assert warned.status is Status.WARN and "typo" in warned.detail and "163 link clicks" in warned.detail
 
 
-def test_the_views_are_commented_and_raw_stays_hidden(pipeline: dlt.Pipeline, agent_client: Client) -> None:
-    _fill(pipeline)
+def test_days_counted_for_an_earlier_event_fail_the_check(
+    pipeline: dlt.Pipeline, clock: Clock, admin_client: Client, agent_client: Client
+) -> None:
+    """From the moment the setting changes, before the first pull for the new event."""
+    _fill(pipeline, clock, event="lead")
+    assert "3 day(s)" in _check(agent_client, admin_client).detail
+    _fill(pipeline, clock, since=D3)
+    mixed = _check(agent_client, admin_client)
+    assert mixed.status is Status.FAIL and "2 day(s)" in mixed.detail and "counted for lead" in mixed.detail
+
+
+def test_without_the_setting_nothing_is_pulled_made_or_checked(
+    pipeline: dlt.Pipeline, clock: Clock, admin_client: Client
+) -> None:
+    pacer = MetaPacer(sleep=lambda _: None)
+    graph = Graph(WORLD)
+    accounts = connected(pacer, graph)
+    today = date(2026, 10, 4)
+    run(pipeline, "daily", [ACCOUNT_ID], today=today, pacer=pacer, accounts=accounts, entities=())
+    assert {grain for grain, _ in graph.calls} == {"campaign"}
+    assert not {name for name in existing_objects(admin_client) if "decision" in name}
+    checked = run_checks(admin_client, NOON, {}, write=False, today=today)
+    assert not [r for r in checked.results if r.check == "decision_data"]
+
+
+def test_the_views_are_commented_and_raw_stays_hidden(
+    pipeline: dlt.Pipeline, clock: Clock, agent_client: Client
+) -> None:
+    _fill(pipeline, clock)
     names = [v.removeprefix("marts.") for v in (DAYS, ADS, CAMPAIGNS)]
     listed = ", ".join(f"'{n}'" for n in names)
     bare = f"SELECT table, name FROM system.columns WHERE table IN ({listed}) AND comment = ''"
     assert _rows(agent_client, bare) == []
-    pulled = _rows(agent_client, f"SELECT max(pulled_at) FROM {DAYS}")[0][0]
-    assert isinstance(pulled, datetime)
+    for name in names:
+        kind = name.removeprefix(f"{DATASET}_")
+        said = f"SELECT DISTINCT source, report FROM marts.{name}"
+        assert _rows(agent_client, said) == [("meta_ads", kind)]
     with pytest.raises(Exception, match="(?i)not enough privileges|access_denied|unknown"):
-        agent_client.query(f"SELECT 1 FROM {RAW_ADS}")
+        agent_client.query(f"SELECT 1 FROM {RAW}")
 
 
-def test_days_counted_for_an_earlier_event_fail_the_check(
-    pipeline: dlt.Pipeline, admin_client: Client, agent_client: Client
-) -> None:
-    _fill(pipeline, event="lead")
-    pacer = MetaPacer(sleep=lambda _: None)
-    account = DecisionAccount(WORLD, pacer=pacer)
-    accounts = {ACCOUNT_ID: account}
-    backfill_decision(pipeline, {ACCOUNT_ID: EVENT}, D3, TODAY, pacer=pacer, accounts=accounts)
-    (mixed,) = decision_checks(agent_client, TODAY, existing_objects(admin_client))
-    assert mixed.status is Status.FAIL and "2 day(s)" in mixed.detail and "counted for lead" in mixed.detail
-
-
-def test_an_unreadable_day_is_unknown_and_says_why(pipeline: dlt.Pipeline, agent_client: Client) -> None:
-    """Its record has no rows and totals of zero, so everything else about it agrees."""
-    half = {"actions": [{"action_type": EVENT, "value": "1.5", "7d_click": "1.5"}]}
-    _fill(pipeline, patch={("ad", D1.isoformat()): half})
-    whole, why = _state(agent_client)[D1]
-    assert whole == 0 and "not a whole number" in why
-
-
-def test_an_ad_listed_twice_makes_the_day_unknown_however_small(
-    pipeline: dlt.Pipeline, agent_client: Client
-) -> None:
-    """The sums cannot tell: a second row of forty cents is inside the rounding."""
-    small = AdDay(D2, "c1", "s1", "a5", 0.4, 1, 0)
-    _fill(pipeline, rows=(*WORLD, small), twice=("a5",))
-    assert _state(agent_client)[D2] == (0, "one campaign or ad has two rows")
+def test_a_big_account_fits(pipeline: dlt.Pipeline, clock: Clock, agent_client: Client) -> None:
+    """5,000 ads on each of three days: one row per day, read back in pages of the agent's row limit."""
+    many: Sequence[AdDay] = [
+        AdDay(day, f"c{n % 40}", f"s{n % 400}", f"a{n:05d}", 1.25, 100, 1)
+        for day in (D1, D2, D3)
+        for n in range(5000)
+    ]
+    assert _fill(pipeline, clock, Graph(many), page_size=5000).whole == 3
+    found = read_ads(agent_client, 10_000)
+    assert found is not None and len(found) == 15_000 and sum(found.values()) == Decimal("18750")

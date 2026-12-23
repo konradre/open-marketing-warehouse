@@ -17,6 +17,7 @@ from typing import Any, Protocol
 
 import dlt
 
+from omw.checks.decision import configured_events
 from omw.checks.expiry import read_expiries
 from omw.demo import warehouse
 from omw.demo.fixtures import Manifest
@@ -51,6 +52,9 @@ class Mode(Protocol):
 
     def expiries(self, source: str) -> dict[str, Any]:
         """The credential end dates the expiry check should look at after a sync of ``source``."""
+
+    def decision_events(self, sources: set[str]) -> dict[str, str]:
+        """The Meta accounts whose decision data is checked with ``sources``, and the conversion of each."""
 
     def child_args(self) -> list[str]:
         """Arguments that put an ``omw sync`` child process in the same mode."""
@@ -102,6 +106,9 @@ class LiveMode:
 
     def expiries(self, source: str) -> dict[str, Any]:
         return read_expiries([source])
+
+    def decision_events(self, sources: set[str]) -> dict[str, str]:
+        return configured_events(sources)
 
     def child_args(self) -> list[str]:
         return []
@@ -167,6 +174,10 @@ class FixtureMode:
     def expiries(self, source: str) -> dict[str, Any]:
         """Fixture mode has no credentials, so nothing expires unless a rehearsal says so."""
         return {source: self._expiries[source]} if source in self._expiries else {}
+
+    def decision_events(self, sources: set[str]) -> dict[str, str]:
+        """The fixtures hold no account report, so there is no decision data to judge."""
+        return {}
 
     def child_args(self) -> list[str]:
         return ["--fixtures", str(self.directory)]
