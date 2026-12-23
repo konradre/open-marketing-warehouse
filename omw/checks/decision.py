@@ -97,7 +97,10 @@ def _check(
         detail = f"{len(off)} day(s) not usable, the last {named}: {why.get(off[-1], 'never pulled')}"
         return _result(account_id, Status.FAIL, len([day for day in due if day in good]), len(due), detail)
     # Warnings do not hide one another: each says something else that is wrong, and all of them are named.
-    warnings = [*_history(rows[0][0], newest[8], last, start, good, why), *_inexact(account_id, last, good)]
+    # What Meta still reports on is counted from the account's day NOW, like the loader counts it, and not
+    # from the day that is due: the freshness budget says nothing about how far back Meta goes.
+    within = reach(last_whole_day(ZoneInfo(newest[7]), now.astimezone(UTC)))
+    warnings = [*_history(rows[0][0], newest[8], within, start, good, why), *_inexact(account_id, good)]
     clicks, seen = (sum(int(row[n]) for day, row in good.items() if day >= start) for n in (4, 5))
     if clicks and not seen:  # a name nobody reports reads as an ad that never converts
         warnings.append(
@@ -109,12 +112,11 @@ def _check(
 
 
 def _history(
-    first: date, made: date, last: date, start: date, good: Mapping[date, Any], why: Mapping[date, str]
+    first: date, made: date, within: date, start: date, good: Mapping[date, Any], why: Mapping[date, str]
 ) -> list[str]:
     """The days before the window that cannot be used or were never pulled, from the day the account was made
     (the view's word: the earliest any pull said, or the first delivery seen) or from the first day Meta
     still has, whichever is later. Of an account nobody knows the making of, nobody knows the history."""
-    within = reach(last)
     if made.year <= 1970:
         return [
             f"no pull ever said when the account was made: days before {first} may be missing, and nothing "
@@ -127,25 +129,34 @@ def _history(
         if day not in good and day not in why
     ]
     older = sorted({day for day in why if day < start} | set(absent))
+    # Before Meta's reach: a day that was pulled in time and is still good is there; any other never will be.
+    gone = sum(made + timedelta(days=n) not in good for n in range(max((min(within, start) - made).days, 0)))
+    lost = (
+        [
+            f"{gone} day(s) of its history are older than Meta's reports and are not stored: they cannot be "
+            "had any more, and nothing that needs the whole history can be known of this account"
+        ]
+        if gone
+        else []
+    )
     if not older:
-        return []
-    gone = (within - made).days
-    lost = f" {gone} earlier day(s) are older than Meta's reports" if gone > 0 else ""
+        return lost
     return [
         f"{len(older)} older day(s) not usable, {len(absent)} of them never pulled, the last {older[-1]}: "
         f"{why.get(older[-1], 'never pulled')}. Until `decision --since {older[0]}` has pulled them, "
-        f"nothing that needs the whole history is known.{lost}"
+        "nothing that needs the whole history is known",
+        *lost,
     ]
 
 
-def _inexact(account_id: str, last: date, good: Mapping[date, Any]) -> list[str]:
+def _inexact(account_id: str, good: Mapping[date, Any]) -> list[str]:
     inexact = sorted(day for day, row in good.items() if not row[9])
     if not inexact:
         return []
-    named = " ".join(f"--again {account_id}:{day}" for day in inexact[-3:])
     return [
-        f"{len(inexact)} whole day(s) whose totals do not add up to the unit, the last {inexact[-1]}: who "
-        f"needs exact totals cannot use them. `decision --since {last} {named}` asks Meta again"
+        f"{len(inexact)} whole day(s) whose totals do not add up to the unit, from {inexact[0]} to "
+        f"{inexact[-1]}: who needs exact totals cannot use them. `decision --since {inexact[0]} --inexact` "
+        f"asks Meta again for every one of them (`--again {account_id}:<day>` for one)"
     ]
 
 

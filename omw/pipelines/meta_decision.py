@@ -29,6 +29,7 @@ from omw.sources.meta_ads.api import connect_all
 from omw.sources.meta_ads.decision import (
     DECISION_TABLE,
     DayPull,
+    asked_again_record,
     counted_action,
     day_columns,
     pull_day,
@@ -67,6 +68,8 @@ class Held:
     zone: str = "UTC"
     created: date | None = None
     """The day the account was made, as the warehouse has it: the earliest any pull ever said."""
+    exact: bool = True
+    """Every total of the day equals the rows below it to the unit."""
 
     def last_word(self, day: date) -> bool:
         """The day was read after Meta had stopped changing it, by the account's own calendar."""
@@ -117,6 +120,7 @@ def tasks_of(
     last: date,
     again: bool,
     now: datetime | None = None,
+    delivered: date | None = None,
 ) -> list[Task]:
     """The days of ``first``..``last`` to pull (``window``), every older one that was pulled and cannot be
     used (``repair``), and every one that was last read while Meta could still change it (``final``).
@@ -126,8 +130,12 @@ def tasks_of(
     backfill's window holds the days it names that are due for their last read too, and those whose figures
     are overdue at ``now`` (``is_overdue``, the rule of the check): that is how a long gap is caught up, and
     how the command the check names repairs what the check found. How many of the last two kinds one run
-    takes is for the run to say (``within_budget``), over all its accounts."""
+    takes is for the run to say (``within_budget``), over all its accounts. ``delivered``: the first day on
+    which delivery of the account is on record, by a pull or by a witness (``first_delivery``): where anybody
+    knows when the account was made, that day is no later than this one, also before its first pull is
+    stored (the view says the same from then on)."""
     born = [day for day in (account.created, *(h.created for h in held.values())) if day]
+    born += [delivered] if born and delivered else []
     oldest = max(reach(last), min(born, default=date.min))
     first = max(first, oldest)
     known = {day: h for day, h in held.items() if oldest <= day <= last}
@@ -185,14 +193,23 @@ def held_days(pipeline: dlt.Pipeline, account_id: str) -> dict[date, Held]:
     """Every day of the account that was pulled, as the view judges it now."""
     with pipeline.sql_client() as client:
         rows = client.execute_sql(
-            f"SELECT date, whole, event, pulled_at, timezone, account_created FROM {VIEW} "
+            f"SELECT date, whole, event, pulled_at, timezone, account_created, exact FROM {VIEW} "
             "WHERE account_id = %s",
             account_id,
         )
     return {
-        day: Held(bool(whole), event, instant(at), zone, made if made.year > 1970 else None)
-        for day, whole, event, at, zone, made in rows or []
+        day: Held(bool(whole), event, instant(at), zone, made if made.year > 1970 else None, bool(exact))
+        for day, whole, event, at, zone, made, exact in rows or []
     }
+
+
+def first_delivery(pipeline: dlt.Pipeline, account_id: str) -> date | None:
+    """The first day on which delivery of the account is on record, by a pull or by a witness."""
+    with pipeline.sql_client() as client:
+        rows = client.execute_sql(
+            f"SELECT min(date), count() FROM {RAW_DAYS} WHERE account_id = %s AND delivery_seen", account_id
+        )
+    return rows[0][0] if rows and rows[0][1] else None
 
 
 def _columns_of(pipeline: dlt.Pipeline, table: str) -> set[str]:
@@ -370,6 +387,7 @@ def pull_decision(
     since: date | None = None,
     accept_empty: Collection[tuple[str, date]] = (),
     again: Collection[tuple[str, date]] = (),
+    inexact: bool = False,
     accounts: Mapping[str, Any] | None = None,
     access_token: str | None = None,
     api_version: str | None = None,
@@ -387,7 +405,11 @@ def pull_decision(
     and when Meta says so too, only a pull that shows delivery later speaks against it.
 
     ``again``: account days to pull once more whatever the warehouse holds of them, a whole and final one
-    too: the way to ask Meta again for a day whose totals do not add up to the unit (``exact``)."""
+    too: the way to ask Meta again for a day whose totals do not add up to the unit (``exact``). ``inexact``:
+    every such day from ``since`` on, of every account. A day that is asked again is unknown from the moment
+    it is asked (``asked_again_record``, stored before Meta is asked): should the answer be lost, with the
+    process or with its package, the day is pulled like any that cannot be used, by every run, until an
+    answer is stored. What is named is no part of any budget of the run."""
     if (days is None) == (since is None):
         raise ValueError("pull_decision takes either days or since")
     result = DecisionResult()
@@ -412,10 +434,23 @@ def pull_decision(
         if (account.created or date.min) < reach(last):
             result.out_of_reach[account_id] = reach(last)
         held = held_days(pipeline, account_id)
-        mine = tasks_of(account, held, first, last, again=since is None, now=now())
-        named = {day for a, day in (*accept_empty, *again) if a == account_id}
-        asked = {day for day in named if day <= last} - {t.day for t in mine}
-        tasks += [*mine, *(Task(account, day, held.get(day)) for day in sorted(asked))]
+        seen = first_delivery(pipeline, account_id)
+        mine = tasks_of(account, held, first, last, again=since is None, now=now(), delivered=seen)
+        doubted = {day for a, day in again if a == account_id}
+        if inexact:
+            doubted |= {day for day, h in held.items() if h.whole and not h.exact and day >= first}
+        # Only what Meta still has can be answered, and nothing else is made unknown for asking.
+        doubted = {day for day in doubted if reach(last) <= day <= last}
+        named = doubted | {day for a, day in accept_empty if a == account_id and day <= last}
+        # On record before Meta is asked: an answer that gets lost must not leave the old one standing.
+        if doubted:
+            marks = [asked_again_record(account, day, now()) for day in sorted(doubted)]
+            _load(pipeline, marks)
+            _stored(pipeline, [(m["pull_id"], (m["account_id"], m["date"])) for m in marks])
+            held = held_days(pipeline, account_id)
+        # What somebody named is a day of the window, whatever else it is due for: no budget cuts it.
+        tasks += [t for t in mine if t.day not in named]
+        tasks += [Task(account, day, held.get(day)) for day in sorted(named)]
     tasks = within_budget(tasks, backfill=since is not None)
     tasks.sort(key=lambda task: task.order)
 

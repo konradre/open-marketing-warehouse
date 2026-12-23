@@ -389,6 +389,7 @@ def backfill_decision(
     now: Callable[[], datetime] = instant,
     accept_empty: Collection[tuple[str, date]] = (),
     again: Collection[tuple[str, date]] = (),
+    inexact: bool = False,
     **kwargs: Any,
 ) -> DecisionResult:
     """Pull the decision data of every day from ``since`` on that is not whole yet, and of every day named in
@@ -406,6 +407,7 @@ def backfill_decision(
         now=now,
         accept_empty=accept_empty,
         again=again,
+        inexact=inexact,
         **_decision_kwargs(kwargs),
     )
     if record_ops:
@@ -499,9 +501,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         metavar="ACCOUNT:DATE",
         help="with decision: pull this one day once more, whatever is held of it (a whole, final day too)",
     )
+    parser.add_argument(
+        "--inexact",
+        action="store_true",
+        help="with decision: pull once more every whole day from --since on that does not add up exactly",
+    )
     args = parser.parse_args(argv)
-    if (args.accept_empty or args.again) and args.mode != "decision":
-        parser.error("--accept-empty and --again go with the decision mode")
+    if (args.accept_empty or args.again or args.inexact) and args.mode != "decision":
+        parser.error("--accept-empty, --again and --inexact go with the decision mode")
     if (args.mode == "decision") != (args.since is not None):
         parser.error("--since goes with the decision mode, which needs it")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -519,6 +526,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             token_expires_at=expires_at,
             accept_empty=args.accept_empty,
             again=args.again,
+            inexact=args.inexact,
         )
         log_decision(filled)
         return 0 if filled.ok else 1

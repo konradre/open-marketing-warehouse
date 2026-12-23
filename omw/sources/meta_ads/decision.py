@@ -516,6 +516,17 @@ def witness_record(account_id: str, day: date, event: str, at: datetime) -> dict
     }
 
 
+ASKED_AGAIN = "asked again, and not answered yet"
+
+
+def asked_again_record(account: DecisionAccount, day: date, at: datetime) -> dict[str, Any]:
+    """The row that says somebody doubts what is held of this day and has asked Meta again. It has the shape
+    of a pull that failed, so it is the day's newest pull until the answer is stored, and the day is unknown
+    and is pulled again by every run until then. It says nothing of delivery."""
+    record = _record(account, day, None, ASKED_AGAIN, False)
+    return record | {"pulled_at": at, "finished_at": at, "confirmed_empty": False}
+
+
 def _packed(rows: Mapping[tuple[str, ...], Measures]) -> str:
     """The rows as one JSON text the views unfold: ids, then the measures in the order of ``MEASURES``."""
     return json.dumps(
