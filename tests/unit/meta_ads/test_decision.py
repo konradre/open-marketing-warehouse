@@ -163,6 +163,15 @@ def test_an_answer_that_made_the_pacer_stop_is_read_all_the_same(world: list[AdD
     assert empty is not None and not empty.record["whole"] and not empty.record["delivery_seen"]
 
 
+def test_more_conversions_in_a_day_than_in_a_week_are_no_answer() -> None:
+    """The window of seven days got lost, and the one of a day shows that it was not empty."""
+    row = {"actions": [{"action_type": EVENT, "value": "1", "1d_click": "1", "1d_view": "0"}]}
+    with pytest.raises(UnreadableAnswerError, match="within a day"):
+        conversions(row, EVENT)
+    row["actions"][0]["7d_click"] = "1"
+    assert conversions(row, EVENT) == (1, 0)
+
+
 def test_link_clicks_found_in_the_actions_alone_are_delivery_too() -> None:
     lost = {(g, D1.isoformat()): {"inline_link_clicks": None} for g in ("account", "campaign", "ad")}
     record = _record(Graph([AdDay(D1, "c1", "s1", "a1", 0.0, 0, 2)], patch=lost))
@@ -429,6 +438,9 @@ def test_a_day_is_read_once_more_when_meta_has_stopped_changing_it() -> None:
     held[date(2026, 9, 2)] = Held(True, EVENT, datetime(2026, 9, 30, tzinfo=UTC))
     daily = [t.day for t in tasks_of(account, held, last, last, again=True)]
     assert daily == [*(date(2026, 9, d) for d in range(2, 9)), last]
+    older = {date(2026, 8, d): Held(True, EVENT, datetime(2026, 9, 10, tzinfo=UTC)) for d in range(20, 26)}
+    few = [t.day for t in tasks_of(account, {**held, **older}, last, last, again=True)]
+    assert few == [*older, date(2026, 9, 3), last] and len(older) == 6  # the longest unread, seven in all
     fill = [t.day for t in tasks_of(account, held, date(2026, 9, 1), date(2026, 9, 12), again=False)]
     assert fill == []  # on 13 September none of them is old enough
     assert min(t.day for t in tasks_of(account, held, date(2026, 9, 9), last, again=False)) == date(
