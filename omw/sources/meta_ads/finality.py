@@ -3,6 +3,7 @@ the check that waits for it and the reader that says which days are settled."""
 
 from __future__ import annotations
 
+from calendar import monthrange
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -15,6 +16,17 @@ WEEKLY_EVERY = timedelta(days=7)
 DAILY_EVERY = timedelta(days=1)
 RESTATED_DAYS = 28
 """Meta still changes a day for this long. What was read before then is not the last word on it."""
+REACH_MONTHS = 37
+"""Meta's insights go back this far and refuse an older day (error 3018)."""
+
+
+def reach(last: date) -> date:
+    """The first day Meta reports on when ``last`` is the newest whole one: 37 months before the day after
+    it."""
+    today = last + timedelta(days=1)
+    months = today.year * 12 + today.month - 1 - REACH_MONTHS
+    year, month = months // 12, months % 12 + 1
+    return date(year, month, min(today.day, monthrange(year, month)[1]))
 
 
 def is_final(day: date, pulled_at: datetime, zone: str) -> bool:
@@ -32,8 +44,11 @@ def read_by(day: date, at: datetime, zone: str) -> datetime:
     that had missed its daily reads does not turn current again by growing older. It only moves forward with
     ``at``: what is overdue stays overdue until a read comes. For the check, which takes ``at`` a freshness
     budget ago, and for the planner of a backfill alike."""
-    at = at if at.tzinfo else at.replace(tzinfo=UTC)
-    weekly_from = datetime.combine(day + timedelta(days=DAILY_DAYS + 1), time(), ZoneInfo(zone))
+    at = (at if at.tzinfo else at.replace(tzinfo=UTC)).astimezone(UTC)
+    # In UTC from here on: a day taken off a time in the account's zone is a calendar day, 23 or 25 hours
+    # long where the clocks change, and the limit would step back across that night.
+    local = datetime.combine(day + timedelta(days=DAILY_DAYS + 1), time(), ZoneInfo(zone))
+    weekly_from = local.astimezone(UTC)
     if at < weekly_from:
         return at - DAILY_EVERY
     return max(weekly_from - DAILY_EVERY, at - WEEKLY_EVERY)

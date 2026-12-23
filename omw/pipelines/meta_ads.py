@@ -44,7 +44,7 @@ from omw.pipelines.instants import instant
 from omw.pipelines.marts import SQL_DIR, apply_marts
 from omw.pipelines.meta_decision import DecisionResult, pull_decision, witness_activity
 from omw.pipelines.ops_log import PacingEvent, record_pacing_events, warehouse_client
-from omw.pipelines.pending import alone, drain, working_folder
+from omw.pipelines.pending import alone, drain, pipelines_home, working_folder
 from omw.pipelines.sync_log import LiveGate, run_then_log
 from omw.sources.ids import id_list
 from omw.sources.meta_ads import SOURCE_NAME, InsightsLevel, SyncMode, cadence_window, check_token, meta_ads
@@ -80,13 +80,13 @@ def build_pipeline(pipelines_dir: str | None = None, destination: Any = None) ->
     """The source's pipeline; by default into the warehouse through ``omw.pipelines.destination``. Its folder
     is held alone while it is built: a first build wipes a folder that has no state yet, and another run of
     this source may be loading from it."""
-    extra: dict[str, Any] = {"pipelines_dir": pipelines_dir} if pipelines_dir else {}
-    with alone(working_folder(PIPELINE_NAME, pipelines_dir)):
+    home = pipelines_home(PIPELINE_NAME, pipelines_dir)  # found once: the lock and dlt are given the same
+    with alone(working_folder(PIPELINE_NAME, home)):
         pipeline: dlt.Pipeline = dlt.pipeline(
             pipeline_name=PIPELINE_NAME,
             destination=clickhouse() if destination is None else destination,
             dataset_name=SOURCE_NAME,
-            **extra,
+            pipelines_dir=home,
         )
     return pipeline
 
@@ -269,7 +269,9 @@ def run(
         # One hold of the folder for all three: what the reports show now goes on record, the record is known
         # to be stored, and only then are the reports replaced. Every run does it, the hourly one too: the
         # hour after, the report may show nothing of yesterday's conversion any more. No other run of this
-        # source comes between, a decision backfill included.
+        # source comes between, a decision backfill included. And what the reports show AFTER the load goes
+        # on record in the same hold: an hourly run pulls no decision data, and a conversion it has just
+        # brought in for a day that was known as zero must not wait for the next run to be held against it.
         with alone(pipeline):
             drain(pipeline)
             if events:
@@ -282,6 +284,8 @@ def run(
                 per="account_id",
                 live=live_gate(window),
             )
+            if events:
+                witness_activity(pipeline, events, now)
         result.counts = sync.counts
         if pacer.stopped is None:  # a stopped run explains its own missing days
             result.empty = sync.empty
@@ -384,16 +388,25 @@ def backfill_decision(
     record_ops: bool = True,
     now: Callable[[], datetime] = instant,
     accept_empty: Collection[tuple[str, date]] = (),
+    again: Collection[tuple[str, date]] = (),
     **kwargs: Any,
 ) -> DecisionResult:
-    """Pull the decision data of every day from ``since`` on that is not whole yet. It writes no sync log row:
-    a backfill says nothing about the source being up to date. Its stops go to ops like any other run's."""
+    """Pull the decision data of every day from ``since`` on that is not whole yet, and of every day named in
+    ``again`` whatever is held of it. It writes no sync log row: a backfill says nothing about the source
+    being up to date. Its stops go to ops like any other run's."""
     pacer = pacer or MetaPacer()
     found: list[PacingEvent] = []
     today = cadence_today("daily")
     _check_token(pipeline, "decision", list(events), token_expires_at, today, found, record_ops, True)
     result = pull_decision(
-        pipeline, events, pacer, since=since, now=now, accept_empty=accept_empty, **_decision_kwargs(kwargs)
+        pipeline,
+        events,
+        pacer,
+        since=since,
+        now=now,
+        accept_empty=accept_empty,
+        again=again,
+        **_decision_kwargs(kwargs),
     )
     if record_ops:
         _record(pipeline, [*found, *pacing_events("decision", list(events), pacer, pacer.stopped)], True)
@@ -478,9 +491,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         metavar="ACCOUNT:DATE",
         help="with decision: believe Meta when it now reports nothing for this one day, which had delivered",
     )
+    parser.add_argument(
+        "--again",
+        action="append",
+        default=[],
+        type=account_day,
+        metavar="ACCOUNT:DATE",
+        help="with decision: pull this one day once more, whatever is held of it (a whole, final day too)",
+    )
     args = parser.parse_args(argv)
-    if args.accept_empty and args.mode != "decision":
-        parser.error("--accept-empty goes with the decision mode")
+    if (args.accept_empty or args.again) and args.mode != "decision":
+        parser.error("--accept-empty and --again go with the decision mode")
     if (args.mode == "decision") != (args.since is not None):
         parser.error("--since goes with the decision mode, which needs it")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -492,7 +513,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not events:
             parser.error("set sources.meta_ads.decision_events first (account id -> one action type)")
         filled = backfill_decision(
-            build_pipeline(), events, args.since, token_expires_at=expires_at, accept_empty=args.accept_empty
+            build_pipeline(),
+            events,
+            args.since,
+            token_expires_at=expires_at,
+            accept_empty=args.accept_empty,
+            again=args.again,
         )
         log_decision(filled)
         return 0 if filled.ok else 1

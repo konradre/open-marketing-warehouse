@@ -11,6 +11,7 @@ CREATE OR REPLACE VIEW marts.meta_ads_decision_days (
     date Date COMMENT 'Day in the ad account time zone. Only days that were over when they were pulled',
     whole UInt8 COMMENT '1: every ad of the day is here and the ads, the campaigns and the account agree. 0: the day is unknown, and the zeros in its row mean nothing. A day without a row here was never pulled: unknown too',
     reason String COMMENT 'Why the day is not whole, empty when it is',
+    exact UInt8 COMMENT '1: whole, and every total equals the rows below it to the unit (the account its campaigns, each campaign its ads). 0 on a whole day: spend, impressions or link clicks differ within the tolerance of a whole day. Who needs exact totals cannot use the day, and `decision --since <day> --again <account>:<day>` asks Meta for it again',
     event LowCardinality(String) COMMENT 'The one Meta action type counted as a conversion in this pull',
     currency LowCardinality(String) COMMENT 'Currency of the ad account, as its newest pull says, whichever day that pull was of',
     timezone LowCardinality(String) COMMENT 'IANA time zone of the ad account, as its newest pull says. A day that was pulled under another currency or time zone is not whole',
@@ -23,12 +24,12 @@ CREATE OR REPLACE VIEW marts.meta_ads_decision_days (
     pull_id String COMMENT 'Identity of the pull. The rows of one pull never change, and a new pull has a new id',
     pulls UInt64 COMMENT 'How many rows of the day are stored, pulls and witnesses. Together with pull_id it names what this row was judged from: the same two values, the same row',
     pulled_at DateTime64(6, 'UTC') COMMENT 'When the pull began (UTC)',
-    account_created Date COMMENT 'Day the ad account was made: the EARLIEST day any pull of the account ever said, whichever day that pull was of and whether or not a newer pull replaced it. Every day before it is known to hold nothing. 1970-01-01: no pull ever knew'
+    account_created Date COMMENT 'Day the ad account was made: the EARLIEST day any pull of the account ever said, whichever day that pull was of and whether or not a newer pull replaced it. Or the first day on which delivery was ever seen, when that is earlier still. Every day before it is known to hold nothing. 1970-01-01: no pull ever knew'
 ) DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     -- Of two pulls that began in the same moment the failed one counts: then nobody knows.
     newest AS (
-        SELECT account_id, date, whole, problem, delivery_seen, event, currency, timezone, spend, impressions, link_clicks,
+        SELECT account_id, date, whole, exact, problem, delivery_seen, event, currency, timezone, spend, impressions, link_clicks,
                conversions_click, conversions_view, campaign_rows, ad_rows, pull_id, pulled_at, account_created
         FROM raw.meta_ads___decision_days WHERE NOT ifNull(witness, false)
         ORDER BY pulled_at DESC, whole ASC, pull_id DESC LIMIT 1 BY account_id, date
@@ -43,12 +44,18 @@ WITH
         FROM raw.meta_ads___decision_days GROUP BY account_id, date
     ),
     -- What is the account's and not a day's, from EVERY pull of it, one rule each, and no two pulls can tie. The day it was
-    -- made is the earliest any pull ever said: a later word can only ask for more history, never excuse a day. Its currency
-    -- and time zone are those of the pull that began last (of two in one moment, the one with the greater id).
+    -- made is the earliest any pull ever said: a later word can only ask for more history, never excuse a day. Nor does it
+    -- excuse a day on which delivery was seen, by a pull or by a witness: then the account is as old as that day at least,
+    -- whatever was said of its making (and where nobody ever said, the day stays unknown: 1970-01-01 is the least). Its currency and time zone are those of the pull that began last (of two in one
+    -- moment, the one with the greater id).
     known AS (
-        SELECT account_id, minIf(account_created, account_created > toDate('1970-01-01')) AS created,
-               argMax(currency, (pulled_at, pull_id)) AS currency, argMax(timezone, (pulled_at, pull_id)) AS timezone
-        FROM raw.meta_ads___decision_days WHERE NOT ifNull(witness, false) GROUP BY account_id
+        SELECT account_id,
+               minIf(account_created, account_created > toDate('1970-01-01') AND NOT ifNull(witness, false)) AS said,
+               minIf(date, delivery_seen) AS delivered, countIf(delivery_seen) AS deliveries,
+               if(deliveries > 0, least(said, delivered), said) AS created,
+               argMaxIf(currency, (pulled_at, pull_id), NOT ifNull(witness, false)) AS currency,
+               argMaxIf(timezone, (pulled_at, pull_id), NOT ifNull(witness, false)) AS timezone
+        FROM raw.meta_ads___decision_days GROUP BY account_id
     )
 SELECT 'meta_ads' AS source, 'decision_days' AS report, d.account_id AS account_id, d.date AS date, toUInt8(reason = '') AS whole,
        multiIf(
@@ -57,6 +64,7 @@ SELECT 'meta_ads' AS source, 'decision_days' AS report, d.account_id AS account_
            NOT d.whole, if(d.problem = '', 'the pull failed', d.problem),
            NOT d.delivery_seen AND s.deliveries > 0 AND (s.confirmations = 0 OR s.pull_seen_at >= s.confirmed_at),
            'Meta answers that nothing was delivered, and delivery has been seen', '') AS reason,
+       toUInt8(reason = '' AND ifNull(d.exact, false)) AS exact,
        d.event AS event, k.currency AS currency, k.timezone AS timezone,
        d.spend AS spend, toUInt64(d.impressions) AS impressions, toUInt64(d.link_clicks) AS link_clicks,
        toUInt64(d.conversions_click + d.conversions_view) AS conversions,

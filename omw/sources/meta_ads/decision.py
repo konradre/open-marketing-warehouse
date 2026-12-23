@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -180,16 +181,33 @@ def _above_zero(value: Any) -> bool:
 
 def counted_action(actions: Any, event: str) -> bool:
     """One of these actions is the account's event or a link click, and one of its counts is above zero. An
-    action's counts are ``value`` and its attribution windows; every field Meta names ``action_...`` says what
-    the action was of (its type, its target, its device) and counts nothing, whatever number it holds
+    action's counts are ``value`` and its attribution windows (``is_count``); every other field says what the
+    action was of (its type, its target, its device, an id) and counts nothing, whatever number it holds
     (developers.facebook.com/docs/marketing-api/reference/ads-action-stats). One rule for what a decision pull
     read and for what the report of the campaigns shows."""
     return any(
         isinstance(action, Mapping)
         and action.get("action_type") in (event, "link_click")
-        and any(_above_zero(value) for name, value in action.items() if not str(name).startswith("action_"))
+        and any(_above_zero(value) for name, value in action.items() if is_count(name))
         for action in (actions if isinstance(actions, list) else ())
     )
+
+
+COUNT_FIELDS = frozenset({"value", "dda", "inline", "custom"})
+_WINDOW = re.compile(
+    r"\d+d_(click|view|ev)(_all_conversions|_first_conversion)?|\d+d_sequenced"
+    r"|incrementality(_all_conversions|_first_conversion)?|skan_(click|view)(_(second|third)_postback)?"
+)
+
+
+def is_count(name: Any) -> bool:
+    """The field of an action holds a count. Every numeric field of Meta's action statistics, as its reference
+    lists them (Graph API v27.0): ``value``, ``dda``, ``inline``, ``custom``, the windows ``<n>d_click``,
+    ``<n>d_view`` and ``<n>d_ev`` with their ``_all_conversions`` and ``_first_conversion`` forms,
+    ``<n>d_sequenced`` and ``incrementality`` with the same two forms; and the SKAdNetwork windows of older
+    versions. Named one by one: a field Meta adds counts nothing here until somebody says that it does, and
+    the pulls of this source ask for three windows by name."""
+    return isinstance(name, str) and (name in COUNT_FIELDS or _WINDOW.fullmatch(name) is not None)
 
 
 def _is_of(row: Mapping[str, Any], account_id: str, day: date) -> bool:
@@ -333,6 +351,16 @@ class WholeDay:
         something."""
         return any(m != Measures() for m in (self.total, *self.campaigns.values(), *self.ads.values()))
 
+    @property
+    def exact(self) -> bool:
+        """Every total equals the rows below it to the unit: the account its campaigns, each campaign its
+        ads. ``whole_day`` lets spend, impressions and link clicks differ a little (``_agree``); whoever
+        decides on exact totals reads this, and such a day can be asked for again by name."""
+        return self.total == _sum(self.campaigns.values()) and all(
+            own == _sum(m for ids, m in self.ads.items() if ids[0] == campaign)
+            for (campaign,), own in self.campaigns.items()
+        )
+
 
 def whole_day(
     account_id: str, day: date, event: str, answers: Mapping[Grain, Sequence[Mapping[str, Any]]]
@@ -473,6 +501,7 @@ def witness_record(account_id: str, day: date, event: str, at: datetime) -> dict
         "account_created": date(1970, 1, 1),
         "pull_id": uuid4().hex,
         "whole": False,
+        "exact": False,
         "witness": True,
         "problem": "the report of the campaigns shows activity",
         "delivery_seen": True,
@@ -517,6 +546,7 @@ def _record(
         "account_created": account.created or date(1970, 1, 1),
         "pull_id": uuid4().hex,
         "whole": found is not None,
+        "exact": found is not None and found.exact,
         "witness": False,
         "problem": problem,
         "delivery_seen": delivered,
@@ -537,6 +567,7 @@ def day_columns() -> dict[str, TColumnSchema]:
         "pulled_at": column("timestamp"),
         "finished_at": column("timestamp"),
         "whole": column("bool"),
+        "exact": column("bool"),
         "witness": column("bool"),
         "delivery_seen": column("bool"),
         "confirmed_empty": column("bool"),

@@ -51,6 +51,8 @@ ADS = f"marts.{DATASET}_decision_ads"
 CAMPAIGNS = f"marts.{DATASET}_decision_campaigns"
 RAW = f"raw.{DATASET}___decision_days"
 OTHER = "300000000000002"
+MADE = date(2026, 9, 28)
+"""The day the test account says it was made. A check that is to pass needs its days from there on."""
 
 
 @pytest.fixture
@@ -812,11 +814,11 @@ def test_the_check_names_the_days_that_are_not_whole(
     pipeline: dlt.Pipeline, clock: Clock, admin_client: Client, agent_client: Client
 ) -> None:
     assert "ever pulled" in _check(agent_client, admin_client).detail
-    _fill(pipeline, clock)
+    _fill(pipeline, clock, since=MADE)
     good = _check(agent_client, admin_client)
-    assert good.status is Status.PASS and good.expected == 3
+    assert good.status is Status.PASS and good.expected == 6
     late = _check(agent_client, admin_client, NOON + timedelta(days=2))
-    assert late.status is Status.FAIL and "5 day(s)" in late.detail and "never pulled" in late.detail
+    assert late.status is Status.FAIL and "8 day(s)" in late.detail and "never pulled" in late.detail
     _daily(pipeline, clock, Graph(WORLD, lose=("a2",)))
     bad = _check(agent_client, admin_client)
     assert bad.status is Status.FAIL and str(D1) in bad.detail and "do not add up" in bad.detail
@@ -827,7 +829,7 @@ def test_the_check_names_the_days_that_are_not_whole(
 def test_a_day_is_due_by_the_account_clock_and_after_the_budget(
     pipeline: dlt.Pipeline, clock: Clock, admin_client: Client, agent_client: Client
 ) -> None:
-    _fill(pipeline, clock)
+    _fill(pipeline, clock, since=MADE)
     over = datetime(2026, 10, 5, 4, tzinfo=UTC)  # 4 October ends in New York
     assert _check(agent_client, admin_client, over + timedelta(hours=5, minutes=59)).status is Status.PASS
     assert "2026-10-04" in _check(agent_client, admin_client, over + timedelta(hours=6)).detail
@@ -836,14 +838,16 @@ def test_a_day_is_due_by_the_account_clock_and_after_the_budget(
 def test_figures_that_were_not_read_again_fail_the_check(
     pipeline: dlt.Pipeline, clock: Clock, admin_client: Client, agent_client: Client
 ) -> None:
-    """Every run since has been stopped before it came to them. The days are whole, and old."""
-    _fill(pipeline, clock)
+    """Every run since has been stopped before it came to them. The days are whole, and old. (An account
+    made on the first of them: this is about the days of the window, and it has no history before them.)"""
+    young = {"created_time": "2026-10-01T09:00:00-0400"}
+    _fill(pipeline, clock, Graph(WORLD, facts=young))
     later = Clock(NOON + timedelta(days=2))
     # the longest unread day is D3, which the backfill read first; it is refused before anything is read
-    _daily(pipeline, later, Graph(WORLD, limited_on=(D3, "account")))
+    _daily(pipeline, later, Graph(WORLD, facts=young, limited_on=(D3, "account")))
     stale = _check(agent_client, admin_client, NOON + timedelta(days=2))
     assert stale.status is Status.FAIL and "not read again since 2026-10-04" in stale.detail
-    _daily(pipeline, later, Graph(WORLD))
+    _daily(pipeline, later, Graph(WORLD, facts=young))
     assert _check(agent_client, admin_client, NOON + timedelta(days=2)).status is Status.PASS
 
 
@@ -886,7 +890,9 @@ def test_older_days_that_cannot_be_used_stay_in_sight(
     _fill(pipeline, Clock(at - timedelta(days=1)), event="lead")
     _fill(pipeline, Clock(at), since=date(2026, 10, 20))
     warned = _check(agent_client, admin_client, at)
-    assert warned.status is Status.WARN and "19 older day(s)" in warned.detail and str(D1) in warned.detail
+    # 19 days counted for another event, and the three from the day the account was made that nobody pulled
+    assert warned.status is Status.WARN and "22 older day(s)" in warned.detail
+    assert "3 of them never pulled" in warned.detail and f"--since {MADE}" in warned.detail
 
 
 def test_a_day_nobody_read_after_its_last_change_stays_in_sight(
@@ -894,7 +900,7 @@ def test_a_day_nobody_read_after_its_last_change_stays_in_sight(
 ) -> None:
     """It left the window that is read again while it was stale. The scheduled runs pick it up, once."""
     at = datetime(2026, 11, 20, 16, tzinfo=UTC)
-    _fill(pipeline, clock)
+    _fill(pipeline, clock, since=MADE)
     # everything newer comes first, and then the longest unread of the three
     _fill(pipeline, Clock(at), Graph(WORLD, limited_on=(D3, "account")), since=D3 + timedelta(days=1))
     left = _check(agent_client, admin_client, at)

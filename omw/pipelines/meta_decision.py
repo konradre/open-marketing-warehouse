@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import logging
 import time
-from calendar import monthrange
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -36,7 +35,7 @@ from omw.sources.meta_ads.decision import (
     witness_record,
 )
 from omw.sources.meta_ads.decision_accounts import DecisionAccount, describe_account
-from omw.sources.meta_ads.finality import RESTATED_DAYS, is_final, is_overdue
+from omw.sources.meta_ads.finality import RESTATED_DAYS, is_final, is_overdue, reach
 from omw.sources.meta_ads.helpers import DEFAULT_POLLING, JobPolling
 from omw.sources.meta_ads.source import SOURCE_NAME, account_timezone
 
@@ -56,8 +55,6 @@ again (a day that Meta always answers badly must not eat the rate limit; a backf
 counted on their own, days that are read once more for the last word (``is_final``), by a backfill too. So a
 run asks at most 14 days more than its window, 42 report jobs."""
 LOAD_TRIES = 3
-REACH_MONTHS = 37
-"""Meta's insights go back this far and refuse an older day (error 3018)."""
 
 
 @dataclass(frozen=True)
@@ -166,15 +163,6 @@ def within_budget(tasks: Sequence[Task], backfill: bool) -> list[Task]:
     repair, final = longest_untried("repair"), longest_untried("final")
     kept = [t for t in tasks if t.kind == "window"]
     return [*kept, *(repair if backfill else repair[:RETRIES]), *final[:RETRIES]]
-
-
-def reach(last: date) -> date:
-    """The first day Meta reports on when ``last`` is the newest whole one: 37 months before the day after
-    it."""
-    today = last + timedelta(days=1)
-    months = today.year * 12 + today.month - 1 - REACH_MONTHS
-    year, month = months // 12, months % 12 + 1
-    return date(year, month, min(today.day, monthrange(year, month)[1]))
 
 
 @dlt.source(name=SOURCE_NAME, max_table_nesting=0)
@@ -368,7 +356,7 @@ def prepare(pipeline: dlt.Pipeline) -> None:
     came to this."""
     with alone(pipeline):
         drain(pipeline)
-    if RAW_DAYS not in _tables(pipeline) or "witness" not in _columns_of(pipeline, RAW_DAYS):
+    if RAW_DAYS not in _tables(pipeline) or not {"witness", "exact"} <= _columns_of(pipeline, RAW_DAYS):
         _load(pipeline, ())
     apply_marts(pipeline, DECISION_SQL)
 
@@ -381,6 +369,7 @@ def pull_decision(
     days: int | None = None,
     since: date | None = None,
     accept_empty: Collection[tuple[str, date]] = (),
+    again: Collection[tuple[str, date]] = (),
     accounts: Mapping[str, Any] | None = None,
     access_token: str | None = None,
     api_version: str | None = None,
@@ -395,7 +384,10 @@ def pull_decision(
     pulled. The same call goes on where a stopped one ended.
 
     ``accept_empty``: the account days somebody looked at in Meta and found empty. They are pulled again now,
-    and when Meta says so too, only a pull that shows delivery later speaks against it."""
+    and when Meta says so too, only a pull that shows delivery later speaks against it.
+
+    ``again``: account days to pull once more whatever the warehouse holds of them, a whole and final one
+    too: the way to ask Meta again for a day whose totals do not add up to the unit (``exact``)."""
     if (days is None) == (since is None):
         raise ValueError("pull_decision takes either days or since")
     result = DecisionResult()
@@ -421,7 +413,8 @@ def pull_decision(
             result.out_of_reach[account_id] = reach(last)
         held = held_days(pipeline, account_id)
         mine = tasks_of(account, held, first, last, again=since is None, now=now())
-        asked = {day for a, day in accept_empty if a == account_id and day <= last} - {t.day for t in mine}
+        named = {day for a, day in (*accept_empty, *again) if a == account_id}
+        asked = {day for day in named if day <= last} - {t.day for t in mine}
         tasks += [*mine, *(Task(account, day, held.get(day)) for day in sorted(asked))]
     tasks = within_budget(tasks, backfill=since is not None)
     tasks.sort(key=lambda task: task.order)

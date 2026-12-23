@@ -123,7 +123,7 @@ RAW_TABLES: dict[str, str] = {
         "source String, report String, account_id String, date Date, event String, currency String, "
         "timezone String, account_created Date, pull_id String, pulled_at DateTime64(6, 'UTC'), "
         "finished_at DateTime64(6, 'UTC'), whole Bool, problem String, delivery_seen Bool, "
-        "confirmed_empty Bool, witness Bool, "
+        "confirmed_empty Bool, witness Bool, exact Bool, "
         "spend Decimal(38, 9), impressions Int64, link_clicks Int64, "
         "conversions_click Int64, conversions_view Int64, campaign_rows Int64, ad_rows Int64, "
         "campaigns String, ads String"
