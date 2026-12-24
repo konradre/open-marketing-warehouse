@@ -488,6 +488,35 @@ def witness_record(account_id: str, day: date, event: str, at: datetime) -> dict
     }
 
 
+LOADS_TABLE = "decision_loads"
+BEGUN, ENDED = "begun", "ended"
+
+
+def load_record(
+    account_id: str, phase: str, first: date, at: datetime, load_id: str | None = None
+) -> dict[str, Any]:
+    """One word about a load of the campaigns report, for one account: it has ``BEGUN`` (the report is about
+    to be replaced, from ``first`` on), or it has ``ENDED``: what the report shows now was looked at and is
+    on record. The second carries the ``load_id`` of the first, so which load ended is no question of clocks.
+    While an account has a load that began and did not end, and no load that began later has ended, nobody
+    has looked at what its report shows now, and no empty answer for a day from ``first`` on is believed."""
+    return {
+        "account_id": account_id,
+        "phase": phase,
+        "first_day": first,
+        "at": at,
+        "load_id": load_id or uuid4().hex,
+    }
+
+
+def load_columns() -> dict[str, TColumnSchema]:
+    return {
+        **{name: column("text") for name in ("account_id", "phase", "load_id")},
+        "first_day": column("date"),
+        "at": column("timestamp"),
+    }
+
+
 def _packed(rows: Mapping[tuple[str, ...], Measures]) -> str:
     """The rows as one JSON text the views unfold: ids, then the measures in the order of ``MEASURES``."""
     return json.dumps(

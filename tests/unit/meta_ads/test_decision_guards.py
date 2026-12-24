@@ -95,7 +95,9 @@ def test_every_run_puts_what_the_reports_show_on_record_before_it_replaces_them_
 ) -> None:
     """The hourly run too: an hour later the report may show nothing of yesterday's conversion any more. And
     what the reports show after the load goes on record in the same hold: the hourly run pulls no decision
-    data, and what it brought in must stand against a known zero at once."""
+    data, and what it brought in must stand against a known zero at once. Around the replacement stand the
+    two words of the load: it began, and it ended, under the id of the first, once somebody had looked. A
+    load that fails is looked at and ended like any other."""
     pipeline = SimpleNamespace(working_dir=str(tmp_path / "meta_ads"))
     order: list[tuple[str, bool]] = []
     monkeypatch.setattr(meta_ads, "_check_token", lambda *_, **__: None)
@@ -106,8 +108,17 @@ def test_every_run_puts_what_the_reports_show_on_record_before_it_replaces_them_
         meta_ads, "witness_activity", lambda *_: order.append(("record", _taken(tmp_path / "meta_ads")))
     )
 
+    def word(_: Any, events: Any, phase: str, first: date, __: Any, begun: Any = None) -> dict[str, str]:
+        order.append((f"{phase} {first} {begun}", _taken(tmp_path / "meta_ads")))
+        return dict.fromkeys(events, "load-1")
+
+    monkeypatch.setattr(meta_ads, "report_load", word)
+    broken: list[bool] = []
+
     def load(*_: Any, **__: Any) -> Any:
         order.append(("replace", _taken(tmp_path / "meta_ads")))
+        if broken:
+            raise RuntimeError("the load broke")
         return SimpleNamespace(counts={}, empty=[])
 
     monkeypatch.setattr(meta_ads, "run_then_log", load)
@@ -121,7 +132,21 @@ def test_every_run_puts_what_the_reports_show_on_record_before_it_replaces_them_
         record_ops=False,
     )
     run({"1": EVENT})
-    assert order == [("record", True), ("replace", True), ("record", True)]
+    first = meta_ads.cadence_window(mode, date(2026, 10, 4)).start  # type: ignore[arg-type]
+    whole = [
+        ("record", True),
+        (f"begun {first} None", True),
+        ("replace", True),
+        ("record", True),
+        (f"ended {first} {{'1': 'load-1'}}", True),
+    ]
+    assert order == whole
+    order.clear()
+    broken.append(True)
+    with pytest.raises(RuntimeError, match="the load broke"):
+        run({"1": EVENT})
+    assert order == whole
+    broken.clear()
     assert not _taken(tmp_path / "meta_ads")
     order.clear()
     run(None)

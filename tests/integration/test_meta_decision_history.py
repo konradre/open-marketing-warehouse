@@ -25,6 +25,7 @@ from tests.integration.test_meta_decision import (
     _daily,
     _fill,
     _read,
+    _reads_and_stores_nothing,
     _rows,
     _state,
     clock,
@@ -43,7 +44,16 @@ def test_what_an_hourly_run_brings_in_stands_against_a_known_zero_at_once(
     whoever reads the day right after that run must not get the zero."""
     _daily(pipeline, clock, Graph(WORLD))
     assert _state(agent_client)[D3] == (1, "")
-    late = Graph([*WORLD, AdDay(D3, "c1", "s1", "a1", 0.0, 0, 0, clicked=1)])
+    _hourly(pipeline, clock, Graph([*WORLD, AdDay(D3, "c1", "s1", "a1", 0.0, 0, 0, clicked=1)]))
+    assert _state(agent_client)[D3] == (0, DOUBT)
+    assert _state(agent_client)[D2] == (1, "")
+
+
+LOADING = "the report of the campaigns is being loaded, and nobody has looked yet at what it shows now"
+LOADS = RAW.replace("decision_days", "decision_loads")
+
+
+def _hourly(pipeline: dlt.Pipeline, clock: Clock, graph: Graph) -> None:
     pacer = MetaPacer(sleep=lambda _: None)
     run(
         pipeline,
@@ -51,14 +61,125 @@ def test_what_an_hourly_run_brings_in_stands_against_a_known_zero_at_once(
         [ACCOUNT_ID],
         today=date(2026, 10, 4),
         pacer=pacer,
-        accounts=connected(pacer, late),
+        accounts=connected(pacer, graph),
         entities=(),
         events={ACCOUNT_ID: EVENT},
         sleep=lambda _: None,
         now=clock,
     )
+
+
+def test_no_empty_answer_is_believed_while_a_load_of_the_report_began_and_did_not_end(
+    pipeline: dlt.Pipeline, clock: Clock, admin_client: Client, agent_client: Client
+) -> None:
+    """The word that a load began stands until a load that began no earlier has ended. It speaks only against
+    empty answers, from the first day of that load on, and not against a day somebody confirmed."""
+    _daily(pipeline, clock, Graph(WORLD))
+    events, ask = {ACCOUNT_ID: EVENT}, meta_decision.report_load
+    phases = lambda: _rows(admin_client, f"SELECT phase, count() FROM {LOADS} GROUP BY phase ORDER BY phase")  # noqa: E731
+    assert phases() == [("begun", 1), ("ended", 1)] and _state(agent_client)[D3] == (
+        1,
+        "",
+    )  # the daily run's own
+    ask(pipeline, events, "begun", D3 + timedelta(days=1), clock)
+    assert _state(agent_client)[D3] == (1, "")  # a load reaches no day before its first
+    open_ = ask(pipeline, events, "begun", D1, clock)
+    ask(pipeline, events, "begun", D1, clock)  # and one after it that nobody ever ends
+    state = _state(agent_client)
+    assert state[D3] == (0, LOADING) and state[D1] == state[D2] == (
+        1,
+        "",
+    )  # days that delivered are no empty answers
+    assert _check(agent_client, admin_client).status is Status.FAIL
+    other = ask(pipeline, events, "begun", D3, clock)
+    ask(pipeline, events, "ended", D3, clock, {ACCOUNT_ID: "no-such-load"})
+    assert _state(agent_client)[D3] == (0, LOADING)  # an end that names no load that began ends none
+    ask(pipeline, events, "ended", D1, clock, open_)
+    assert _state(agent_client)[D3] == (0, LOADING)  # the ones that began after it are still open
+    ask(pipeline, events, "ended", D3, clock, other)
+    # the newest that began has ended: it looked at everything the ones before it left, ended or not
+    assert _state(agent_client)[D3] == (1, "")
+    assert _check(agent_client, admin_client).status is not Status.FAIL
+    twin = f"SELECT account_id, 'begun', 'twin', first_day, at FROM {LOADS} WHERE phase = 'begun' "
+    columns = "(account_id, phase, load_id, first_day, at)"
+    admin_client.command(f"INSERT INTO {LOADS} {columns} {twin} AND load_id = '{other[ACCOUNT_ID]}'")
+    assert _state(agent_client)[D3] == (0, LOADING)  # of two that began in one moment the open one counts
+    ask(pipeline, events, "ended", D3, clock, {ACCOUNT_ID: "twin"})
+    assert _state(agent_client)[D3] == (1, "")
+    # one that began before the last look and never ended: that look saw everything since
+    admin_client.command(
+        f"INSERT INTO {LOADS} (account_id, phase, load_id, first_day, at) "
+        f"VALUES ('{ACCOUNT_ID}', 'begun', 'old', '{D1}', '2026-01-01 00:00:00')"
+    )
+    assert _state(agent_client)[D3] == (1, "")
+    # two that are open: the earlier one still reaches its days, though the later one begins after them
+    ask(pipeline, events, "begun", D1, clock)
+    newer = ask(pipeline, events, "begun", D3 + timedelta(days=1), clock)
+    assert _state(agent_client)[D3] == (0, LOADING)
+    ask(
+        pipeline, events, "ended", D3 + timedelta(days=1), clock, newer
+    )  # and the later one's look covers both
+    assert _state(agent_client)[D3] == (1, "")
+    # and somebody who looked at the day and found it empty is believed through a load
+    _fill(pipeline, clock, Graph(WORLD), since=D3, accept_empty=[(ACCOUNT_ID, D3)])
+    ask(pipeline, events, "begun", D1, clock)
+    assert _state(agent_client)[D3] == (1, "")
+
+
+def test_the_first_load_of_an_account_holds_like_any_other_and_its_word_must_arrive(
+    pipeline: dlt.Pipeline, clock: Clock, agent_client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No load of the account has ever ended: one that began is open all the same. And a word that the load
+    carried nowhere is an error, before anything is replaced on the strength of it."""
+    _fill(pipeline, clock, since=D1)  # decision data only: no report was ever loaded
+    assert _state(agent_client)[D3] == (1, "")
+    meta_decision.report_load(pipeline, {ACCOUNT_ID: EVENT}, "begun", D1, clock)
+    assert _state(agent_client)[D3] == (0, LOADING)
+    monkeypatch.setattr(type(pipeline), "run", _reads_and_stores_nothing)
+    for phase in ("begun", "ended"):
+        with pytest.raises(RuntimeError, match=f"a load has {phase} is not stored"):
+            meta_decision.report_load(pipeline, {ACCOUNT_ID: EVENT}, phase, D1, clock)
+
+
+def test_a_run_that_dies_after_its_load_leaves_no_zero_standing(
+    pipeline: dlt.Pipeline, clock: Clock, agent_client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hourly run loads a conversion for yesterday, which is whole and zero, and is gone before it has
+    looked at what it loaded. Nobody may read the zero meanwhile; the next run looks first, and then the
+    conversion itself stands against the day."""
+    _daily(pipeline, clock, Graph(WORLD))
+    late = Graph([*WORLD, AdDay(D3, "c1", "s1", "a1", 0.0, 0, 0, clicked=1)])
+    looks, real = [], meta_decision.witness_activity
+
+    def dies_at_the_second(*args: object) -> int:
+        looks.append(1)
+        if len(looks) == 2:
+            raise KeyboardInterrupt  # the process is gone: nothing after the load runs
+        return real(*args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("omw.pipelines.meta_ads.witness_activity", dies_at_the_second)
+    with pytest.raises(KeyboardInterrupt):
+        _hourly(pipeline, clock, late)
+    assert _state(agent_client)[D3] == (0, LOADING)
+    monkeypatch.setattr("omw.pipelines.meta_ads.witness_activity", real)
+    _hourly(pipeline, clock, late)
     assert _state(agent_client)[D3] == (0, DOUBT)
-    assert _state(agent_client)[D2] == (1, "")
+
+
+def test_a_load_that_fails_is_looked_at_and_ended_all_the_same(
+    pipeline: dlt.Pipeline, clock: Clock, agent_client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever the load did before it failed is in the report now, and nothing else changes it in this hold:
+    the run looks, says that the load has ended, and fails with the load's own error."""
+    _daily(pipeline, clock, Graph(WORLD))
+
+    def fails(*_: object, **__: object) -> None:
+        raise RuntimeError("the load broke")
+
+    monkeypatch.setattr("omw.pipelines.meta_ads.run_then_log", fails)
+    with pytest.raises(RuntimeError, match="the load broke"):
+        _hourly(pipeline, clock, Graph(WORLD))
+    assert _state(agent_client)[D3] == (1, "")
 
 
 def test_a_backfill_reads_again_the_whole_days_whose_figures_are_overdue(

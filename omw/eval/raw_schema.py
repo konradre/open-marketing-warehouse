@@ -119,6 +119,9 @@ RAW_TABLES: dict[str, str] = {
         "start_time Nullable(DateTime64(6, 'UTC')), stop_time Nullable(DateTime64(6, 'UTC')), "
         "created_time Nullable(DateTime64(6, 'UTC')), updated_time Nullable(DateTime64(6, 'UTC'))"
     ),
+    "meta_ads___decision_loads": (
+        "account_id String, phase String, load_id String, first_day Date, at DateTime64(6, 'UTC')"
+    ),
     "meta_ads___decision_days": (
         "source String, report String, account_id String, date Date, event String, currency String, "
         "timezone String, account_created Date, pull_id String, pulled_at DateTime64(6, 'UTC'), "

@@ -55,6 +55,24 @@ WITH
                argMaxIf(currency, (pulled_at, pull_id), NOT ifNull(witness, false)) AS currency,
                argMaxIf(timezone, (pulled_at, pull_id), NOT ifNull(witness, false)) AS timezone
         FROM raw.meta_ads___decision_days GROUP BY account_id
+    ),
+    -- The loads of the campaigns report (raw.meta_ads___decision_loads): each began, and ended once somebody had looked
+    -- at what the report shows after it. The second word carries the id of the first. A load that began and did not end
+    -- left a report nobody has looked at, and a conversion it brought in may stand against a day that is known as empty.
+    -- It counts until a load that began later has ended, which looked at everything. Of two that began in one moment the
+    -- open one counts.
+    loads AS (
+        SELECT account_id, load_id, minIf(at, phase = 'begun') AS began, countIf(phase = 'ended') AS ends,
+               minIf(first_day, phase = 'begun') AS first_day
+        FROM raw.meta_ads___decision_loads GROUP BY account_id, load_id
+    ),
+    looked AS (
+        SELECT account_id, max(began) AS at FROM loads WHERE ends > 0 GROUP BY account_id
+    ),
+    loading AS (
+        SELECT o.account_id AS account_id, min(o.first_day) AS first_day, count() AS open
+        FROM loads AS o LEFT JOIN looked AS c ON c.account_id = o.account_id
+        WHERE o.ends = 0 AND o.began >= c.at GROUP BY o.account_id
     )
 SELECT 'meta_ads' AS source, 'decision_days' AS report, d.account_id AS account_id, d.date AS date, toUInt8(reason = '') AS whole,
        multiIf(
@@ -62,7 +80,9 @@ SELECT 'meta_ads' AS source, 'decision_days' AS report, d.account_id AS account_
            'the day was pulled under another currency or time zone than the account has now',
            NOT d.whole, if(d.problem = '', 'the pull failed', d.problem),
            NOT d.delivery_seen AND s.deliveries > 0 AND (s.confirmations = 0 OR s.pull_seen_at >= s.confirmed_at),
-           'Meta answers that nothing was delivered, and delivery has been seen', '') AS reason,
+           'Meta answers that nothing was delivered, and delivery has been seen',
+           NOT d.delivery_seen AND s.confirmations = 0 AND l.open > 0 AND d.date >= l.first_day,
+           'the report of the campaigns is being loaded, and nobody has looked yet at what it shows now', '') AS reason,
        d.event AS event, k.currency AS currency, k.timezone AS timezone,
        d.spend AS spend, toUInt64(d.impressions) AS impressions, toUInt64(d.link_clicks) AS link_clicks,
        toUInt64(d.conversions_click + d.conversions_view) AS conversions,
@@ -70,7 +90,8 @@ SELECT 'meta_ads' AS source, 'decision_days' AS report, d.account_id AS account_
        d.pull_id AS pull_id, s.pulls AS pulls, d.pulled_at AS pulled_at, k.created AS account_created
 FROM newest AS d
 INNER JOIN seen AS s ON s.account_id = d.account_id AND s.date = d.date
-INNER JOIN known AS k ON k.account_id = d.account_id;
+INNER JOIN known AS k ON k.account_id = d.account_id
+LEFT JOIN loading AS l ON l.account_id = d.account_id;
 
 CREATE OR REPLACE VIEW marts.meta_ads_decision_campaigns (
     source LowCardinality(String) COMMENT 'Always meta_ads',

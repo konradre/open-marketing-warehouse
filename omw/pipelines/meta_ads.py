@@ -42,13 +42,14 @@ from omw.pacing import MetaPacer, PacerStop
 from omw.pipelines.destination import clickhouse
 from omw.pipelines.instants import instant
 from omw.pipelines.marts import SQL_DIR, apply_marts
-from omw.pipelines.meta_decision import DecisionResult, pull_decision, witness_activity
+from omw.pipelines.meta_decision import DecisionResult, pull_decision, report_load, witness_activity
 from omw.pipelines.ops_log import PacingEvent, record_pacing_events, warehouse_client
 from omw.pipelines.pending import alone, drain, pipelines_home, working_folder
 from omw.pipelines.sync_log import LiveGate, run_then_log
 from omw.sources.ids import id_list
 from omw.sources.meta_ads import SOURCE_NAME, InsightsLevel, SyncMode, cadence_window, check_token, meta_ads
 from omw.sources.meta_ads.cadences import CADENCES, cadence_today
+from omw.sources.meta_ads.decision import BEGUN, ENDED
 from omw.sources.meta_ads.decision_accounts import configured_events
 from omw.sources.meta_ads.settings import BREAKDOWNS, LEVEL_REPORT
 from omw.sources.meta_ads.token import TokenExpiredError
@@ -276,16 +277,24 @@ def run(
             drain(pipeline)
             if events:
                 witness_activity(pipeline, events, now)
-            sync = run_then_log(
-                pipeline,
-                source,
-                require_rows=None if mode == "today" else f"insights_{LEVEL_REPORT[levels[0]]}",
-                synced=lambda: pacer.stopped is None,
-                per="account_id",
-                live=live_gate(window),
-            )
-            if events:
-                witness_activity(pipeline, events, now)
+                begun = report_load(pipeline, events, BEGUN, window.start, now)
+            try:
+                sync = run_then_log(
+                    pipeline,
+                    source,
+                    require_rows=None if mode == "today" else f"insights_{LEVEL_REPORT[levels[0]]}",
+                    synced=lambda: pacer.stopped is None,
+                    per="account_id",
+                    live=live_gate(window),
+                )
+            finally:
+                # However the load ended, the report is what it is now and no other run touches it in this
+                # hold: it is looked at, and only then is the load said to have ended. A process that dies
+                # before that leaves it begun, and the view believes no empty answer of the window until a
+                # later run has looked.
+                if events:
+                    witness_activity(pipeline, events, now)
+                    report_load(pipeline, events, ENDED, window.start, now, begun)
         result.counts = sync.counts
         if pacer.stopped is None:  # a stopped run explains its own missing days
             result.empty = sync.empty

@@ -466,7 +466,8 @@ A program that pauses ads could not use this warehouse: all clicks instead of li
 ad rows only for ad sets that were live at pull time, and no record of the days that were pulled. It needs to know that
 a zero is a zero. The design is in `docs/design/ads-decision-data.md`.
 
-**Added.** The `raw` table `meta_ads___decision_days`, one row per pull that holds a whole account day; three
+**Added.** The `raw` table `meta_ads___decision_days`, one row per pull that holds a whole account day; the `raw`
+table `meta_ads___decision_loads`, two rows per load of the campaigns report (it began, it ended); three
 `marts` views that unfold it (`meta_ads_decision_days`, `_campaigns`, `_ads`); the setting
 `sources.meta_ads.decision_events`; the command `decision --since`; the check `decision_data`; and the reader
 `omw.decision_data.read_decision_data`. Without the setting

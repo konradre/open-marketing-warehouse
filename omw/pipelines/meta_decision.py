@@ -28,9 +28,12 @@ from omw.pipelines.pending import alone, drain
 from omw.sources.meta_ads.api import connect_all
 from omw.sources.meta_ads.decision import (
     DECISION_TABLE,
+    LOADS_TABLE,
     DayPull,
     counted_action,
     day_columns,
+    load_columns,
+    load_record,
     pull_day,
     witness_record,
 )
@@ -43,6 +46,7 @@ log = logging.getLogger(__name__)
 
 DECISION_SQL = SQL_DIR / "20_meta_ads_marts_decision.sql"
 RAW_DAYS = f"{SOURCE_NAME}___{DECISION_TABLE}"
+RAW_LOADS = f"{SOURCE_NAME}___{LOADS_TABLE}"
 RAW_CAMPAIGNS = f"{SOURCE_NAME}___insights_campaigns"
 VIEW = "marts.meta_ads_decision_days"
 KEY = ("account_id", "date")
@@ -171,13 +175,17 @@ def within_budget(tasks: Sequence[Task], backfill: bool) -> list[Task]:
 
 
 @dlt.source(name=SOURCE_NAME, max_table_nesting=0)
-def _decision_source(rows: Iterable[dict[str, Any]]) -> Iterator[DltResource]:
-    def given() -> Iterator[Any]:
+def _decision_source(
+    rows: Iterable[dict[str, Any]], loads: Iterable[dict[str, Any]]
+) -> Iterator[DltResource]:
+    def given(items: Iterable[dict[str, Any]]) -> Iterator[Any]:
         yield dlt.mark.materialize_table_schema()  # the views read the table, also when it is empty
-        yield from rows
+        yield from items
 
-    resource = dlt.resource(given, name=DECISION_TABLE, write_disposition="append", columns=day_columns())
-    yield clickhouse_adapter(resource, sort=list(KEY))
+    days = dlt.resource(given(rows), name=DECISION_TABLE, write_disposition="append", columns=day_columns())
+    yield clickhouse_adapter(days, sort=list(KEY))
+    words = dlt.resource(given(loads), name=LOADS_TABLE, write_disposition="append", columns=load_columns())
+    yield clickhouse_adapter(words, sort=["account_id", "at"])
 
 
 def _tables(pipeline: dlt.Pipeline) -> set[str]:
@@ -304,8 +312,11 @@ def _stored(pipeline: dlt.Pipeline, pulls: Sequence[tuple[str, tuple[str, date]]
         raise RuntimeError(f"meta_ads decision data was loaded and is not stored: {lost}")
 
 
-def _load(pipeline: dlt.Pipeline, rows: Iterable[dict[str, Any]]) -> None:
-    """One load that is known to have carried ``rows``. Another run of this source shares the pipeline's
+def _load(
+    pipeline: dlt.Pipeline, rows: Iterable[dict[str, Any]], loads: Iterable[dict[str, Any]] = ()
+) -> None:
+    """One load that is known to have carried ``rows`` and ``loads`` (words about a load of the campaigns
+    report, ``load_record``). Another run of this source shares the pipeline's
     working folder: when it left a package there, ``pipeline.run`` loads that one and returns without reading
     what it was given. So the folder is held alone from the drain to the end of the load (``alone``; the
     ordinary load of ``omw.pipelines.meta_ads`` holds it too). Should a package be there all the same, left by
@@ -314,16 +325,16 @@ def _load(pipeline: dlt.Pipeline, rows: Iterable[dict[str, Any]]) -> None:
     with a job that failed for good is an error too, whatever the configuration says of such jobs."""
     read: list[bool] = []
 
-    def given() -> Iterator[dict[str, Any]]:
-        yield from rows
+    def given(items: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+        yield from items
         read.append(True)
 
-    mine = given()
+    mine, words = given(rows), given(loads)
     with alone(pipeline):
         for _ in range(LOAD_TRIES):
             drain(pipeline)
-            pipeline.run(_decision_source(mine)).raise_on_failed_jobs()
-            if read:
+            pipeline.run(_decision_source(mine, words)).raise_on_failed_jobs()
+            if len(read) == 2:
                 return
     raise RuntimeError(
         f"meta_ads decision data: {LOAD_TRIES} loads in a row carried another run's package, "
@@ -370,9 +381,41 @@ def prepare(pipeline: dlt.Pipeline) -> None:
     came to this."""
     with alone(pipeline):
         drain(pipeline)
-    if RAW_DAYS not in _tables(pipeline) or "witness" not in _columns_of(pipeline, RAW_DAYS):
+    if not {RAW_DAYS, RAW_LOADS} <= _tables(pipeline) or "witness" not in _columns_of(pipeline, RAW_DAYS):
         _load(pipeline, ())
     apply_marts(pipeline, DECISION_SQL)
+
+
+def report_load(
+    pipeline: dlt.Pipeline,
+    events: Mapping[str, str],
+    phase: str,
+    first: date,
+    now: Callable[[], datetime],
+    begun: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Put on record, for every account of ``events``, that a load of the campaigns report has begun or has
+    ended (``load_record``). ``omw.pipelines.meta_ads.run`` says ``BEGUN`` before it replaces the report and
+    ``ENDED`` after it has looked at what the report shows then (``witness_activity``), all in one hold of
+    the folder; ``begun``: what the first call returned, account id -> the id of its load, which the second
+    hands back. A process that dies between the two leaves the load begun: from then on the view believes no
+    empty answer for a day from ``first`` on, until a later run has looked and ended a load of its own. It
+    returns only when the words are in the warehouse."""
+    with alone(pipeline):
+        prepare(pipeline)
+        at = now()
+        words = [load_record(a, phase, first, at, (begun or {}).get(a)) for a in sorted(events)]
+        _load(pipeline, (), words)
+        ids = ",".join(word["load_id"] for word in words)
+        with pipeline.sql_client() as client:
+            stored = client.execute_sql(
+                f"SELECT load_id FROM {RAW_LOADS} WHERE phase = %s AND has(splitByChar(',', %s), load_id)",
+                phase,
+                ids,
+            )
+        if {row[0] for row in stored or []} != {word["load_id"] for word in words}:
+            raise RuntimeError(f"meta_ads decision data: the word that a load has {phase} is not stored")
+    return {word["account_id"]: word["load_id"] for word in words}
 
 
 def pull_decision(
