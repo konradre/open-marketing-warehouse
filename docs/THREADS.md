@@ -474,11 +474,12 @@ names the working folder it comes from); three
 `omw.decision_data.read_decision_data`. Without the setting
 nothing is requested, made or checked.
 
-**Seen and not changed here.** An empty answer clears a day of the campaigns report only for a campaign that has a
-row on another day of the same window (`omw.sources.slices.replace_slices` builds its clearing rows from the keys it
-was given). A campaign whose every day of the window comes back empty keeps its older rows, for the hourly window of
-two days most of all. For the decision data that errs to the safe side: the row keeps speaking against a zero until
-somebody confirms the day. For the ordinary report it is a number Meta no longer gives.
+**Seen and not changed here.** An empty answer clears a day of the campaigns report only for an account that has a
+row on another day of the same window, from any campaign (the report is replaced by account and day, and
+`omw.sources.slices.replace_slices` builds its clearing rows from the keys it was given). An account whose every day of
+the window comes back empty keeps its older rows, for the hourly window of two days most of all. For the decision data
+that errs to the safe side: the row keeps speaking against a zero until somebody confirms the day. For the ordinary
+report it is a number Meta no longer gives.
 
 **Built three times.** The first version kept the day, its campaigns and its ads in three tables and compared them in SQL at
 every read. A review found eleven serious ways for one day's truth to come apart between the three. Now a day is one
@@ -530,3 +531,30 @@ out again: most of what a review found was about the order of notes and pulls. B
   read again.
 - The hourly path of the Meta source is not run against the database by any test: the test account answers one day per
   request. A unit test proves the order (record, then replace, in one hold) for all three modes.
+
+**Known limits when the review stopped.** Twelve rounds of review ended with these open. Most need two working folders
+on one warehouse, a run that dies or is stopped at one moment, or a clock that is set back; none was seen in a test
+run. Every round found about as many new ones as the round before had closed, so read this list as the least there
+is. Until they are closed, run the Meta source from one working folder per warehouse, and give `--accept-empty` for
+one day at a time.
+- *One folder per warehouse is checked too late.* The check runs when a load of the campaigns report begins. Before it,
+  a second folder still loads a package it had left behind (and so can replace a newer report), installs the decision
+  views again, and can append witness rows. `decision --since` from a second folder is not checked at all.
+- *Without `decision_events` nothing is checked.* The loads table exists only with the setting, and a run that does not
+  install the views (`apply_sql` off) skips the check against a warehouse that has an owner.
+- *An account written as `act_123` in the account list* is looked up under that spelling when a dead load is searched
+  for, and the record is stored under `123`. With the event removed from the setting, the dead load is not found.
+- *The word that a load ended* is checked in storage by load and phase; the view matches account, load and folder. An
+  end under another folder's name can pass the check. An empty load id is taken and replaced by a new one.
+- *A confirmation can overtake a conversion.* A run that read a conversion and has not stored it yet finishes its read
+  before the confirmation begins and stores after it. The view then takes the confirmed zero.
+- *The same `--accept-empty` command, given again after a stop,* is refused for a day whose pull failed in the stopped
+  run (its reason is no longer the dispute), and accepts a day that was confirmed, shown to have delivery, and came
+  into dispute again since the command was first given. Nothing remembers which answer the operator looked at.
+- *Two readings of the clock.* Whether a named day is over is decided at one reading and the confirmation is stamped
+  at a later one. A clock set across midnight between them confirms a running day; a day that left the retention
+  window between them is passed over without a word.
+- *A pacer stop before the named accounts are checked* ends the command without an error, and a stop while the
+  accounts are read raises before the stop is written to `ops.pacing_events`.
+- *Tests.* A check of only the first row of an answer for a stray date, and a missing `date_stop` read as the day
+  asked for, would both pass the unit tests.
