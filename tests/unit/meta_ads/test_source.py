@@ -18,7 +18,7 @@ from omw.sources.meta_ads.leads import INITIAL_CREATED_TIME, leads_resource
 from omw.sources.meta_ads.source import insights_params, shape_insight
 from omw.sources.meta_ads.token import TokenExpiredError
 from omw.sources.windows import Window
-from tests.unit.meta_ads.conftest import ACCOUNT, FakeAccount, fake_lead_fetcher, fixture_rows
+from tests.unit.meta_ads.conftest import ACCOUNT, FakeAccount, FakeJob, fake_lead_fetcher, fixture_rows
 
 TODAY = date(2026, 10, 4)  # daily window 2026-09-27..10-03 covers the fixture days 10-01..03
 WINDOW = Window(date(2026, 10, 1), date(2026, 10, 3))
@@ -87,6 +87,22 @@ def test_shape_insight_types_and_report() -> None:
     assert "adset_id" not in row
     ad_row = shape_insight("ad", ACCOUNT, "USD", fixture_rows("insights_ads_2026-10-01")[0])
     assert ad_row["report"] == "ads" and ad_row["ad_id"] == "23870000000000001"
+
+
+def test_a_row_of_another_day_than_the_one_asked_for_is_not_loaded(pacer: MetaPacer) -> None:
+    """Asked for 3 October, Meta answers with the rows of the 2nd. A row is stored under its own date: these
+    would stand beside the rows the 2nd has, in a day nobody asked to replace. The day is not loaded."""
+
+    class Astray(FakeAccount):
+        def get_insights(self, params: dict[str, Any], is_async: bool = False) -> FakeJob:
+            job = super().get_insights(params, is_async)
+            if params["time_range"]["since"] == "2026-10-03":
+                return FakeJob(fixture_rows("insights_campaigns_2026-10-02"))
+            return job
+
+    source = _source(Astray(pacer=pacer), pacer)
+    with pytest.raises(Exception, match="was asked for 2026-10-03 and answered with rows of 2026-10-02"):
+        list(source.resources["insights_campaigns"])
 
 
 def test_entities_and_insights_cover_the_window(account: FakeAccount, pacer: MetaPacer) -> None:

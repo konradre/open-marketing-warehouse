@@ -5,11 +5,13 @@ from __future__ import annotations
 import fcntl
 import logging
 import os
+import re
 import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from uuid import uuid4
 
 import dlt
 from dlt.common.pipeline import get_dlt_pipelines_dir
@@ -114,3 +116,32 @@ def alone(pipeline: dlt.Pipeline | str | Path, wait_seconds: float = WAIT_SECOND
             depth.pop(folder, None)
             if os.getpid() == owner:  # a child forked inside the block shares the lock: not its to open
                 fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+_NO_FOLDER = uuid4().hex
+_NAME = re.compile(r"[0-9A-Za-z_-]{8,64}")
+
+
+def writer(pipeline: dlt.Pipeline | str | Path) -> str:
+    """The name under which the pipeline's working folder writes: made once, and kept beside the lock of the
+    folder (``alone``), so whoever holds that lock is the only run that writes under this name. A word left
+    in the warehouse under it, by a run that is not there any more, can therefore be told from the word of a
+    run that is still at work somewhere else: that one writes under another name. A pipeline without a folder
+    shares none, and its name lasts as long as the process.
+
+    A folder that is lost takes its name with it. Whoever knows that nothing of it runs any more puts the
+    name (the error of the run that waits for it says which) into this file of the folder that goes on."""
+    where = _folder(pipeline)
+    if where is None:
+        return _NO_FOLDER
+    with alone(where):
+        kept = where.parent / f".{where.name}.writer"
+        name = kept.read_text().strip() if kept.exists() else ""
+        if not name:
+            name = uuid4().hex
+            fresh = kept.with_name(f"{kept.name}.{os.getpid()}")
+            fresh.write_text(name + "\n")
+            os.replace(fresh, kept)
+        if not _NAME.fullmatch(name):
+            raise ValueError(f"{kept} does not hold the name of a working folder")
+        return name

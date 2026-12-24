@@ -24,10 +24,12 @@ from dlt.extract import DltResource
 from omw.pacing import MetaPacer, PacerStop
 from omw.pipelines.instants import instant
 from omw.pipelines.marts import SQL_DIR, apply_marts
-from omw.pipelines.pending import alone, drain
+from omw.pipelines.pending import alone, drain, writer
 from omw.sources.meta_ads.api import connect_all
 from omw.sources.meta_ads.decision import (
+    BEGUN,
     DECISION_TABLE,
+    ENDED,
     LOADS_TABLE,
     DayPull,
     counted_action,
@@ -59,6 +61,9 @@ again (a day that Meta always answers badly must not eat the rate limit; a backf
 counted on their own, days that are read once more for the last word (``is_final``), by a backfill too. So a
 run asks at most 14 days more than its window, 42 report jobs."""
 LOAD_TRIES = 3
+DISPUTED = "Meta answers that nothing was delivered, and delivery has been seen"
+"""The view's reason for a day whose newest pull is empty while delivery is on record and nobody has confirmed
+the day since. The only days ``--accept-empty`` is taken for."""
 
 
 @dataclass(frozen=True)
@@ -71,6 +76,8 @@ class Held:
     zone: str = "UTC"
     created: date | None = None
     """The day the account was made, as the warehouse has it: the earliest any pull ever said."""
+    reason: str = ""
+    """Why the view cannot use the day, empty when it can."""
 
     def last_word(self, day: date) -> bool:
         """The day was read after Meta had stopped changing it, by the account's own calendar."""
@@ -198,13 +205,13 @@ def held_days(pipeline: dlt.Pipeline, account_id: str) -> dict[date, Held]:
     """Every day of the account that was pulled, as the view judges it now."""
     with pipeline.sql_client() as client:
         rows = client.execute_sql(
-            f"SELECT date, whole, event, pulled_at, timezone, account_created FROM {VIEW} "
+            f"SELECT date, whole, event, pulled_at, timezone, account_created, reason FROM {VIEW} "
             "WHERE account_id = %s",
             account_id,
         )
     return {
-        day: Held(bool(whole), event, instant(at), zone, made if made.year > 1970 else None)
-        for day, whole, event, at, zone, made in rows or []
+        day: Held(bool(whole), event, instant(at), zone, made if made.year > 1970 else None, reason)
+        for day, whole, event, at, zone, made, reason in rows or []
     }
 
 
@@ -386,6 +393,98 @@ def prepare(pipeline: dlt.Pipeline) -> None:
     apply_marts(pipeline, DECISION_SQL)
 
 
+class LoadUnderWayError(RuntimeError):
+    """Another working folder has a load of the campaigns report that began and did not end."""
+
+
+@dataclass(frozen=True)
+class OpenLoad:
+    account_id: str
+    load_id: str
+    writer: str
+    event: str
+    first: date
+
+
+def open_loads(pipeline: dlt.Pipeline, accounts: Iterable[str]) -> list[OpenLoad]:
+    """The loads of the campaigns report of these accounts that began and did not end, as the view counts
+    them: by the id of the word that they began, and by nothing else."""
+    with pipeline.sql_client() as client:
+        rows = client.execute_sql(
+            "SELECT account_id, load_id, anyIf(writer, phase = 'begun'), anyIf(event, phase = 'begun'), "
+            f"minIf(first_day, phase = 'begun') FROM {RAW_LOADS} "
+            "WHERE has(splitByChar(',', %s), account_id) GROUP BY account_id, load_id "
+            "HAVING countIf(phase = 'ended') = 0 ORDER BY account_id, load_id",
+            ",".join(sorted(accounts)),
+        )
+    return [OpenLoad(*row) for row in rows or []]
+
+
+def _say(pipeline: dlt.Pipeline, words: Sequence[dict[str, Any]]) -> None:
+    """Store these words about loads, and return only when every one is in the warehouse, the phase with the
+    id: the word that a load has ended is not there because the word that it began is."""
+    if not words:
+        return
+    _load(pipeline, (), words)
+    ids = ",".join(sorted({word["load_id"] for word in words}))
+    with pipeline.sql_client() as client:
+        stored = client.execute_sql(
+            f"SELECT load_id, phase FROM {RAW_LOADS} WHERE has(splitByChar(',', %s), load_id)", ids
+        )
+    there = {(row[0], row[1]) for row in stored or []}
+    lost = sorted({word["phase"] for word in words if (word["load_id"], word["phase"]) not in there})
+    if lost:
+        raise RuntimeError(f"meta_ads decision data: the word that a load has {lost[0]} is not stored")
+
+
+def _mine(loads: Sequence[OpenLoad], me: str) -> list[OpenLoad]:
+    """``loads``, when every one of them is of this folder; ``LoadUnderWayError`` when one is not."""
+    theirs = [load for load in loads if load.writer != me]
+    if theirs:
+        named = ", ".join(f"{load.account_id}: load {load.load_id} of {load.writer}" for load in theirs)
+        raise LoadUnderWayError(
+            "meta_ads: another working folder has a load of the campaigns report that began and did not "
+            f"end ({named}). It is still running, or its run died: a run from that folder looks at what "
+            "it left and ends it. Nothing is replaced from here until then."
+        )
+    return list(loads)
+
+
+def begin_load(
+    pipeline: dlt.Pipeline, events: Mapping[str, str], first: date, now: Callable[[], datetime]
+) -> dict[str, str]:
+    """Say that a load of the campaigns report begins, for every account of ``events``, and return account
+    id -> the id of its load, for ``report_load`` to end it by. ``omw.pipelines.meta_ads.run`` calls it
+    inside its hold of the folder, after it has looked at the report (``witness_activity``) and before it
+    replaces it.
+
+    One load of an account at a time, whichever folder it comes from. A load of ANOTHER folder that began and
+    did not end may still be running, and nobody here can know: this run replaces nothing and ends with
+    ``LoadUnderWayError``. A load of THIS folder that began and did not end is dead, because this run holds
+    the folder: what the report shows is looked at for the conversion that load counted, which need not be
+    today's, and then the load is ended. Two folders that begin in the same moment each see the other's word
+    after their own, or one of them does: whoever sees it takes its own word back and ends in the same error,
+    having replaced nothing."""
+    with alone(pipeline):
+        prepare(pipeline)
+        me = writer(pipeline)
+        dead = _mine(open_loads(pipeline, events), me)  # one reading: what is ended below was judged here
+        for event in sorted({load.event for load in dead}):
+            witness_activity(pipeline, {load.account_id: event for load in dead if load.event == event}, now)
+        at = now()
+        _say(
+            pipeline,
+            [load_record(d.account_id, ENDED, d.first, at, me, d.event, d.load_id) for d in dead],
+        )
+        begun = report_load(pipeline, events, BEGUN, first, now)
+        try:
+            _mine(open_loads(pipeline, events), me)
+        except LoadUnderWayError:
+            report_load(pipeline, events, ENDED, first, now, begun)  # nothing was replaced under it
+            raise
+    return begun
+
+
 def report_load(
     pipeline: dlt.Pipeline,
     events: Mapping[str, str],
@@ -395,26 +494,19 @@ def report_load(
     begun: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """Put on record, for every account of ``events``, that a load of the campaigns report has begun or has
-    ended (``load_record``). ``omw.pipelines.meta_ads.run`` says ``BEGUN`` before it replaces the report and
-    ``ENDED`` after it has looked at what the report shows then (``witness_activity``), all in one hold of
-    the folder; ``begun``: what the first call returned, account id -> the id of its load, which the second
-    hands back. A process that dies between the two leaves the load begun: from then on the view believes no
-    empty answer for a day from ``first`` on, until a later run has looked and ended a load of its own. It
-    returns only when the words are in the warehouse."""
+    ended (``load_record``). ``omw.pipelines.meta_ads.run`` says ``BEGUN`` before it replaces the report
+    (``begin_load``) and ``ENDED`` after it has looked at what the report shows then (``witness_activity``),
+    all in one hold of the folder; ``begun``: what the first call returned, account id -> the id of its load,
+    which the second hands back. A process that dies between the two leaves the load begun: from then on the
+    view believes no empty answer for a day from ``first`` on, until the next run of this folder has looked
+    and ended that very load. It returns only when the words are in the warehouse."""
     with alone(pipeline):
         prepare(pipeline)
-        at = now()
-        words = [load_record(a, phase, first, at, (begun or {}).get(a)) for a in sorted(events)]
-        _load(pipeline, (), words)
-        ids = ",".join(word["load_id"] for word in words)
-        with pipeline.sql_client() as client:
-            stored = client.execute_sql(
-                f"SELECT load_id FROM {RAW_LOADS} WHERE phase = %s AND has(splitByChar(',', %s), load_id)",
-                phase,
-                ids,
-            )
-        if {row[0] for row in stored or []} != {word["load_id"] for word in words}:
-            raise RuntimeError(f"meta_ads decision data: the word that a load has {phase} is not stored")
+        at, me = now(), writer(pipeline)
+        words = [
+            load_record(a, phase, first, at, me, events[a], (begun or {}).get(a)) for a in sorted(events)
+        ]
+        _say(pipeline, words)
     return {word["account_id"]: word["load_id"] for word in words}
 
 
@@ -440,7 +532,11 @@ def pull_decision(
     pulled. The same call goes on where a stopped one ended.
 
     ``accept_empty``: the account days somebody looked at in Meta and found empty. They are pulled again now,
-    and when Meta says so too, only a pull that shows delivery later speaks against it.
+    and when Meta says so too, only a pull that shows delivery later speaks against it. It is taken only for
+    a day whose empty answer is in dispute (``DISPUTED``: delivery is on record, and Meta's newest answer
+    shows none) and that Meta still reports on. Any other day that is named, and any account that is not one
+    of ``events``, is a ``ValueError`` before anything is pulled: a day that is whole is never pulled again
+    by hand, and a day that is unknown for another reason is asked for again by itself.
 
     What is named there is no part of any budget of the run."""
     if (days is None) == (since is None):
@@ -453,6 +549,7 @@ def pull_decision(
     if accounts is None:
         accounts = connect_all(list(events), access_token, pacer, api_version, session)
     tasks: list[Task] = []
+    refused = sorted((a, day) for a, day in accept_empty if a not in events)
     for account_id, event in events.items():
         try:
             account = describe_account(account_id, event, accounts[account_id], account_timezone)
@@ -469,10 +566,20 @@ def pull_decision(
         held = held_days(pipeline, account_id)
         seen = first_delivery(pipeline, account_id)
         mine = tasks_of(account, held, first, last, again=since is None, now=now(), delivered=seen)
-        named = {day for a, day in accept_empty if a == account_id and day <= last}
+        named = {day for a, day in accept_empty if a == account_id}
+        refused += [
+            (account_id, day)
+            for day in sorted(named)
+            if not (day in held and held[day].reason == DISPUTED and day >= reach(last))
+        ]
         # What somebody named is a day of the window, whatever else it is due for: no budget cuts it.
         tasks += [t for t in mine if t.day not in named]
         tasks += [Task(account, day, held.get(day)) for day in sorted(named)]
+    if refused:
+        days_named = ", ".join(f"{account_id}:{day}" for account_id, day in refused)
+        raise ValueError(
+            f"--accept-empty is for a day whose empty answer is in dispute, and these are not: {days_named}"
+        )
     tasks = within_budget(tasks, backfill=since is not None)
     tasks.sort(key=lambda task: task.order)
 

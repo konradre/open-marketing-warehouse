@@ -208,6 +208,14 @@ def _insights_resource(
                     shape_insight(level, account_id, currencies[account_id], export(item), breakdown)
                     for item in job.get_result(params={"limit": page_size})
                 ]
+                # A row is stored under its own date. One that is dated another day than the one asked for
+                # would replace nothing of that other day and stand beside its rows: the day is not loaded.
+                strays = sorted({str(row["date"]) for row in day_rows if row["date"] != day})
+                if strays:
+                    raise ValueError(
+                        f"meta_ads {name}: account {account_id} was asked for {day} and answered with rows "
+                        f"of {', '.join(strays)}"
+                    )
                 yield Fetched({"account_id": account_id}, (day,), day_rows)
 
     resource = dlt.resource(

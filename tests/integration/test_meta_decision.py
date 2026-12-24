@@ -263,7 +263,7 @@ def test_somebody_who_looked_settles_one_day_until_delivery_is_seen_again(
     _fill(pipeline, clock)
     _daily(pipeline, clock, Graph(WORLD, silent=[D1, D2]))
     silent = Graph(WORLD, silent=[D1, D2])
-    _fill(pipeline, clock, silent, accept_empty=[(ACCOUNT_ID, D1), (OTHER, D2)])
+    _fill(pipeline, clock, silent, accept_empty=[(ACCOUNT_ID, D1)])
     assert _state(agent_client)[D1] == (1, "") and _state(agent_client)[D2] == (0, DOUBT)
     _daily(pipeline, clock, Graph(WORLD, silent=[D1, D2], failed_on=(D1, "account")))
     assert "Job Failed" in _state(agent_client)[D1][1]
@@ -280,12 +280,19 @@ def test_who_looked_is_asked_again_when_meta_shows_something_after_all(
     """The confirmation is a pull of its own: it counts when that pull is empty too, and not against another
     one that was still being read when it began."""
     _fill(pipeline, clock)
-    _fill(pipeline, clock, Graph(WORLD), accept_empty=[(ACCOUNT_ID, D1)])  # whole already, and asked again
+    idle = Graph(WORLD)
+    with pytest.raises(ValueError, match=f"{ACCOUNT_ID}:{D1}"):  # whole already: never pulled again by hand
+        _fill(pipeline, clock, idle, accept_empty=[(ACCOUNT_ID, D1)])
+    assert idle.calls == []
     assert _rows(agent_client, f"SELECT whole, spend FROM {DAYS} WHERE date = '{D1}'") == [
         (1, Decimal("185.5"))
     ]
     _daily(pipeline, clock, Graph(WORLD, silent=[D1]))
     assert _state(agent_client)[D1] == (0, DOUBT)
+    years_on, idle = Clock(datetime(2030, 6, 1, 16, tzinfo=UTC)), Graph(WORLD, silent=[D1])
+    with pytest.raises(ValueError, match=f"{ACCOUNT_ID}:{D1}"):  # Meta has no report of the day any more
+        _fill(pipeline, years_on, idle, since=date(2030, 5, 30), accept_empty=[(ACCOUNT_ID, D1)])
+    assert idle.calls == []
     _fill(pipeline, clock, Graph(WORLD, silent=[D1]), accept_empty=[(ACCOUNT_ID, D1)])
     assert _state(agent_client)[D1] == (1, "")
     began = f"(SELECT max(pulled_at) FROM {RAW} WHERE confirmed_empty)"
@@ -403,12 +410,11 @@ def test_a_zero_that_was_stored_long_ago_is_doubted_as_soon_as_the_campaigns_sho
     assert _state(agent_client)[old] == (0, DOUBT)
     _fill(pipeline, clock, Graph(WORLD), since=old, accept_empty=[(ACCOUNT_ID, old)])
     assert _state(agent_client)[old] == (1, "")  # until somebody has looked
-    # a day somebody confirmed before the campaigns report ever spoke of it: he saw that report too
-    older = old - timedelta(days=2)
-    _fill(pipeline, clock, Graph(WORLD), since=older, accept_empty=[(ACCOUNT_ID, older)])
-    _campaign_says(admin_client, older)
-    assert meta_decision.witness_activity(pipeline, {ACCOUNT_ID: EVENT}, clock) == 0
-    assert _state(agent_client)[older] == (1, "")
+    # a day nothing speaks against is not confirmed in advance: nobody pulls it again by hand
+    older, idle = old - timedelta(days=2), Graph(WORLD)
+    with pytest.raises(ValueError, match=f"{ACCOUNT_ID}:{older}"):
+        _fill(pipeline, clock, idle, since=older, accept_empty=[(ACCOUNT_ID, older)])
+    assert idle.calls == []
 
 
 def test_a_day_only_a_witness_knows_was_never_pulled(
@@ -422,14 +428,21 @@ def test_a_day_only_a_witness_knows_was_never_pulled(
 
 
 def test_somebody_cannot_confirm_a_day_whose_answer_shows_delivery_below_the_total(
-    pipeline: dlt.Pipeline, clock: Clock, agent_client: Client
+    pipeline: dlt.Pipeline, clock: Clock, admin_client: Client, agent_client: Client
 ) -> None:
     """Forty cents under an account total of nothing: the day does not add up, and nobody can confirm it."""
     cents = [*WORLD, AdDay(D3 + timedelta(days=1), "c9", "s9", "a9", 0.4, 1, 0)]
     day = D3 + timedelta(days=1)
     nothing = {"spend": "0", "impressions": "0", "inline_link_clicks": None, "actions": None}
     odd = Graph(cents, patch={("account", day.isoformat()): nothing})
-    _fill(pipeline, Clock(NOON + timedelta(days=1)), odd, accept_empty=[(ACCOUNT_ID, day)])
+    late = Clock(NOON + timedelta(days=1))
+    _fill(pipeline, late, Graph(WORLD))
+    assert _state(agent_client)[day] == (1, "")
+    admin_client.command(  # delivery on that day is on record, and its empty answer is in dispute
+        f"INSERT INTO {RAW} SELECT * REPLACE ('seen' AS pull_id, true AS delivery_seen, true AS witness) "
+        f"FROM {RAW} WHERE date = '{day}'"
+    )
+    _fill(pipeline, late, odd, accept_empty=[(ACCOUNT_ID, day)])
     whole, reason = _state(agent_client)[day]
     assert not whole and "campaigns do not add up to the account" in reason
     assert _rows(agent_client, f"SELECT count() FROM {DAYS} WHERE date = '{day}' AND whole") == [(0,)]
@@ -493,9 +506,10 @@ def test_a_backfill_pulls_only_what_is_not_whole(
     assert _fill(pipeline, clock, again).whole == 1 and {day for _, day in again.calls} == {D1.isoformat()}
     assert _state(agent_client)[D1] == (1, "")
     idle = Graph(WORLD)
-    # What somebody confirmed of another account is no question about this one.
-    found = _fill(pipeline, clock, idle, accept_empty=[(OTHER, D1)])
-    assert found.whole == 0 and idle.calls == []
+    # A day of an account that is no part of the run is nobody's to confirm here: nothing is pulled.
+    with pytest.raises(ValueError, match=f"{OTHER}:{D1}"):
+        _fill(pipeline, clock, idle, accept_empty=[(OTHER, D1)])
+    assert idle.calls == []
 
 
 def test_a_day_that_always_fails_does_not_hold_up_the_rest(

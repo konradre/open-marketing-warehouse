@@ -42,14 +42,20 @@ from omw.pacing import MetaPacer, PacerStop
 from omw.pipelines.destination import clickhouse
 from omw.pipelines.instants import instant
 from omw.pipelines.marts import SQL_DIR, apply_marts
-from omw.pipelines.meta_decision import DecisionResult, pull_decision, report_load, witness_activity
+from omw.pipelines.meta_decision import (
+    DecisionResult,
+    begin_load,
+    pull_decision,
+    report_load,
+    witness_activity,
+)
 from omw.pipelines.ops_log import PacingEvent, record_pacing_events, warehouse_client
 from omw.pipelines.pending import alone, drain, pipelines_home, working_folder
 from omw.pipelines.sync_log import LiveGate, run_then_log
 from omw.sources.ids import id_list
 from omw.sources.meta_ads import SOURCE_NAME, InsightsLevel, SyncMode, cadence_window, check_token, meta_ads
 from omw.sources.meta_ads.cadences import CADENCES, cadence_today
-from omw.sources.meta_ads.decision import BEGUN, ENDED
+from omw.sources.meta_ads.decision import ENDED
 from omw.sources.meta_ads.decision_accounts import configured_events
 from omw.sources.meta_ads.settings import BREAKDOWNS, LEVEL_REPORT
 from omw.sources.meta_ads.token import TokenExpiredError
@@ -273,11 +279,13 @@ def run(
         # source comes between, a decision backfill included. And what the reports show AFTER the load goes
         # on record in the same hold: an hourly run pulls no decision data, and a conversion it has just
         # brought in for a day that was known as zero must not wait for the next run to be held against it.
+        # One load of an account at a time, whichever folder it comes from: where another folder has one that
+        # began and did not end, this run replaces nothing and ends with LoadUnderWayError (begin_load).
         with alone(pipeline):
             drain(pipeline)
             if events:
                 witness_activity(pipeline, events, now)
-                begun = report_load(pipeline, events, BEGUN, window.start, now)
+                begun = begin_load(pipeline, events, window.start, now)
             try:
                 sync = run_then_log(
                     pipeline,
@@ -290,8 +298,8 @@ def run(
             finally:
                 # However the load ended, the report is what it is now and no other run touches it in this
                 # hold: it is looked at, and only then is the load said to have ended. A process that dies
-                # before that leaves it begun, and the view believes no empty answer of the window until a
-                # later run has looked.
+                # before that leaves it begun, and the view believes no empty answer of the window until the
+                # next run of this folder has looked and ended that load.
                 if events:
                     witness_activity(pipeline, events, now)
                     report_load(pipeline, events, ENDED, window.start, now, begun)

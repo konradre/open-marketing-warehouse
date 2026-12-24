@@ -20,7 +20,7 @@ from omw import decision_data
 from omw.decision_data import ChangedWhileReadError, DecisionData, verify_parts
 from omw.pipelines import meta_ads
 from omw.pipelines.meta_decision import Held, _load, tasks_of
-from omw.pipelines.pending import PipelineBusyError, alone, drain, working_folder
+from omw.pipelines.pending import PipelineBusyError, alone, drain, working_folder, writer
 from omw.sources.meta_ads.decision import counted_action, shows_delivery, witness_record
 from omw.sources.meta_ads.finality import is_overdue, read_by
 from tests.unit.meta_ads.decision_world import ACCOUNT_ID, D1, EVENT, WORLD, Graph
@@ -113,6 +113,9 @@ def test_every_run_puts_what_the_reports_show_on_record_before_it_replaces_them_
         return dict.fromkeys(events, "load-1")
 
     monkeypatch.setattr(meta_ads, "report_load", word)
+    monkeypatch.setattr(
+        meta_ads, "begin_load", lambda p, events, first, now: word(p, events, "begun", first, now)
+    )
     broken: list[bool] = []
 
     def load(*_: Any, **__: Any) -> Any:
@@ -151,6 +154,23 @@ def test_every_run_puts_what_the_reports_show_on_record_before_it_replaces_them_
     order.clear()
     run(None)
     assert order == [("replace", True)]
+
+
+def test_a_working_folder_writes_under_one_name_and_another_folder_under_another(tmp_path: Path) -> None:
+    """The name is made once and kept beside the folder's lock: who holds the lock is who writes under it.
+    A folder that is given the name of one that is lost writes under that one from then on."""
+    here, there = tmp_path / "a" / "meta_ads", tmp_path / "b" / "meta_ads"
+    name = writer(here)
+    assert writer(here) == name == (here.parent / ".meta_ads.writer").read_text().strip()
+    assert writer(SimpleNamespace(working_dir=str(here))) == name  # type: ignore[arg-type]
+    assert writer(there) != name and not _taken(here) and not _taken(there)
+    (there.parent / ".meta_ads.writer").write_text(name + "\n")
+    assert writer(there) == name
+    (there.parent / ".meta_ads.writer").write_text("not a name\n")
+    with pytest.raises(ValueError, match="does not hold the name of a working folder"):
+        writer(there)
+    nowhere = SimpleNamespace(working_dir=None)
+    assert writer(nowhere) == writer(nowhere) != name  # type: ignore[arg-type]
 
 
 def test_a_folder_that_dlt_is_configured_with_is_the_one_that_is_locked_and_built(

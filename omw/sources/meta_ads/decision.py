@@ -493,25 +493,36 @@ BEGUN, ENDED = "begun", "ended"
 
 
 def load_record(
-    account_id: str, phase: str, first: date, at: datetime, load_id: str | None = None
+    account_id: str,
+    phase: str,
+    first: date,
+    at: datetime,
+    writer: str,
+    event: str,
+    load_id: str | None = None,
 ) -> dict[str, Any]:
     """One word about a load of the campaigns report, for one account: it has ``BEGUN`` (the report is about
     to be replaced, from ``first`` on), or it has ``ENDED``: what the report shows now was looked at and is
-    on record. The second carries the ``load_id`` of the first, so which load ended is no question of clocks.
-    While an account has a load that began and did not end, and no load that began later has ended, nobody
-    has looked at what its report shows now, and no empty answer for a day from ``first`` on is believed."""
+    on record. The second carries the ``load_id`` of the first, and nothing but that word ends a load: no
+    clock is asked, and no other load, however late it began. While an account has a load that began and did
+    not end, nobody has looked at what its report shows now, and no empty answer for a day from ``first`` on
+    is believed. ``writer``: the working folder the word comes from (``omw.pipelines.pending.writer``); only
+    a run of that folder can know that a load of it is no longer running. ``event``: the conversion the
+    account counted when the load began, which is what somebody has to look for before the load is ended."""
     return {
         "account_id": account_id,
         "phase": phase,
         "first_day": first,
         "at": at,
         "load_id": load_id or uuid4().hex,
+        "writer": writer,
+        "event": event,
     }
 
 
 def load_columns() -> dict[str, TColumnSchema]:
     return {
-        **{name: column("text") for name in ("account_id", "phase", "load_id")},
+        **{name: column("text") for name in ("account_id", "phase", "load_id", "writer", "event")},
         "first_day": column("date"),
         "at": column("timestamp"),
     }

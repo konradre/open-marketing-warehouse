@@ -21,7 +21,7 @@ CREATE OR REPLACE VIEW marts.meta_ads_decision_days (
     campaign_rows UInt64 COMMENT 'How many rows meta_ads_decision_campaigns has for this pull. Fewer were read: the read was cut short',
     ad_rows UInt64 COMMENT 'How many rows meta_ads_decision_ads has for this pull. Fewer were read: the read was cut short',
     pull_id String COMMENT 'Identity of the pull. The rows of one pull never change, and a new pull has a new id',
-    pulls UInt64 COMMENT 'How many rows of the day are stored, pulls and witnesses. Together with pull_id it names what this row was judged from: the same two values, the same row',
+    pulls UInt64 COMMENT 'How many rows of the day are stored, pulls and witnesses. Together with pull_id it names the rows of the day this row was judged from. The verdict is judged from more than those: a load of the campaigns report that began can make whole 0, and a pull of another day can move account_created. Whoever keeps a verdict keeps whole, reason and account_created with the two',
     pulled_at DateTime64(6, 'UTC') COMMENT 'When the pull began (UTC)',
     account_created Date COMMENT 'Day the ad account was made: the EARLIEST day any pull of the account ever said, whichever day that pull was of and whether or not a newer pull replaced it. Or the first day on which delivery was ever seen, when that is earlier still. Every day before it is known to hold nothing. 1970-01-01: no pull ever knew'
 ) DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -57,22 +57,17 @@ WITH
         FROM raw.meta_ads___decision_days GROUP BY account_id
     ),
     -- The loads of the campaigns report (raw.meta_ads___decision_loads): each began, and ended once somebody had looked
-    -- at what the report shows after it. The second word carries the id of the first. A load that began and did not end
-    -- left a report nobody has looked at, and a conversion it brought in may stand against a day that is known as empty.
-    -- It counts until a load that began later has ended, which looked at everything. Of two that began in one moment the
-    -- open one counts.
-    loads AS (
-        SELECT account_id, load_id, minIf(at, phase = 'begun') AS began, countIf(phase = 'ended') AS ends,
-               minIf(first_day, phase = 'begun') AS first_day
-        FROM raw.meta_ads___decision_loads GROUP BY account_id, load_id
-    ),
-    looked AS (
-        SELECT account_id, max(began) AS at FROM loads WHERE ends > 0 GROUP BY account_id
-    ),
+    -- at what the report shows after it. The second word carries the id of the first, and nothing but that word ends a
+    -- load: no clock is asked, and no other load, however late it began. A load that began and did not end left a report
+    -- nobody has looked at, and a conversion it brought in may stand against a day that is known as empty.
+    -- An account without one has no row here: whatever the join puts in its place (join_use_nulls), it holds no day.
     loading AS (
-        SELECT o.account_id AS account_id, min(o.first_day) AS first_day, count() AS open
-        FROM loads AS o LEFT JOIN looked AS c ON c.account_id = o.account_id
-        WHERE o.ends = 0 AND o.began >= c.at GROUP BY o.account_id
+        SELECT account_id, min(first_day) AS first_day, count() AS open
+        FROM (
+            SELECT account_id, load_id, minIf(first_day, phase = 'begun') AS first_day
+            FROM raw.meta_ads___decision_loads GROUP BY account_id, load_id
+            HAVING countIf(phase = 'ended') = 0
+        ) GROUP BY account_id
     )
 SELECT 'meta_ads' AS source, 'decision_days' AS report, d.account_id AS account_id, d.date AS date, toUInt8(reason = '') AS whole,
        multiIf(
@@ -81,7 +76,7 @@ SELECT 'meta_ads' AS source, 'decision_days' AS report, d.account_id AS account_
            NOT d.whole, if(d.problem = '', 'the pull failed', d.problem),
            NOT d.delivery_seen AND s.deliveries > 0 AND (s.confirmations = 0 OR s.pull_seen_at >= s.confirmed_at),
            'Meta answers that nothing was delivered, and delivery has been seen',
-           NOT d.delivery_seen AND s.confirmations = 0 AND l.open > 0 AND d.date >= l.first_day,
+           NOT d.delivery_seen AND s.confirmations = 0 AND ifNull(l.open, 0) > 0 AND ifNull(d.date >= l.first_day, 0),
            'the report of the campaigns is being loaded, and nobody has looked yet at what it shows now', '') AS reason,
        d.event AS event, k.currency AS currency, k.timezone AS timezone,
        d.spend AS spend, toUInt64(d.impressions) AS impressions, toUInt64(d.link_clicks) AS link_clicks,
