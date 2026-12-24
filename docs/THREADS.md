@@ -532,11 +532,11 @@ out again: most of what a review found was about the order of notes and pulls. B
 - The hourly path of the Meta source is not run against the database by any test: the test account answers one day per
   request. A unit test proves the order (record, then replace, in one hold) for all three modes.
 
-**Known limits when the review stopped.** Twelve rounds of review ended with these open. Most need two working folders
-on one warehouse, a run that dies or is stopped at one moment, or a clock that is set back; none was seen in a test
-run. Every round found about as many new ones as the round before had closed, so read this list as the least there
-is. Until they are closed, run the Meta source from one working folder per warehouse, and give `--accept-empty` for
-one day at a time.
+**Known limits when the review stopped.** Twelve rounds of review ended with these open. They were found by reading
+the code, and no test here reproduces one. Most need two working folders on one warehouse, a run that dies or is
+stopped at one moment, or a clock that is set back. Every round found about as many new ones as the round before had
+closed, so read this list as the least there is. Until they are closed, run the Meta source from one working folder
+per warehouse, and give `--accept-empty` for one day at a time.
 - *One folder per warehouse is checked too late.* The check runs when a load of the campaigns report begins. Before it,
   a second folder still loads a package it had left behind (and so can replace a newer report), installs the decision
   views again, and can append witness rows. `decision --since` from a second folder is not checked at all.
