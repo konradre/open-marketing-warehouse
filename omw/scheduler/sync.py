@@ -77,6 +77,7 @@ def _checks(job: Job, mode: Mode, client: Any) -> CheckRun:
         expiries=mode.expiries(job.source),
         expiry_warn_days=read_warn_days(),
         intraday=_scheduled(mode.intraday(), {job.source}),
+        decision_events=mode.decision_events({job.source}),
     )
 
 
@@ -113,6 +114,7 @@ def _sweep(mode: Mode, client: Any) -> tuple[CheckRun, list[CheckResult]]:
         expiries=expiries,
         expiry_warn_days=read_warn_days(),
         intraday=_scheduled(mode.intraday(), sources),
+        decision_events=mode.decision_events(sources),
     )
     return run, [r for r in run.failed if (r.source, r.check, r.report) not in before]
 

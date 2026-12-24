@@ -8,6 +8,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+from omw.checks.decision import decision_checks
 from omw.checks.expiry import DEFAULT_WARN_DAYS, expiry_checks
 from omw.checks.freshness import DEFAULT_BUDGET_HOURS, freshness_checks, intraday_freshness_checks
 from omw.checks.overcount import OVERCOUNT_RULES, overcount_checks
@@ -65,12 +66,14 @@ def run_checks(
     expiries: Mapping[str, Any] | None = None,
     expiry_warn_days: int = DEFAULT_WARN_DAYS,
     intraday: dict[str, float] | None = None,
+    decision_events: Mapping[str, str] | None = None,
 ) -> CheckRun:
     """``now`` is the wall clock freshness is judged against (an instant, or a naive UTC time); ``today``
     (default: its UTC date) anchors the over-count and row-count windows, so tests can check fixture days
     loaded at another time. ``expiries`` (source -> the day its credential ends, or ``None``) adds the
     expiry check for those sources; it is always judged against the real day. ``intraday`` (source -> hours)
-    adds ``intraday_freshness`` for the sources whose hourly ``today`` job is scheduled. ``sources`` limits
+    adds ``intraday_freshness`` for the sources whose hourly ``today`` job is scheduled. ``decision_events``
+    (Meta account id -> its one conversion) adds ``decision_data`` for those accounts. ``sources`` limits
     every check to those sources *before* it queries anything, so a broken view of another source cannot stop
     them; ``None`` checks every source, an empty set checks nothing."""
     now = utc_wall_clock(now)
@@ -90,6 +93,10 @@ def run_checks(
         run.results += intraday_freshness_checks(client, now, intraday, existing)
     run.results += overcount_checks(client, today, overcount_rules, existing_views=existing)
     run.results += rowcount_checks(client, today, rowcount_rules, existing_views=existing)
+    if decision_events and (sources is None or "meta_ads" in sources):
+        judged = now if today == now.date() else datetime.combine(today, now.time())
+        hours = (budgets or DEFAULT_BUDGET_HOURS).get("meta_ads", DEFAULT_BUDGET_HOURS["meta_ads"])
+        run.results += decision_checks(client, judged, decision_events, existing, hours)
     if expiries is not None:
         run.results += expiry_checks(expiries, now.date(), expiry_warn_days)
     if sources is not None:

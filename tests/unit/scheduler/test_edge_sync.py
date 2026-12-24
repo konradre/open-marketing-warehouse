@@ -55,6 +55,9 @@ class Mode:
     def expiries(self, source: str) -> dict[str, Any]:
         return {}
 
+    def decision_events(self, sources: set[str]) -> dict[str, str]:
+        return {}
+
     def child_args(self) -> list[str]:
         return []
 

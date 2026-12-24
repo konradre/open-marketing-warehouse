@@ -459,3 +459,103 @@ ids would change recorded ground truth.
 - `SEMANTICS.md` and the metric list changed, so an evaluation run from here on is not comparable with the
   recorded ones.
 - No source for call recordings.
+
+## T30 — Decision data for Meta ads (`t30-ads-decision-data`)
+
+A program that pauses ads could not use this warehouse: all clicks instead of link clicks, conversions only inside JSON,
+ad rows only for ad sets that were live at pull time, and no record of the days that were pulled. It needs to know that
+a zero is a zero. The design is in `docs/design/ads-decision-data.md`.
+
+**Added.** The `raw` table `meta_ads___decision_days`, one row per pull that holds a whole account day; the `raw`
+table `meta_ads___decision_loads`, two rows per load of the campaigns report (it began, it ended; each
+names the working folder it comes from); three
+`marts` views that unfold it (`meta_ads_decision_days`, `_campaigns`, `_ads`); the setting
+`sources.meta_ads.decision_events`; the command `decision --since`; the check `decision_data`; and the reader
+`omw.decision_data.read_decision_data`. Without the setting
+nothing is requested, made or checked.
+
+**Seen and not changed here.** An empty answer clears a day of the campaigns report only for an account that has a
+row on another day of the same window, from any campaign (the report is replaced by account and day, and
+`omw.sources.slices.replace_slices` builds its clearing rows from the keys it was given). An account whose every day of
+the window comes back empty keeps its older rows, for the hourly window of two days most of all. For the decision data
+that errs to the safe side: the row keeps speaking against a zero until somebody confirms the day. For the ordinary
+report it is a number Meta no longer gives.
+
+**Built three times.** The first version kept the day, its campaigns and its ads in three tables and compared them in SQL at
+every read. A review found eleven serious ways for one day's truth to come apart between the three. Now a day is one
+row, and everything one pull can show is checked before it is written. The second version carried what earlier pulls had
+seen from row to row; two runs at once, a failed run or a later report could lose it. Now the table only grows, and the
+view weighs all of it at every read. A second table with notes from other reports and from people was tried and taken
+out again: most of what a review found was about the order of notes and pulls. Both now arrive as part of a pull.
+
+**Found while building.**
+- Meta ignores `action_report_time` since 2025-06-10: a website conversion is dated on the day it happened. The day of
+  the ad cannot be asked for, so nothing here pretends to.
+- The SDK's cursor ends at an empty page even when Meta announces another. The decision reports are paged here instead.
+- `pipeline.load()` leaves a package that was extracted and not normalized, and the next `pipeline.run(source)` then loads
+  that one and returns without reading `source`. The Meta runs now use `omw.pipelines.pending.drain`.
+
+**Left open.**
+- The other seven sources still call `pipeline.load()` alone before a run (see the last point above). A crash between
+  extract and normalize makes their next run load the old package only; the one after it is right again.
+- No real account has been read. Exact equality of conversions between the grains is the strict choice; if Meta's own
+  numbers differ, days stay unknown (nothing is paused) and the check says so. Whether a conversion can be counted in
+  both windows is not documented either.
+- When Meta leaves `inline_link_clicks` out, the `link_click` action of the same 1-day window stands in for it. Whether
+  the two always agree is not documented.
+- Meta reports 37 months back. An older account can never have its whole history here.
+- Every pull is kept (about eleven rows per account and day in a year). Nothing prunes them yet.
+- The pacing cost on a new app's lowest tier: watch `ops.pacing_events` in the first week.
+- `ops.sync_runs` counts the rows of a run's last load, which is the decision data when it is switched on.
+- One empty table joined the evaluation's schema, so a run from here on is not comparable with the recorded ones.
+- Review round five changed how doubt is kept: what the campaigns report shows of a day is stored as a witness row before
+  that report is replaced, so the view doubts an empty answer for any day, however old. The last word on a day is counted
+  by the account's calendar. One run has one budget for older days, over all its accounts. A day that was not read again
+  in time fails the check at any age, so after a long outage the check stays red until `decision --since` has caught up.
+- Two runs of the Meta source share one dlt working folder. Each load now holds it alone (30 minutes of waiting at most),
+  and the decision loads check that they carried their rows. The ordinary daily load holds the folder while it reads
+  Meta, so an hourly run behind a paced daily load can end with "busy" and is started again by the scheduler.
+- Review round six made the pieces of that one step. Every run of the Meta source, the hourly one too, puts what the
+  campaigns report shows on record, checks that the rows are stored, and only then replaces the report, in one hold of the
+  folder. The folder is held by its path, also while the pipeline is built. A witness no longer speaks against a day
+  somebody confirmed as empty; only a later pull that shows delivery does. An event that is named with a count of zero is
+  no delivery, and neither is the id of what an action was aimed at.
+- What is the account's is said by one rule each: the day it was made is the earliest any pull ever said, its currency
+  and time zone those of its newest pull. A day pulled under another currency or time zone is not whole and is pulled
+  again; there is no account-wide conflict any more. A wrong early day of creation asks for history that may be out of
+  reach.
+- The check and `decision --since` use one rule for when a day's figures are overdue (`finality.read_by`). A day that
+  missed its last daily read stays failed until it is read; before, it passed again once it was a week old.
+- `verify_parts` asks once for the whole span, and a day's `pulls` entry now also says whether it is usable and the day
+  of creation, so a pull of another day that changes either is noticed. Whoever stored the old two-part entries must
+  read again.
+- The hourly path of the Meta source is not run against the database by any test: the test account answers one day per
+  request. A unit test proves the order (record, then replace, in one hold) for all three modes.
+
+**Known limits when the review stopped.** Twelve rounds of review ended with these open. They were found by reading
+the code, and no test here reproduces one. Most need two working folders on one warehouse, a run that dies or is
+stopped at one moment, or a clock that is set back. Every round found about as many new ones as the round before had
+closed, so read this list as the least there is. One working folder per warehouse keeps clear of the first two, which
+need a second one; account ids written without `act_` of the third; a confirmation given while no run of the account
+is under way of the fifth. Only a fix keeps clear of the rest.
+- *One folder per warehouse is checked too late.* The check runs when a load of the campaigns report begins. Before it,
+  a second folder still loads a package it had left behind (and so can replace a newer report), installs the decision
+  views again, and can append witness rows. `decision --since` from a second folder is not checked at all.
+- *Without `decision_events` nothing is checked.* The loads table exists only with the setting, and a run that does not
+  install the views (`apply_sql` off) skips the check against a warehouse that has an owner.
+- *An account written as `act_123` in the account list* is looked up under that spelling when a dead load is searched
+  for, and the record is stored under `123`. With the event removed from the setting, the dead load is not found.
+- *The word that a load ended* is checked in storage by load and phase; the view matches account, load and folder. An
+  end under another folder's name can pass the check. An empty load id is taken and replaced by a new one.
+- *A confirmation can overtake a conversion.* A run that read a conversion and has not stored it yet finishes its read
+  before the confirmation begins and stores after it. The view then takes the confirmed zero.
+- *The same `--accept-empty` command, given again after a stop,* is refused for a day whose pull failed in the stopped
+  run (its reason is no longer the dispute), and accepts a day that was confirmed, shown to have delivery, and came
+  into dispute again since the command was first given. Nothing remembers which answer the operator looked at.
+- *Two readings of the clock.* Whether a named day is over is decided at one reading and the confirmation is stamped
+  at a later one. A clock set across midnight between them confirms a running day; a day that left the retention
+  window between them is passed over without a word.
+- *A pacer stop before the named accounts are checked* ends the command without an error, and a stop while the
+  accounts are read raises before the stop is written to `ops.pacing_events`.
+- *Tests.* A check of only the first row of an answer for a stray date, and a missing `date_stop` read as the day
+  asked for, would both pass the unit tests.

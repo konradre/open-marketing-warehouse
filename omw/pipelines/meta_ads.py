@@ -4,6 +4,7 @@
     uv run python -m omw.pipelines.meta_ads daily [--level campaign|ad ...]
     uv run python -m omw.pipelines.meta_ads weekly
     uv run python -m omw.pipelines.meta_ads today
+    uv run python -m omw.pipelines.meta_ads decision --since 2026-01-01  # backfill
 
 The pacer wraps the SDK session (DESIGN.md §5). A pacer stop ends the run cleanly with the complete days it
 has, exit code 0, and the reason in ``ops.pacing_events``; it writes no row to the sync log, so a source
@@ -39,12 +40,24 @@ import dlt
 from omw.metrics.campaign_keys import sync_after_load
 from omw.pacing import MetaPacer, PacerStop
 from omw.pipelines.destination import clickhouse
+from omw.pipelines.instants import instant
 from omw.pipelines.marts import SQL_DIR, apply_marts
+from omw.pipelines.meta_decision import (
+    DecisionResult,
+    begin_load,
+    has_loads,
+    pull_decision,
+    report_load,
+    witness_activity,
+)
 from omw.pipelines.ops_log import PacingEvent, record_pacing_events, warehouse_client
+from omw.pipelines.pending import alone, drain, pipelines_home, working_folder
 from omw.pipelines.sync_log import LiveGate, run_then_log
 from omw.sources.ids import id_list
 from omw.sources.meta_ads import SOURCE_NAME, InsightsLevel, SyncMode, cadence_window, check_token, meta_ads
-from omw.sources.meta_ads.cadences import cadence_today
+from omw.sources.meta_ads.cadences import CADENCES, cadence_today
+from omw.sources.meta_ads.decision import ENDED
+from omw.sources.meta_ads.decision_accounts import configured_events
 from omw.sources.meta_ads.settings import BREAKDOWNS, LEVEL_REPORT
 from omw.sources.meta_ads.token import TokenExpiredError
 from omw.sources.windows import Window
@@ -72,14 +85,17 @@ def breakdown_sql(breakdown: str) -> Path:
 
 
 def build_pipeline(pipelines_dir: str | None = None, destination: Any = None) -> dlt.Pipeline:
-    """The source's pipeline; by default into the warehouse through ``omw.pipelines.destination``."""
-    extra: dict[str, Any] = {"pipelines_dir": pipelines_dir} if pipelines_dir else {}
-    pipeline: dlt.Pipeline = dlt.pipeline(
-        pipeline_name=PIPELINE_NAME,
-        destination=clickhouse() if destination is None else destination,
-        dataset_name=SOURCE_NAME,
-        **extra,
-    )
+    """The source's pipeline; by default into the warehouse through ``omw.pipelines.destination``. Its folder
+    is held alone while it is built: a first build wipes a folder that has no state yet, and another run of
+    this source may be loading from it."""
+    home = pipelines_home(PIPELINE_NAME, pipelines_dir)  # found once: the lock and dlt are given the same
+    with alone(working_folder(PIPELINE_NAME, home)):
+        pipeline: dlt.Pipeline = dlt.pipeline(
+            pipeline_name=PIPELINE_NAME,
+            destination=clickhouse() if destination is None else destination,
+            dataset_name=SOURCE_NAME,
+            pipelines_dir=home,
+        )
     return pipeline
 
 
@@ -98,10 +114,12 @@ class RunResult:
     events: list[PacingEvent] = field(default_factory=list)
     empty: list[str] = field(default_factory=list)
     """Accounts whose window loaded no insights row (daily and weekly runs only)."""
+    decision: DecisionResult | None = None
 
     @property
     def ok(self) -> bool:
-        return not self.empty  # a pacer stop is a clean end, not a failure; an empty window is a failure
+        # a pacer stop is a clean end, not a failure; an empty window is a failure
+        return not self.empty and (self.decision is None or self.decision.ok)
 
 
 def _day(value: Any) -> date | None:
@@ -181,7 +199,7 @@ def live_gate(window: Window) -> LiveGate:
 
 
 def pacing_events(
-    mode: SyncMode, account_ids: Sequence[str], pacer: MetaPacer, stopped: PacerStop | None
+    mode: str, account_ids: Sequence[str], pacer: MetaPacer, stopped: PacerStop | None
 ) -> list[PacingEvent]:
     """What a run leaves in ops: one row per stop, one summary row when it slept at all."""
     summary = pacer.summary
@@ -228,27 +246,19 @@ def run(
     pacer: MetaPacer | None = None,
     apply_sql: bool = True,
     record_ops: bool = True,
+    events: Mapping[str, str] | None = None,
+    now: Callable[[], datetime] = instant,
     **source_kwargs: Any,
 ) -> RunResult:
+    """``events`` (account id -> its one conversion) adds the decision data of those accounts, after the load
+    of the reports, to a daily or weekly run. ``now``: the clock that says which of their days are over."""
     today = today or cadence_today(mode)
     pacer = pacer or MetaPacer()
     result = RunResult(mode)
 
-    status = check_token(token_expires_at, today)
-    if status.event:
-        result.events.append(
-            PacingEvent(SOURCE_NAME, ",".join(account_ids), mode, status.event, "token", detail=status.detail)
-        )
-    if status.expired:
-        if record_ops:
-            _record(pipeline, result.events, apply_sql)
-        raise TokenExpiredError(status)
-    if status.expiring:
-        log.error("%s: replace it now", status.detail)
-
-    if pipeline.has_pending_data:
-        log.warning("loading a pending package from an earlier run first")
-        pipeline.load()
+    _check_token(pipeline, mode, account_ids, token_expires_at, today, result.events, record_ops, apply_sql)
+    with alone(pipeline):
+        drain(pipeline)
     try:
         source = meta_ads(
             account_ids=list(account_ids),
@@ -264,19 +274,55 @@ def run(
         # loads its complete days and stays out of the log, so freshness counts from the last full one.
         # A daily or weekly window must load insights for every live account; the hourly one may be quiet.
         window = source_kwargs.get("window") or cadence_window(mode, today)
-        sync = run_then_log(
-            pipeline,
-            source,
-            require_rows=None if mode == "today" else f"insights_{LEVEL_REPORT[levels[0]]}",
-            synced=lambda: pacer.stopped is None,
-            per="account_id",
-            live=live_gate(window),
-        )
+        # One hold of the folder for all three: what the reports show now goes on record, the record is known
+        # to be stored, and only then are the reports replaced. Every run does it, the hourly one too: the
+        # hour after, the report may show nothing of yesterday's conversion any more. No other run of this
+        # source comes between, a decision backfill included. And what the reports show AFTER the load goes
+        # on record in the same hold: an hourly run pulls no decision data, and a conversion it has just
+        # brought in for a day that was known as zero must not wait for the next run to be held against it.
+        # One warehouse takes the Meta reports from one working folder: where another folder has put a load on
+        # record, this run replaces nothing and ends with LoadUnderWayError (begin_load).
+        with alone(pipeline):
+            drain(pipeline)
+            # Also for an account that is no part of `events` any more: a load of it that began and did not
+            # end is looked at and ended before its report is replaced (begin_load, `accounts`). A destination
+            # nobody can ask (`apply_sql` off) holds no such record.
+            recorded = bool(events) or (apply_sql and has_loads(pipeline))
+            if events:
+                witness_activity(pipeline, events, now)
+            if recorded:
+                begun = begin_load(pipeline, events or {}, window.start, now, account_ids)
+            try:
+                sync = run_then_log(
+                    pipeline,
+                    source,
+                    require_rows=None if mode == "today" else f"insights_{LEVEL_REPORT[levels[0]]}",
+                    synced=lambda: pacer.stopped is None,
+                    per="account_id",
+                    live=live_gate(window),
+                )
+            finally:
+                # However the load ended, the report is what it is now and no other run touches it in this
+                # hold: it is looked at, and only then is the load said to have ended. A process that dies
+                # before that leaves it begun, and the view believes no empty answer of the window until the
+                # next run of this folder has looked and ended that load.
+                if events:
+                    witness_activity(pipeline, events, now)
+                    report_load(pipeline, events, ENDED, window.start, now, begun)
         result.counts = sync.counts
         if pacer.stopped is None:  # a stopped run explains its own missing days
             result.empty = sync.empty
     except PacerStop as stop:  # raised before any resource ran (for example on the currency lookup)
         log.warning("meta_ads %s ended before loading: %s", mode, stop.detail)
+    if events and mode != "today":  # it only holds days that are over
+        result.decision = pull_decision(
+            pipeline,
+            events,
+            pacer,
+            days=CADENCES[mode],
+            now=now,
+            **_decision_kwargs(source_kwargs),
+        )
     result.stopped = pacer.stopped
     result.events.extend(pacing_events(mode, account_ids, pacer, pacer.stopped))
     if result.empty:
@@ -312,6 +358,81 @@ def run(
     return result
 
 
+def _check_token(
+    pipeline: dlt.Pipeline,
+    mode: str,
+    account_ids: Sequence[str],
+    token_expires_at: date | str | None,
+    today: date,
+    events: list[PacingEvent],
+    record_ops: bool,
+    apply_sql: bool,
+) -> None:
+    """Adds the token's event to ``events``; an expired token ends the run before any API call."""
+    status = check_token(token_expires_at, today)
+    if status.event:
+        events.append(
+            PacingEvent(SOURCE_NAME, ",".join(account_ids), mode, status.event, "token", detail=status.detail)
+        )
+    if status.expired:
+        if record_ops:
+            _record(pipeline, events, apply_sql)
+        raise TokenExpiredError(status)
+    if status.expiring:
+        log.error("%s: replace it now", status.detail)
+
+
+DECISION_KWARGS = (
+    "accounts",
+    "access_token",
+    "api_version",
+    "session",
+    "page_size",
+    "polling",
+    "sleep",
+)
+
+
+def _decision_kwargs(source_kwargs: Mapping[str, Any]) -> dict[str, Any]:
+    """What the source takes from the configuration, for the decision pull: the token and the API version."""
+    given = {name: source_kwargs[name] for name in DECISION_KWARGS if name in source_kwargs}
+    if given.get("accounts") is None:
+        given.setdefault("access_token", dlt.secrets.get("sources.meta_ads.access_token", str))
+        given.setdefault("api_version", dlt.config.get("sources.meta_ads.api_version", str))
+    return given
+
+
+def backfill_decision(
+    pipeline: dlt.Pipeline,
+    events: Mapping[str, str],
+    since: date,
+    pacer: MetaPacer | None = None,
+    token_expires_at: date | str | None = None,
+    record_ops: bool = True,
+    now: Callable[[], datetime] = instant,
+    accept_empty: Collection[tuple[str, date]] = (),
+    **kwargs: Any,
+) -> DecisionResult:
+    """Pull the decision data of every day from ``since`` on that is not whole yet. It writes no sync log row:
+    a backfill says nothing about the source being up to date. Its stops go to ops like any other run's."""
+    pacer = pacer or MetaPacer()
+    found: list[PacingEvent] = []
+    today = cadence_today("daily")
+    _check_token(pipeline, "decision", list(events), token_expires_at, today, found, record_ops, True)
+    result = pull_decision(
+        pipeline,
+        events,
+        pacer,
+        since=since,
+        now=now,
+        accept_empty=accept_empty,
+        **_decision_kwargs(kwargs),
+    )
+    if record_ops:
+        _record(pipeline, [*found, *pacing_events("decision", list(events), pacer, pacer.stopped)], True)
+    return result
+
+
 def _table_exists(pipeline: dlt.Pipeline, level: InsightsLevel) -> bool:
     return _raw_table_exists(pipeline, f"insights_{LEVEL_REPORT[level]}")
 
@@ -339,12 +460,35 @@ def _record(pipeline: dlt.Pipeline, events: Sequence[PacingEvent], apply_sql: bo
             record_pacing_events(client, events)
 
 
+def log_decision(result: DecisionResult) -> None:
+    log.info("decision data: %s day(s) whole, %s not", result.whole, len(result.problems))
+    for account_id, first in result.out_of_reach.items():
+        log.warning(
+            "decision data: account %s is older than Meta's reports, which begin on %s: its first days "
+            "cannot be had, so nothing that needs its whole history can be decided",
+            account_id,
+            first,
+        )
+    for account_id, why in result.failed.items():
+        log.error("decision data: account %s ended early: %s", account_id, why)
+    if result.stopped is not None:
+        log.warning("decision data: ended early by the pacer, run it again later: %s", result.stopped.detail)
+
+
+def account_day(text: str) -> tuple[str, date]:
+    account, _, day = text.rpartition(":")
+    if not account:
+        raise argparse.ArgumentTypeError("needs an account id and a day, as 123:2026-10-01")
+    return account.removeprefix("act_"), date.fromisoformat(day)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Meta Ads sync")
     parser.add_argument(
         "mode",
-        choices=("daily", "weekly", "today"),
-        help="daily: 7-day re-pull; weekly: 28-day reconcile; today: yesterday and today, hourly",
+        choices=("daily", "weekly", "today", "decision"),
+        help="daily: 7-day re-pull; weekly: 28-day reconcile; today: yesterday and today, hourly; "
+        "decision: fill the decision data from --since on",
     )
     parser.add_argument(
         "--level", action="append", choices=("campaign", "ad"), help="insights level(s); default campaign"
@@ -358,10 +502,37 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--leads", action="store_true", help="also pull lead-ads submissions (needs leads_retrieval)"
     )
+    parser.add_argument("--since", type=date.fromisoformat, help="first day of a decision backfill")
+    parser.add_argument(
+        "--accept-empty",
+        action="append",
+        default=[],
+        type=account_day,
+        metavar="ACCOUNT:DATE",
+        help="with decision: believe Meta when it now reports nothing for this one day, which had delivered",
+    )
     args = parser.parse_args(argv)
+    if args.accept_empty and args.mode != "decision":
+        parser.error("--accept-empty goes with the decision mode")
+    if (args.mode == "decision") != (args.since is not None):
+        parser.error("--since goes with the decision mode, which needs it")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     account_ids = id_list(dlt.config["sources.meta_ads.account_ids"])
+    events = configured_events()
+    expires_at = dlt.config.get("sources.meta_ads.token_expires_at", str)
+    if args.mode == "decision":
+        if not events:
+            parser.error("set sources.meta_ads.decision_events first (account id -> one action type)")
+        filled = backfill_decision(
+            build_pipeline(),
+            events,
+            args.since,
+            token_expires_at=expires_at,
+            accept_empty=args.accept_empty,
+        )
+        log_decision(filled)
+        return 0 if filled.ok else 1
     intraday = args.mode == "today"
     # The hourly run keeps to ``today_levels`` (campaign unless set) and leaves breakdowns and leads to the
     # daily one unless asked on the command line: each level or breakdown is one more report job per day of
@@ -375,7 +546,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     breakdowns: list[str] = args.breakdown or (
         [] if intraday else list(dlt.config.get("sources.meta_ads.breakdowns", list) or [])
     )
-    expires_at = dlt.config.get("sources.meta_ads.token_expires_at", str)
     result = run(
         build_pipeline(),
         args.mode,
@@ -385,8 +555,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         breakdowns=breakdowns,
         leads=leads,
         today=cadence_today("today") if intraday else None,
+        events=events,
     )
     log.info("%s sync loaded %s", args.mode, result.counts)
+    if result.decision is not None:
+        log_decision(result.decision)
     if result.stopped is not None:
         log.warning("run ended early by the pacer: %s", result.stopped.detail)
     return 0 if result.ok else 1

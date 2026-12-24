@@ -9,7 +9,7 @@ import pytest
 import requests
 import responses
 
-from omw.pacing import MetaPacer, PacerConfig, PacerStop, StopReason
+from omw.pacing import AnsweredStop, MetaPacer, PacerConfig, PacerStop, StopReason
 from omw.pacing.pacer import rate_limit_error
 from tests.unit.pacing.conftest import recorded
 
@@ -121,3 +121,20 @@ def test_installed_on_a_session_it_paces_every_send_and_fails_fast_after_a_stop(
     with pytest.raises(PacerStop):
         session.get(URL)
     assert len(responses.calls) == 3  # the fourth call never reached the network
+
+
+@pytest.mark.parametrize(("status", "answered"), [(200, True), (500, False)])
+def test_a_stop_hands_over_the_answer_it_came_with(status: int, answered: bool) -> None:
+    """A good answer near the limit is still an answer; an error is none. Later requests get no old one."""
+    pacer, _ = _pacer()
+    response = requests.Response()
+    response.status_code, response._content = status, b'{"data": []}'
+    response.headers["x-app-usage"] = json.dumps({"call_count": 99})
+    with pytest.raises(PacerStop) as info:
+        pacer.paced(lambda: response)
+    assert isinstance(info.value, AnsweredStop) is answered and info.value.reason is StopReason.UTILISATION
+    if isinstance(info.value, AnsweredStop):
+        assert info.value.response is response
+    with pytest.raises(PacerStop) as later:
+        pacer.paced(lambda: response)
+    assert not isinstance(later.value, AnsweredStop)

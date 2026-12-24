@@ -19,7 +19,7 @@ from dlt.extract import DltResource
 
 from omw.pacing import MetaPacer, PacerStop
 from omw.sources.ids import id_list
-from omw.sources.meta_ads.api import connect, paced_session
+from omw.sources.meta_ads.api import connect_all
 from omw.sources.meta_ads.cadences import SyncMode, cadence_today, cadence_window
 from omw.sources.meta_ads.helpers import DEFAULT_POLLING, JobPolling, export, page_entities, wait_for_job
 from omw.sources.meta_ads.leads import LeadFetcher, leads_resource, sdk_lead_fetcher
@@ -204,9 +204,27 @@ def _insights_resource(
                 params = insights_params(level, day, page_size, breakdown)
                 job = account.get_insights(params=params, is_async=True)
                 job = wait_for_job(job, polling, sleep)
+                items = [export(item) for item in job.get_result(params={"limit": page_size})]
+                # A row is stored under the day it begins. One that begins on another day than the one asked
+                # for would replace nothing of that other day and stand beside its rows; one that ends on
+                # another day holds more than the day it is stored under. Neither is loaded: both dates of
+                # every row are the day that was asked for.
+                asked = day.isoformat()
+                strays = sorted(
+                    {
+                        f"{item.get('date_start')} to {item.get('date_stop')}"
+                        for item in items
+                        if (str(item.get("date_start")), str(item.get("date_stop"))) != (asked, asked)
+                    }
+                )
+                if strays:
+                    raise ValueError(
+                        f"meta_ads {name}: account {account_id} was asked for {day} and answered with rows "
+                        f"of {', '.join(strays)}"
+                    )
                 day_rows = [
-                    shape_insight(level, account_id, currencies[account_id], export(item), breakdown)
-                    for item in job.get_result(params={"limit": page_size})
+                    shape_insight(level, account_id, currencies[account_id], item, breakdown)
+                    for item in items
                 ]
                 yield Fetched({"account_id": account_id}, (day,), day_rows)
 
@@ -335,15 +353,7 @@ def meta_ads(
     levels = list(dict.fromkeys(levels))
     breakdowns = list(dict.fromkeys(breakdowns))
     if accounts is None:
-        if not access_token:
-            raise ValueError("meta_ads needs access_token (sources.meta_ads.access_token)")
-        paced = paced_session(pacer, access_token, session=session) if session is not None else None
-        accounts = {
-            account_id.removeprefix("act_"): connect(
-                account_id, access_token, pacer, api_version, session=paced
-            )
-            for account_id in account_ids
-        }
+        accounts = connect_all(account_ids, access_token, pacer, api_version, session)
     window = window or cadence_window(mode, today or cadence_today(mode))
     settings = {account_id: account_settings(account, leads) for account_id, account in accounts.items()}
     currencies = {account_id: currency for account_id, (currency, _) in settings.items()}
