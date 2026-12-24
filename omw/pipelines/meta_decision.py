@@ -29,7 +29,6 @@ from omw.sources.meta_ads.api import connect_all
 from omw.sources.meta_ads.decision import (
     DECISION_TABLE,
     DayPull,
-    asked_again_record,
     counted_action,
     day_columns,
     pull_day,
@@ -384,7 +383,6 @@ def pull_decision(
     days: int | None = None,
     since: date | None = None,
     accept_empty: Collection[tuple[str, date]] = (),
-    again: Collection[tuple[str, date]] = (),
     accounts: Mapping[str, Any] | None = None,
     access_token: str | None = None,
     api_version: str | None = None,
@@ -401,11 +399,7 @@ def pull_decision(
     ``accept_empty``: the account days somebody looked at in Meta and found empty. They are pulled again now,
     and when Meta says so too, only a pull that shows delivery later speaks against it.
 
-    ``again``: account days to pull once more whatever the warehouse holds of them, a whole and final one
-    too. A day that is asked again is unknown from the moment
-    it is asked (``asked_again_record``, stored before Meta is asked): should the answer be lost, with the
-    process or with its package, the day is pulled like any that cannot be used, by every run, until an
-    answer is stored. What is named is no part of any budget of the run."""
+    What is named there is no part of any budget of the run."""
     if (days is None) == (since is None):
         raise ValueError("pull_decision takes either days or since")
     result = DecisionResult()
@@ -432,16 +426,7 @@ def pull_decision(
         held = held_days(pipeline, account_id)
         seen = first_delivery(pipeline, account_id)
         mine = tasks_of(account, held, first, last, again=since is None, now=now(), delivered=seen)
-        doubted = {day for a, day in again if a == account_id}
-        # Only what Meta still has can be answered, and nothing else is made unknown for asking.
-        doubted = {day for day in doubted if reach(last) <= day <= last}
-        named = doubted | {day for a, day in accept_empty if a == account_id and day <= last}
-        # On record before Meta is asked: an answer that gets lost must not leave the old one standing.
-        if doubted:
-            marks = [asked_again_record(account, day, now()) for day in sorted(doubted)]
-            _load(pipeline, marks)
-            _stored(pipeline, [(m["pull_id"], (m["account_id"], m["date"])) for m in marks])
-            held = held_days(pipeline, account_id)
+        named = {day for a, day in accept_empty if a == account_id and day <= last}
         # What somebody named is a day of the window, whatever else it is due for: no budget cuts it.
         tasks += [t for t in mine if t.day not in named]
         tasks += [Task(account, day, held.get(day)) for day in sorted(named)]

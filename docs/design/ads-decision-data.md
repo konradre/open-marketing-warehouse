@@ -32,8 +32,7 @@ Everything one pull can show is checked before its row is written. A pull that f
 | Every announced page was read, an empty one in between included, and the report ends | The SDK's cursor stops at an empty page |
 
 **A day that does not add up is unknown, however little is missing.** There is no tolerance: its pull is stored as one that failed, every run asks for it again like for any day that cannot be used, and the check fails for it while it is due. Where Meta's own totals differ by a cent as a rule, no day of that account is ever usable; the first read of a real account shows whether they do.
-`decision --since <day> --again <account>:<day>` pulls a named day once more whatever is held of it, a whole and final one too. Nothing pulls such a day again by itself: after 28 days Meta has had its last word.
-**A day that is asked again is unknown from the moment it is asked**: a row of the shape of a failed pull is stored before Meta is asked (`asked_again_record`), so an answer that is lost, with the process or with its package, does not leave the old one standing; every run pulls the day like any that cannot be used until an answer is stored. What somebody names is no part of a run's budget.
+Nothing pulls a whole day again once Meta has had its last word on it, after 28 days, and no command does: a day that is whole adds up, and a day that does not is asked for again by itself.
 
 **Three empty answers agree with one another**, so an empty day needs more than that. It is not usable when:
 - any pull ever showed delivery on it: an impression, spend, a link click or a conversion, on a row of this account and this day. One number above zero is enough, also in an answer that cannot be read as an exact count (an event with a window missing), and

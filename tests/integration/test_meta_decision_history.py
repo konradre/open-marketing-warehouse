@@ -84,8 +84,8 @@ def test_delivery_that_was_seen_before_the_day_an_account_says_it_was_made_is_no
     on the 2nd. The 1st delivered, so the account is as old as the 1st, and the history starts there."""
     _fill(pipeline, clock, Graph(WORLD, facts={"created_time": None}))
     later = Graph(WORLD, facts={"created_time": "2026-10-02T09:00:00-0400"})
-    _fill(pipeline, clock, later, since=D3, again=[(ACCOUNT_ID, D3)])
-    assert {day for _, day in later.calls} == {D3.isoformat()}
+    _daily(pipeline, clock, later)  # the daily run reads its last days again
+    assert D3.isoformat() in {day for _, day in later.calls}
     assert {row[0] for row in _rows(agent_client, f"SELECT account_created FROM {DAYS}")} == {D1}
     assert _read(agent_client).account_created == D1
     # a witness of an earlier day counts the same: the report of the campaigns showed it
@@ -156,38 +156,17 @@ def test_a_day_that_is_a_cent_off_is_unknown_and_is_pulled_until_it_adds_up(
     assert _check(agent_client, admin_client).status is not Status.FAIL
 
 
-def test_a_whole_day_is_not_pulled_by_a_backfill_and_a_named_one_is(
-    pipeline: dlt.Pipeline, clock: Clock, agent_client: Client
-) -> None:
-    """Meta has had its last word on the three days; named, one of them is read once more all the same."""
+def test_a_whole_day_that_had_its_last_read_is_not_pulled_again(pipeline: dlt.Pipeline, clock: Clock) -> None:
+    """Meta has had its last word on the three days: no backfill asks for them once more."""
     _fill(pipeline, clock, since=MADE)
     at, end = Clock(datetime(2026, 12, 1, 16)), date(2026, 11, 30)
     _fill(pipeline, at, Graph(WORLD), since=end)  # their last reads, and the last day of November
-    idle, named = Graph(WORLD), Graph(WORLD)
+    idle = Graph(WORLD)
     _fill(pipeline, at, idle, since=end)
     assert idle.calls == []
-    _fill(pipeline, at, named, since=end, again=[(ACCOUNT_ID, D2)])
-    assert {day for _, day in named.calls} == {D2.isoformat()} and _state(agent_client)[D2] == (1, "")
 
 
-def test_a_day_that_is_asked_again_is_unknown_until_an_answer_is_stored(
-    pipeline: dlt.Pipeline, clock: Clock, agent_client: Client
-) -> None:
-    """Somebody doubts a whole day and asks again; Meta gives no answer that time. The old figures do not
-    stand meanwhile, and the next ordinary run asks without anybody naming the day once more."""
-    _fill(pipeline, clock, since=MADE)
-    _fill(pipeline, clock, Graph(WORLD, limited_on=(D1, "account")), since=D3, again=[(ACCOUNT_ID, D1)])
-    assert _state(agent_client)[D1] == (0, "asked again, and not answered yet")
-    later = Graph(WORLD)
-    _fill(pipeline, clock, later, since=D3)
-    assert {day for _, day in later.calls} == {D1.isoformat()} and _state(agent_client)[D1] == (1, "")
-    # a day Meta no longer reports on cannot be answered, and is not made unknown for asking
-    old = date(2020, 1, 1)
-    _fill(pipeline, clock, Graph(WORLD), since=D3, again=[(ACCOUNT_ID, old)])
-    assert old not in _state(agent_client)
-
-
-def test_a_named_day_is_no_part_of_the_budget_for_last_reads(
+def test_a_day_somebody_found_empty_is_no_part_of_the_budget_for_last_reads(
     pipeline: dlt.Pipeline, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Three whole days wait for their last read, and this run may take none of them: the one that was named
@@ -195,11 +174,10 @@ def test_a_named_day_is_no_part_of_the_budget_for_last_reads(
     _fill(pipeline, clock, since=MADE)
     monkeypatch.setattr(meta_decision, "RETRIES", 0)
     graph, end = Graph(WORLD), date(2026, 11, 30)
-    _fill(pipeline, Clock(datetime(2026, 12, 1, 16, tzinfo=UTC)), graph, since=end, again=[(ACCOUNT_ID, D2)])
-    waiting = {
-        day.isoformat() for day in (D1, D2, D3)
-    }  # the last day of November was never pulled, and comes too
-    assert waiting & {day for _, day in graph.calls} == {D2.isoformat()}
+    at = Clock(datetime(2026, 12, 1, 16, tzinfo=UTC))
+    _fill(pipeline, at, graph, since=end, accept_empty=[(ACCOUNT_ID, D3)])
+    waiting = {day.isoformat() for day in (D1, D2, D3)}  # the last day of November comes too
+    assert waiting & {day for _, day in graph.calls} == {D3.isoformat()}
 
 
 def test_delivery_the_campaigns_report_showed_is_asked_for_by_the_first_backfill(

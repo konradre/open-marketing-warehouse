@@ -388,12 +388,10 @@ def backfill_decision(
     record_ops: bool = True,
     now: Callable[[], datetime] = instant,
     accept_empty: Collection[tuple[str, date]] = (),
-    again: Collection[tuple[str, date]] = (),
     **kwargs: Any,
 ) -> DecisionResult:
-    """Pull the decision data of every day from ``since`` on that is not whole yet, and of every day named in
-    ``again`` whatever is held of it. It writes no sync log row: a backfill says nothing about the source
-    being up to date. Its stops go to ops like any other run's."""
+    """Pull the decision data of every day from ``since`` on that is not whole yet. It writes no sync log row:
+    a backfill says nothing about the source being up to date. Its stops go to ops like any other run's."""
     pacer = pacer or MetaPacer()
     found: list[PacingEvent] = []
     today = cadence_today("daily")
@@ -405,7 +403,6 @@ def backfill_decision(
         since=since,
         now=now,
         accept_empty=accept_empty,
-        again=again,
         **_decision_kwargs(kwargs),
     )
     if record_ops:
@@ -491,17 +488,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         metavar="ACCOUNT:DATE",
         help="with decision: believe Meta when it now reports nothing for this one day, which had delivered",
     )
-    parser.add_argument(
-        "--again",
-        action="append",
-        default=[],
-        type=account_day,
-        metavar="ACCOUNT:DATE",
-        help="with decision: pull this one day once more, whatever is held of it (a whole, final day too)",
-    )
     args = parser.parse_args(argv)
-    if (args.accept_empty or args.again) and args.mode != "decision":
-        parser.error("--accept-empty and --again go with the decision mode")
+    if args.accept_empty and args.mode != "decision":
+        parser.error("--accept-empty goes with the decision mode")
     if (args.mode == "decision") != (args.since is not None):
         parser.error("--since goes with the decision mode, which needs it")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -518,7 +507,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.since,
             token_expires_at=expires_at,
             accept_empty=args.accept_empty,
-            again=args.again,
         )
         log_decision(filled)
         return 0 if filled.ok else 1

@@ -94,15 +94,16 @@ def test_the_command_line_hands_every_named_day_to_the_backfill(monkeypatch: pyt
     monkeypatch.setattr(meta_ads, "build_pipeline", lambda: object())
     monkeypatch.setattr(meta_ads, "backfill_decision", backfill)
     monkeypatch.setattr(meta_ads, "log_decision", lambda _: None)
-    asked = ["--again", "1:2026-10-01", "--again", "act_2:2026-10-02", "--accept-empty", "1:2026-10-03"]
+    asked = ["--accept-empty", "1:2026-10-03", "--accept-empty", "act_2:2026-10-02"]
     assert meta_ads.main(["decision", "--since", "2026-10-03", *asked]) == 0
-    assert given["again"] == [("1", date(2026, 10, 1)), ("2", date(2026, 10, 2))]
-    assert given["accept_empty"] == [("1", date(2026, 10, 3))] and "inexact" not in given
+    assert given["accept_empty"] == [("1", date(2026, 10, 3)), ("2", date(2026, 10, 2))]
+    assert set(given) == {"accept_empty", "since", "events", "token_expires_at"}
     assert given["since"] == date(2026, 10, 3)
     given.clear()
     assert meta_ads.main(["decision", "--since", "2026-10-03"]) == 0
-    assert (given["again"], given["accept_empty"]) == ([], [])
+    assert given["accept_empty"] == []
     with pytest.raises(SystemExit):
-        meta_ads.main(["daily", "--again", "1:2026-10-01"])
-    with pytest.raises(SystemExit):
-        meta_ads.main(["decision", "--since", "2026-10-03", "--inexact"])
+        meta_ads.main(["daily", "--accept-empty", "1:2026-10-01"])
+    for gone in (["--inexact"], ["--again", "1:2026-10-01"]):
+        with pytest.raises(SystemExit):
+            meta_ads.main(["decision", "--since", "2026-10-03", *gone])
