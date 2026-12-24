@@ -21,7 +21,7 @@ from omw.decision_data import ChangedWhileReadError, DecisionData, verify_parts
 from omw.pipelines import meta_ads
 from omw.pipelines.meta_decision import Held, _load, tasks_of
 from omw.pipelines.pending import PipelineBusyError, alone, drain, working_folder
-from omw.sources.meta_ads.decision import Measures, WholeDay, counted_action, shows_delivery, witness_record
+from omw.sources.meta_ads.decision import counted_action, shows_delivery, witness_record
 from omw.sources.meta_ads.finality import is_overdue, read_by
 from tests.unit.meta_ads.decision_world import ACCOUNT_ID, D1, EVENT, WORLD, Graph
 from tests.unit.meta_ads.test_decision import _account
@@ -231,18 +231,6 @@ def test_a_leftover_package_with_a_job_that_failed_for_good_is_an_error(
     with pytest.raises(DestinationHasFailedJobs):
         drain(pipeline)
     assert not pipeline.has_pending_data and drain(pipeline) is False
-
-
-def test_totals_that_differ_within_the_tolerance_are_whole_and_not_exact() -> None:
-    """One cent between the account and its campaigns, or between a campaign and its ads."""
-    from decimal import Decimal
-
-    one = Measures(spend=Decimal("100.00"), impressions=10)
-    less = Measures(spend=Decimal("99.99"), impressions=10)
-    assert WholeDay(one, {("c",): one}, {("c", "s", "a"): one}).exact
-    assert not WholeDay(one, {("c",): less}, {("c", "s", "a"): less}).exact
-    assert not WholeDay(one, {("c",): one}, {("c", "s", "a"): less}).exact
-    assert WholeDay(Measures(), {}, {}).exact
 
 
 @pytest.mark.parametrize(

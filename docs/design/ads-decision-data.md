@@ -28,11 +28,11 @@ Everything one pull can show is checked before its row is written. A pull that f
 | Every action says what it is, and a report with link clicks has the link click among its actions | Otherwise `actions` got lost, and the conversions with it |
 | `inline_link_clicks`, which Meta leaves out when it is zero, is taken from the `link_click` action in the same 1-day window when that has any; an action without that window makes the day unknown | Two clicks too few make a good ad a dead one |
 | No campaign and no ad has two rows in the pull; ads have their campaign, and campaigns their account total | A missing parent is not a zero, however small its children are |
-| The campaigns add up to the account, and the ads of each campaign to it: spend, impressions and link clicks within 1% or one unit; conversions after a click and after a view exactly, each kind on its own | This catches the ad whose only conversion is missing |
+| The campaigns add up to the account, and the ads of each campaign to it, **to the unit**: spend, impressions, link clicks, and conversions after a click and after a view, each on its own | Whoever decides on this data decides on exact totals. A day that is a cent apart is a day nobody can use, and one missing conversion is one ad judged wrongly |
 | Every announced page was read, an empty one in between included, and the report ends | The SDK's cursor stops at an empty page |
 
-**Whole is not exact.** A day whose totals differ within that tolerance is whole, and the column `exact` of `_days` is 0 for it: who needs every total to equal the rows below it to the unit cannot use the day. The check warns of such days by name, and
-`decision --since <day> --again <account>:<day>` pulls a named day once more whatever is held of it, a final one too, and `decision --since <day> --inexact` every such day from there on. Nothing pulls it again by itself: after 28 days Meta has had its last word, and the same figures are the likely answer.
+**A day that does not add up is unknown, however little is missing.** There is no tolerance: its pull is stored as one that failed, every run asks for it again like for any day that cannot be used, and the check fails for it while it is due. Where Meta's own totals differ by a cent as a rule, no day of that account is ever usable; the first read of a real account shows whether they do.
+`decision --since <day> --again <account>:<day>` pulls a named day once more whatever is held of it, a whole and final one too. Nothing pulls such a day again by itself: after 28 days Meta has had its last word.
 **A day that is asked again is unknown from the moment it is asked**: a row of the shape of a failed pull is stored before Meta is asked (`asked_again_record`), so an answer that is lost, with the process or with its package, does not leave the old one standing; every run pulls the day like any that cannot be used until an answer is stored. What somebody names is no part of a run's budget.
 
 **Three empty answers agree with one another**, so an empty day needs more than that. It is not usable when:
@@ -46,7 +46,7 @@ Everything one pull can show is checked before its row is written. A pull that f
 
 **A package an earlier run left behind is finished first** (`pending.drain`), and a job of it that failed for good is an error of the run that finishes it, whatever dlt is set to do about such jobs. Where dlt raises on them itself (its default) the package stays, and every run ends there until somebody has looked at it (`dlt pipeline <name> drop-pending-packages` when it cannot be loaded). What a lost package did not store is not in the warehouse, so the next plan asks for it again.
 
-An answer whose account total is nothing while a campaign or an ad shows something is no answer, however small the difference: the tolerances compare numbers, not their absence. So nobody can confirm a day as empty on it.
+An answer whose account total is nothing while a campaign or an ad shows something does not add up, like any other that is apart. So nobody can confirm a day as empty on it.
 
 What is asked for:
 

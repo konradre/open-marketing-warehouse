@@ -322,19 +322,6 @@ def _read(
     return found
 
 
-def _agree(total: Measures, parts: Measures) -> bool:
-    """Spend, impressions and link clicks within 1% or one unit; both kinds of conversions exactly, each on
-    its own, because one lost after a view and one gained after a click would cancel out."""
-    return (
-        total.conversions_click == parts.conversions_click
-        and total.conversions_view == parts.conversions_view
-        and all(
-            abs(getattr(total, n) - getattr(parts, n)) <= max(Decimal(1), Decimal(getattr(total, n)) / 100)
-            for n in ("spend", "impressions", "link_clicks")
-        )
-    )
-
-
 def _sum(rows: Iterable[Measures]) -> Measures:
     return sum(rows, Measures())
 
@@ -351,16 +338,6 @@ class WholeDay:
         something."""
         return any(m != Measures() for m in (self.total, *self.campaigns.values(), *self.ads.values()))
 
-    @property
-    def exact(self) -> bool:
-        """Every total equals the rows below it to the unit: the account its campaigns, each campaign its
-        ads. ``whole_day`` lets spend, impressions and link clicks differ a little (``_agree``); whoever
-        decides on exact totals reads this, and such a day can be asked for again by name."""
-        return self.total == _sum(self.campaigns.values()) and all(
-            own == _sum(m for ids, m in self.ads.items() if ids[0] == campaign)
-            for (campaign,), own in self.campaigns.items()
-        )
-
 
 def whole_day(
     account_id: str, day: date, event: str, answers: Mapping[Grain, Sequence[Mapping[str, Any]]]
@@ -374,24 +351,20 @@ def whole_day(
             raise UnreadableAnswerError(f"{grain}: {error}") from None
     total = _sum(read["account"].values())
     campaigns, ads = read["campaign"], read["ad"]
-    # What is below needs what is above it, however small: the tolerances compare numbers, not their absence.
+    # What is below needs what is above it, however small.
     if campaigns and not read["account"]:
         raise UnreadableAnswerError("there are campaigns and no account total")
     stray = sorted({ids[0] for ids in ads} - {ids[0] for ids in campaigns})
     if stray:
         raise UnreadableAnswerError(f"there are ads of campaign {stray[0]} and no campaign {stray[0]}")
-    if not _agree(total, _sum(campaigns.values())):
+    # Every total equals the rows below it to the unit, every measure of it: whoever decides on this data
+    # decides on exact totals, and a day that is a cent apart is a day nobody can use.
+    if total != _sum(campaigns.values()):
         raise UnreadableAnswerError("the campaigns do not add up to the account")
-    if total == Measures() and any(m != Measures() for m in campaigns.values()):
-        raise UnreadableAnswerError("the account's total is nothing and a campaign shows delivery")
     for (campaign,), own in sorted(campaigns.items()):
         below = [m for ids, m in ads.items() if ids[0] == campaign]
-        if not _agree(own, _sum(below)):
+        if own != _sum(below):
             raise UnreadableAnswerError(f"the ads of campaign {campaign} do not add up to it")
-        if own == Measures() and any(m != Measures() for m in below):
-            raise UnreadableAnswerError(
-                f"campaign {campaign} shows nothing and one of its ads shows delivery"
-            )
     return WholeDay(total, campaigns, ads)
 
 
@@ -501,7 +474,6 @@ def witness_record(account_id: str, day: date, event: str, at: datetime) -> dict
         "account_created": date(1970, 1, 1),
         "pull_id": uuid4().hex,
         "whole": False,
-        "exact": False,
         "witness": True,
         "problem": "the report of the campaigns shows activity",
         "delivery_seen": True,
@@ -557,7 +529,6 @@ def _record(
         "account_created": account.created or date(1970, 1, 1),
         "pull_id": uuid4().hex,
         "whole": found is not None,
-        "exact": found is not None and found.exact,
         "witness": False,
         "problem": problem,
         "delivery_seen": delivered,
@@ -578,7 +549,6 @@ def day_columns() -> dict[str, TColumnSchema]:
         "pulled_at": column("timestamp"),
         "finished_at": column("timestamp"),
         "whole": column("bool"),
-        "exact": column("bool"),
         "witness": column("bool"),
         "delivery_seen": column("bool"),
         "confirmed_empty": column("bool"),

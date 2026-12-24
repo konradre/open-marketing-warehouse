@@ -9,9 +9,8 @@ CREATE OR REPLACE VIEW marts.meta_ads_decision_days (
     report LowCardinality(String) COMMENT 'Always decision_days',
     account_id LowCardinality(String) COMMENT 'Meta ad account id without the act_ prefix',
     date Date COMMENT 'Day in the ad account time zone. Only days that were over when they were pulled',
-    whole UInt8 COMMENT '1: every ad of the day is here and the ads, the campaigns and the account agree. 0: the day is unknown, and the zeros in its row mean nothing. A day without a row here was never pulled: unknown too',
+    whole UInt8 COMMENT '1: every ad of the day is here, and every total equals the rows below it to the unit (the account its campaigns, each campaign its ads). 0: the day is unknown, and the zeros in its row mean nothing. A day without a row here was never pulled: unknown too',
     reason String COMMENT 'Why the day is not whole, empty when it is',
-    exact UInt8 COMMENT '1: whole, and every total equals the rows below it to the unit (the account its campaigns, each campaign its ads). 0 on a whole day: spend, impressions or link clicks differ within the tolerance of a whole day. Who needs exact totals cannot use the day, and `decision --since <day> --again <account>:<day>` asks Meta for it again',
     event LowCardinality(String) COMMENT 'The one Meta action type counted as a conversion in this pull',
     currency LowCardinality(String) COMMENT 'Currency of the ad account, as its newest pull says, whichever day that pull was of',
     timezone LowCardinality(String) COMMENT 'IANA time zone of the ad account, as its newest pull says. A day that was pulled under another currency or time zone is not whole',
@@ -29,7 +28,7 @@ CREATE OR REPLACE VIEW marts.meta_ads_decision_days (
 WITH
     -- Of two pulls that began in the same moment the failed one counts: then nobody knows.
     newest AS (
-        SELECT account_id, date, whole, exact, problem, delivery_seen, event, currency, timezone, spend, impressions, link_clicks,
+        SELECT account_id, date, whole, problem, delivery_seen, event, currency, timezone, spend, impressions, link_clicks,
                conversions_click, conversions_view, campaign_rows, ad_rows, pull_id, pulled_at, account_created
         FROM raw.meta_ads___decision_days WHERE NOT ifNull(witness, false)
         ORDER BY pulled_at DESC, whole ASC, pull_id DESC LIMIT 1 BY account_id, date
@@ -64,7 +63,6 @@ SELECT 'meta_ads' AS source, 'decision_days' AS report, d.account_id AS account_
            NOT d.whole, if(d.problem = '', 'the pull failed', d.problem),
            NOT d.delivery_seen AND s.deliveries > 0 AND (s.confirmations = 0 OR s.pull_seen_at >= s.confirmed_at),
            'Meta answers that nothing was delivered, and delivery has been seen', '') AS reason,
-       toUInt8(reason = '' AND ifNull(d.exact, false)) AS exact,
        d.event AS event, k.currency AS currency, k.timezone AS timezone,
        d.spend AS spend, toUInt64(d.impressions) AS impressions, toUInt64(d.link_clicks) AS link_clicks,
        toUInt64(d.conversions_click + d.conversions_view) AS conversions,

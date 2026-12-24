@@ -424,14 +424,14 @@ def test_a_day_only_a_witness_knows_was_never_pulled(
 def test_somebody_cannot_confirm_a_day_whose_answer_shows_delivery_below_the_total(
     pipeline: dlt.Pipeline, clock: Clock, agent_client: Client
 ) -> None:
-    """Forty cents under an account total of nothing are inside the tolerances."""
+    """Forty cents under an account total of nothing: the day does not add up, and nobody can confirm it."""
     cents = [*WORLD, AdDay(D3 + timedelta(days=1), "c9", "s9", "a9", 0.4, 1, 0)]
     day = D3 + timedelta(days=1)
     nothing = {"spend": "0", "impressions": "0", "inline_link_clicks": None, "actions": None}
     odd = Graph(cents, patch={("account", day.isoformat()): nothing})
     _fill(pipeline, Clock(NOON + timedelta(days=1)), odd, accept_empty=[(ACCOUNT_ID, day)])
     whole, reason = _state(agent_client)[day]
-    assert not whole and "total is nothing" in reason
+    assert not whole and "campaigns do not add up to the account" in reason
     assert _rows(agent_client, f"SELECT count() FROM {DAYS} WHERE date = '{day}' AND whole") == [(0,)]
 
 

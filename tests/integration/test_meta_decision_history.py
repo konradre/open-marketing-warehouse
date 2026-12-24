@@ -136,33 +136,38 @@ def test_the_check_says_so_when_nobody_knows_when_the_account_was_made(
     assert warned.status is Status.WARN and "when the account was made" in warned.detail
 
 
-def test_a_day_that_is_a_cent_off_is_whole_and_not_exact_and_can_be_asked_for_again(
+def test_a_day_that_is_a_cent_off_is_unknown_and_is_pulled_until_it_adds_up(
     pipeline: dlt.Pipeline, clock: Clock, admin_client: Client, agent_client: Client
 ) -> None:
-    """The account says 185.50 and the campaigns add up to 185.49: within what a whole day allows. Who needs
-    exact totals reads ``exact``; the check names the day and the command, with every other warning."""
+    """The account says 185.51 and the campaigns add up to 185.50: whoever decides on this data decides on
+    exact totals, so the day is one nobody can use. The check fails for it, and every run asks again."""
     off = Graph(WORLD, patch={("account", D1.isoformat()): {"spend": "185.51"}})
-    _fill(pipeline, clock, off, since=MADE, event="offsite_conversion.custom.typo")
-    exact = dict(_rows(agent_client, f"SELECT date, exact FROM {DAYS} WHERE whole"))
-    assert exact[D1] == 0 and exact[D2] == 1 and exact[D3] == 1 and _state(agent_client)[D1] == (1, "")
-    warned = _check(agent_client, admin_client, event="offsite_conversion.custom.typo")
-    assert warned.status is Status.WARN and f"--since {D1} --inexact" in warned.detail
-    assert "check the name of the event" in warned.detail  # one warning does not hide another
-    # a whole day is not pulled by a backfill; named, it is, though Meta has had its last word on it
+    _fill(pipeline, clock, off, since=MADE)
+    state = _state(agent_client)
+    assert state[D1] == (0, "the campaigns do not add up to the account") and state[D2] == state[D3] == (
+        1,
+        "",
+    )
+    failed = _check(agent_client, admin_client)
+    assert failed.status is Status.FAIL and "do not add up" in failed.detail
+    sound = Graph(WORLD)  # Meta's figures add up now
+    _fill(pipeline, clock, sound, since=MADE)
+    assert {day for _, day in sound.calls} == {D1.isoformat()} and _state(agent_client)[D1] == (1, "")
+    assert _check(agent_client, admin_client).status is not Status.FAIL
+
+
+def test_a_whole_day_is_not_pulled_by_a_backfill_and_a_named_one_is(
+    pipeline: dlt.Pipeline, clock: Clock, agent_client: Client
+) -> None:
+    """Meta has had its last word on the three days; named, one of them is read once more all the same."""
+    _fill(pipeline, clock, since=MADE)
     at, end = Clock(datetime(2026, 12, 1, 16)), date(2026, 11, 30)
-    last_word = Graph(WORLD, patch=off.patch)
-    _fill(pipeline, at, last_word, since=end, event="offsite_conversion.custom.typo")
-    assert D1.isoformat() in {day for _, day in last_word.calls}  # read once more, and a cent off for good
+    _fill(pipeline, at, Graph(WORLD), since=end)  # their last reads, and the last day of November
     idle, named = Graph(WORLD), Graph(WORLD)
-    _fill(pipeline, at, idle, since=end, event="offsite_conversion.custom.typo")
+    _fill(pipeline, at, idle, since=end)
     assert idle.calls == []
-    _fill(pipeline, at, named, since=end, event="offsite_conversion.custom.typo", again=[(ACCOUNT_ID, D2)])
-    assert {day for _, day in named.calls} == {D2.isoformat()}
-    every = Graph(WORLD)  # and every day that is not exact, without naming one
-    _fill(pipeline, at, every, since=MADE, event="offsite_conversion.custom.typo", inexact=True)
-    three = {day.isoformat() for day in (D1, D2, D3)}  # the days between were never pulled, and come too
-    assert three & {day for _, day in every.calls} == {D1.isoformat()}
-    assert dict(_rows(agent_client, f"SELECT date, exact FROM {DAYS} WHERE date = '{D1}'")) == {D1: 1}
+    _fill(pipeline, at, named, since=end, again=[(ACCOUNT_ID, D2)])
+    assert {day for _, day in named.calls} == {D2.isoformat()} and _state(agent_client)[D2] == (1, "")
 
 
 def test_a_day_that_is_asked_again_is_unknown_until_an_answer_is_stored(

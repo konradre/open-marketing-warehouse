@@ -68,8 +68,6 @@ class Held:
     zone: str = "UTC"
     created: date | None = None
     """The day the account was made, as the warehouse has it: the earliest any pull ever said."""
-    exact: bool = True
-    """Every total of the day equals the rows below it to the unit."""
 
     def last_word(self, day: date) -> bool:
         """The day was read after Meta had stopped changing it, by the account's own calendar."""
@@ -193,13 +191,13 @@ def held_days(pipeline: dlt.Pipeline, account_id: str) -> dict[date, Held]:
     """Every day of the account that was pulled, as the view judges it now."""
     with pipeline.sql_client() as client:
         rows = client.execute_sql(
-            f"SELECT date, whole, event, pulled_at, timezone, account_created, exact FROM {VIEW} "
+            f"SELECT date, whole, event, pulled_at, timezone, account_created FROM {VIEW} "
             "WHERE account_id = %s",
             account_id,
         )
     return {
-        day: Held(bool(whole), event, instant(at), zone, made if made.year > 1970 else None, bool(exact))
-        for day, whole, event, at, zone, made, exact in rows or []
+        day: Held(bool(whole), event, instant(at), zone, made if made.year > 1970 else None)
+        for day, whole, event, at, zone, made in rows or []
     }
 
 
@@ -373,7 +371,7 @@ def prepare(pipeline: dlt.Pipeline) -> None:
     came to this."""
     with alone(pipeline):
         drain(pipeline)
-    if RAW_DAYS not in _tables(pipeline) or not {"witness", "exact"} <= _columns_of(pipeline, RAW_DAYS):
+    if RAW_DAYS not in _tables(pipeline) or "witness" not in _columns_of(pipeline, RAW_DAYS):
         _load(pipeline, ())
     apply_marts(pipeline, DECISION_SQL)
 
@@ -387,7 +385,6 @@ def pull_decision(
     since: date | None = None,
     accept_empty: Collection[tuple[str, date]] = (),
     again: Collection[tuple[str, date]] = (),
-    inexact: bool = False,
     accounts: Mapping[str, Any] | None = None,
     access_token: str | None = None,
     api_version: str | None = None,
@@ -405,8 +402,7 @@ def pull_decision(
     and when Meta says so too, only a pull that shows delivery later speaks against it.
 
     ``again``: account days to pull once more whatever the warehouse holds of them, a whole and final one
-    too: the way to ask Meta again for a day whose totals do not add up to the unit (``exact``). ``inexact``:
-    every such day from ``since`` on, of every account. A day that is asked again is unknown from the moment
+    too. A day that is asked again is unknown from the moment
     it is asked (``asked_again_record``, stored before Meta is asked): should the answer be lost, with the
     process or with its package, the day is pulled like any that cannot be used, by every run, until an
     answer is stored. What is named is no part of any budget of the run."""
@@ -437,8 +433,6 @@ def pull_decision(
         seen = first_delivery(pipeline, account_id)
         mine = tasks_of(account, held, first, last, again=since is None, now=now(), delivered=seen)
         doubted = {day for a, day in again if a == account_id}
-        if inexact:
-            doubted |= {day for day, h in held.items() if h.whole and not h.exact and day >= first}
         # Only what Meta still has can be answered, and nothing else is made unknown for asking.
         doubted = {day for day in doubted if reach(last) <= day <= last}
         named = doubted | {day for a, day in accept_empty if a == account_id and day <= last}

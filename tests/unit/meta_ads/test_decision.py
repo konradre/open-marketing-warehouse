@@ -299,16 +299,33 @@ def _answers(account: Any = (), campaigns: Any = (), ads: Any = ()) -> dict[Any,
 
 
 def test_an_account_total_of_nothing_above_a_campaign_that_delivered_is_no_answer() -> None:
-    """Forty cents and one impression are inside every tolerance."""
+    """Forty cents and one impression: no total is so small that it may be missing above them."""
     small = {"spend": "0.40", "impressions": "1"}
     campaign = _row(campaign_id="c", **small)
     ad = _row(campaign_id="c", adset_id="s", ad_id="a", **small)
-    with pytest.raises(UnreadableAnswerError, match="total is nothing"):
+    with pytest.raises(UnreadableAnswerError, match="campaigns do not add up to the account"):
         whole_day(ACCOUNT_ID, D1, EVENT, _answers([_row()], [campaign], [ad]))
-    with pytest.raises(UnreadableAnswerError, match="shows nothing and one of its ads"):
+    with pytest.raises(UnreadableAnswerError, match="ads of campaign c do not add up to it"):
         whole_day(ACCOUNT_ID, D1, EVENT, _answers([_row()], [_row(campaign_id="c")], [ad]))
     assert not whole_day(ACCOUNT_ID, D1, EVENT, _answers([_row()], [_row(campaign_id="c")])).delivered
     assert whole_day(ACCOUNT_ID, D1, EVENT, _answers([_row(**small)], [campaign], [ad])).delivered
+
+
+@pytest.mark.parametrize(
+    "less", [{"spend": "99.99", "impressions": "10"}, {"spend": "100.00", "impressions": "9"}]
+)
+def test_a_total_one_unit_apart_from_the_rows_below_it_is_no_answer(less: dict[str, str]) -> None:
+    """A cent or an impression, between the account and its campaigns or between a campaign and its ads:
+    whoever decides on this data decides on exact totals."""
+    top = {"spend": "100.00", "impressions": "10"}
+    ad = _row(campaign_id="c", adset_id="s", ad_id="a", **less)
+    with pytest.raises(UnreadableAnswerError, match="campaigns do not add up to the account"):
+        whole_day(ACCOUNT_ID, D1, EVENT, _answers([_row(**top)], [_row(campaign_id="c", **less)], [ad]))
+    with pytest.raises(UnreadableAnswerError, match="ads of campaign c do not add up to it"):
+        whole_day(ACCOUNT_ID, D1, EVENT, _answers([_row(**top)], [_row(campaign_id="c", **top)], [ad]))
+    same = _row(campaign_id="c", adset_id="s", ad_id="a", **top)
+    found = whole_day(ACCOUNT_ID, D1, EVENT, _answers([_row(**top)], [_row(campaign_id="c", **top)], [same]))
+    assert found.total == found.campaigns[("c",)] == found.ads[("c", "s", "a")]
 
 
 def test_the_last_word_on_a_day_is_by_the_accounts_own_calendar() -> None:
@@ -477,7 +494,7 @@ def test_actions_missing_from_all_three_reports_are_noticed(monkeypatch: pytest.
 
 
 def test_an_ad_that_lost_its_link_clicks_is_no_dead_ad() -> None:
-    """Two clicks less are inside the tolerance of the campaign, and one click is what a dead ad may have."""
+    """Meta left the field out, and it is not zero here: the action in the same window says two."""
     rows = (AdDay(D1, "c1", "s1", "a1", 9.0, 1500, 2), AdDay(D1, "c1", "s1", "a2", 90.0, 9000, 300))
     record = _record(Graph(rows, patch={("ad", D1.isoformat()): {"inline_link_clicks": None}}))
     assert record["whole"] and _ads(record)["a1"][5] == 2
@@ -488,9 +505,12 @@ def test_link_clicks_without_a_number_for_their_window_are_not_guessed() -> None
     assert "1d_click" in _record(Graph(WORLD, patch={("ad", D1.isoformat()): vague}))["problem"]
 
 
-def test_rounding_and_late_impressions_are_not_a_difference() -> None:
+def test_rounding_and_late_impressions_are_a_difference() -> None:
+    """An account total that is a few cents and impressions apart from its campaigns is no whole day."""
     late = {"spend": "201.90", "impressions": "9080"}
-    assert _record(Graph(WORLD, patch={("account", D2.isoformat()): late}), D2)["whole"]
+    record = _record(Graph(WORLD, patch={("account", D2.isoformat()): late}), D2)
+    assert not record["whole"] and "campaigns do not add up to the account" in record["problem"]
+    assert _record(Graph(WORLD), D2)["whole"]
 
 
 def test_an_event_that_did_not_happen_is_zero_and_a_window_left_out_too() -> None:

@@ -18,10 +18,10 @@ MADE = date(2020, 1, 1)
 
 
 def _days(
-    first: date, last: date, read: datetime = datetime(2026, 10, 4, 11, tzinfo=UTC), **odd: Any
+    first: date, last: date, read: datetime = datetime(2026, 10, 4, 11, tzinfo=UTC)
 ) -> list[tuple[Any, ...]]:
-    """Rows of the day view: whole, exact days, read at ``read``."""
-    row = lambda day: (day, 1, "", EVENT, 5, 1, read, "America/New_York", MADE, odd.get(str(day), 1))  # noqa: E731
+    """Rows of the day view: whole days, read at ``read``."""
+    row = lambda day: (day, 1, "", EVENT, 5, 1, read, "America/New_York", MADE)  # noqa: E731
     return [row(first + timedelta(days=n)) for n in range((last - first).days + 1)]
 
 
@@ -63,13 +63,23 @@ def test_history_that_meta_no_longer_has_is_named_though_every_day_it_has_is_goo
     assert _history(within, within, within, start, good, {}) == []
 
 
-def test_every_day_that_is_not_exact_is_within_what_the_warning_asks_again() -> None:
-    """Four of them: the command the warning names takes all four, not the last three."""
-    last, odd = date(2026, 10, 3), {str(date(2026, 9, 28) + timedelta(days=n)): 0 for n in range(4)}
-    rows = [(*row[:8], date(2026, 9, 28), row[9]) for row in _days(date(2026, 9, 28), last, **odd)]
-    found = _check(Warehouse(rows), datetime(2026, 10, 4, 12, tzinfo=UTC), "1", EVENT, 6.0, 28)  # type: ignore[arg-type]
-    assert found.status is Status.WARN and "4 whole day(s)" in found.detail
-    assert "`decision --since 2026-09-28 --inexact`" in found.detail
+def test_a_day_meta_no_longer_has_is_not_among_what_a_backfill_is_named_for() -> None:
+    """Pulled badly and older than Meta's reports: it counts as history that cannot be had, and no command
+    is named for it. One that Meta still has is what the command starts at."""
+    within, start = date(2023, 9, 4), date(2026, 9, 6)
+    good = {day: row for row in _days(within, start) for day in [row[0]]}
+    lost = date(2022, 5, 1)
+    (only,) = _history(MADE, MADE, within, start, good, {lost: "the pull failed"})
+    assert "older than Meta's reports" in only and "decision --since" not in only
+    near = within + timedelta(days=3)
+    rest = {day: row for day, row in good.items() if day != near}
+    repair, gone = _history(
+        MADE, MADE, within, start, rest, {lost: "the pull failed", near: "the pull failed"}
+    )
+    assert f"`decision --since {near}`" in repair and repair.startswith(
+        "1 older day(s) not usable, 0 of them"
+    )
+    assert f"{(within - MADE).days} day(s) of its history" in gone
 
 
 def test_the_command_line_hands_every_named_day_to_the_backfill(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -85,12 +95,14 @@ def test_the_command_line_hands_every_named_day_to_the_backfill(monkeypatch: pyt
     monkeypatch.setattr(meta_ads, "backfill_decision", backfill)
     monkeypatch.setattr(meta_ads, "log_decision", lambda _: None)
     asked = ["--again", "1:2026-10-01", "--again", "act_2:2026-10-02", "--accept-empty", "1:2026-10-03"]
-    assert meta_ads.main(["decision", "--since", "2026-10-03", *asked, "--inexact"]) == 0
+    assert meta_ads.main(["decision", "--since", "2026-10-03", *asked]) == 0
     assert given["again"] == [("1", date(2026, 10, 1)), ("2", date(2026, 10, 2))]
-    assert given["accept_empty"] == [("1", date(2026, 10, 3))] and given["inexact"] is True
+    assert given["accept_empty"] == [("1", date(2026, 10, 3))] and "inexact" not in given
     assert given["since"] == date(2026, 10, 3)
     given.clear()
     assert meta_ads.main(["decision", "--since", "2026-10-03"]) == 0
-    assert (given["again"], given["accept_empty"], given["inexact"]) == ([], [], False)
+    assert (given["again"], given["accept_empty"]) == ([], [])
     with pytest.raises(SystemExit):
-        meta_ads.main(["daily", "--inexact"])
+        meta_ads.main(["daily", "--again", "1:2026-10-01"])
+    with pytest.raises(SystemExit):
+        meta_ads.main(["decision", "--since", "2026-10-03", "--inexact"])

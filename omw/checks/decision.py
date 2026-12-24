@@ -36,7 +36,7 @@ def decision_checks(
     a daily run has had its turn. A day counted for another event than the configured one is not whole. Days
     before the account was made are not expected. Older days than the window that cannot be used, or were
     never pulled though the account was there, are a warning: the window is fine, and nothing that needs the
-    whole history is known. So are whole days whose totals do not add up to the unit (``exact``).
+    whole history is known.
 
     A day that looks whole and was not read again in time fails at any age, until a read resolves it: its
     figures are old, and nothing shows that to whoever reads them. It needs no more reads once one came
@@ -59,8 +59,8 @@ def _check(
     # account ids are digits, but they come from a configuration file: quoted as a literal all the same
     mine = "account_id = " + _text(account_id)
     rows = client.query(
-        f"SELECT date, whole, reason, event, link_clicks, conversions, pulled_at, timezone, account_created, "
-        f"exact FROM {VIEW} WHERE {mine} ORDER BY date"
+        f"SELECT date, whole, reason, event, link_clicks, conversions, pulled_at, timezone, account_created "
+        f"FROM {VIEW} WHERE {mine} ORDER BY date"
     ).result_rows
     if not rows:  # an account that cannot be read ends its run with an error; one made today has no day yet
         detail = "no day was pulled yet: the account was made today, or its first run is still to come"
@@ -76,7 +76,7 @@ def _check(
     why: dict[date, str] = {}
     stale: set[date] = set()
     for row in rows:
-        day, is_whole, reason, counted, _, _, pulled_at, zone, _, _ = row
+        day, is_whole, reason, counted, _, _, pulled_at, zone, _ = row
         if not is_whole:
             why[day] = reason
         elif counted != event:
@@ -100,7 +100,7 @@ def _check(
     # What Meta still reports on is counted from the account's day NOW, like the loader counts it, and not
     # from the day that is due: the freshness budget says nothing about how far back Meta goes.
     within = reach(last_whole_day(ZoneInfo(newest[7]), now.astimezone(UTC)))
-    warnings = [*_history(rows[0][0], newest[8], within, start, good, why), *_inexact(account_id, good)]
+    warnings = _history(rows[0][0], newest[8], within, start, good, why)
     clicks, seen = (sum(int(row[n]) for day, row in good.items() if day >= start) for n in (4, 5))
     if clicks and not seen:  # a name nobody reports reads as an ad that never converts
         warnings.append(
@@ -128,8 +128,10 @@ def _history(
         for day in (begun + timedelta(days=n) for n in range(max((start - begun).days, 0)))
         if day not in good and day not in why
     ]
-    older = sorted({day for day in why if day < start} | set(absent))
-    # Before Meta's reach: a day that was pulled in time and is still good is there; any other never will be.
+    # What a backfill can still repair: from the first day Meta has, pulled badly or never. Before Meta's
+    # reach a day that was pulled in time and is still good is there; any other never will be, and no
+    # command is named for it.
+    older = sorted({day for day in why if begun <= day < start} | set(absent))
     gone = sum(made + timedelta(days=n) not in good for n in range(max((min(within, start) - made).days, 0)))
     lost = (
         [
@@ -146,17 +148,6 @@ def _history(
         f"{why.get(older[-1], 'never pulled')}. Until `decision --since {older[0]}` has pulled them, "
         "nothing that needs the whole history is known",
         *lost,
-    ]
-
-
-def _inexact(account_id: str, good: Mapping[date, Any]) -> list[str]:
-    inexact = sorted(day for day, row in good.items() if not row[9])
-    if not inexact:
-        return []
-    return [
-        f"{len(inexact)} whole day(s) whose totals do not add up to the unit, from {inexact[0]} to "
-        f"{inexact[-1]}: who needs exact totals cannot use them. `decision --since {inexact[0]} --inexact` "
-        f"asks Meta again for every one of them (`--again {account_id}:<day>` for one)"
     ]
 
 
