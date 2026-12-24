@@ -68,6 +68,16 @@ def _pull(graph: Graph, day: date = D1, page_size: int = 100, **known: bool) -> 
     return pull_day(account, day, page_size, JobPolling(), lambda _: None, lambda: NOON, **known)
 
 
+def test_a_pull_counts_as_begun_when_its_caller_last_looked_at_the_day() -> None:
+    """Whoever confirms a day looks first at what is stored of it. The pull begins then, not when Meta is
+    asked: a pull that was stored after that look began later, and speaks against the confirmation."""
+    looked = NOON - timedelta(minutes=5)
+    account = _account(Graph(WORLD, silent=[D1]))
+    pull = pull_day(account, D1, 100, JobPolling(), lambda _: None, lambda: NOON, True, looked)
+    assert pull is not None and pull.record["confirmed_empty"]
+    assert (pull.record["pulled_at"], pull.record["finished_at"]) == (looked, NOON)
+
+
 def _record(graph: Graph, day: date = D1, **kwargs: Any) -> dict[str, Any]:
     pull = _pull(graph, day, **kwargs)
     assert pull is not None

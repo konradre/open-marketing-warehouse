@@ -13,6 +13,7 @@ from clickhouse_connect.driver.client import Client
 
 from omw.checks.results import Status
 from omw.pacing import MetaPacer
+from omw.pipelines import meta_ads as meta_ads_pipeline
 from omw.pipelines import meta_decision, pending
 from omw.pipelines.meta_ads import run
 from tests.integration.test_meta_decision import (
@@ -59,7 +60,14 @@ LOADING = "the report of the campaigns is being loaded, and nobody has looked ye
 LOADS = RAW.replace("decision_days", "decision_loads")
 
 
-def _hourly(pipeline: dlt.Pipeline, clock: Clock, *graphs: Graph, event: str = EVENT) -> None:
+def _hourly(
+    pipeline: dlt.Pipeline,
+    clock: Clock,
+    *graphs: Graph,
+    event: str = EVENT,
+    only: tuple[str, ...] | None = None,
+) -> None:
+    """``only``: the accounts that still have decision data configured; the run loads the reports of all."""
     pacer = MetaPacer(sleep=lambda _: None)
     run(
         pipeline,
@@ -69,7 +77,7 @@ def _hourly(pipeline: dlt.Pipeline, clock: Clock, *graphs: Graph, event: str = E
         pacer=pacer,
         accounts=connected(pacer, *graphs),
         entities=(),
-        events={g.account_id: event for g in graphs},
+        events={g.account_id: event for g in graphs if only is None or g.account_id in only},
         sleep=lambda _: None,
         now=clock,
     )
@@ -151,10 +159,12 @@ def test_the_first_load_of_an_account_holds_like_any_other_and_its_words_must_ar
     monkeypatch.setattr(type(pipeline), "run", _reads_and_stores_nothing)
     with pytest.raises(RuntimeError, match="a load has begun is not stored"):
         meta_decision.report_load(pipeline, events, "begun", D1, clock)
-    for known in (None, begun):
-        with pytest.raises(RuntimeError, match="a load has ended is not stored"):
-            meta_decision.report_load(pipeline, events, "ended", D1, clock, known)
+    with pytest.raises(RuntimeError, match="a load has ended is not stored"):
+        meta_decision.report_load(pipeline, events, "ended", D1, clock, begun)
     monkeypatch.undo()
+    for nameless in (None, {}, {OTHER: begun[ACCOUNT_ID]}):  # an end names the beginning, for every account
+        with pytest.raises(ValueError, match="names the load that began"):
+            meta_decision.report_load(pipeline, events, "ended", D1, clock, nameless)
     assert _state(agent_client)[D3] == (0, LOADING) and _open(pipeline, ACCOUNT_ID) == [
         (ACCOUNT_ID, begun[ACCOUNT_ID])
     ]
@@ -208,7 +218,87 @@ def test_what_a_dead_load_brought_in_is_looked_for_under_the_event_it_counted(
     assert _open(pipeline, ACCOUNT_ID) == [] and _state(agent_client)[D3] == (0, DOUBT)
 
 
-def test_a_load_of_another_folder_is_not_ended_from_here_and_nothing_is_replaced_under_it(
+@pytest.mark.parametrize("still", [(OTHER,), ()], ids=["one-account-left-the-setting", "both-left-it"])
+def test_a_dead_load_of_an_account_that_left_the_setting_is_looked_at_before_its_report_is_replaced(
+    pipeline: dlt.Pipeline,
+    clock: Clock,
+    agent_client: Client,
+    monkeypatch: pytest.MonkeyPatch,
+    still: tuple[str, ...],
+) -> None:
+    """The load of two accounts died after it brought a conversion in. The next run still loads both reports
+    and has decision data configured for one of them only: the other's dead load is found all the same, its
+    report is looked at for the conversion it counted, and only then replaced."""
+    _daily(pipeline, clock, Graph(WORLD), Graph(WORLD, account_id=OTHER))
+    _dies_at_the_second_look(monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        _hourly(pipeline, clock, _late(), _late(OTHER))
+    monkeypatch.undo()
+    _hourly(pipeline, clock, Graph(WORLD), Graph(WORLD, account_id=OTHER), only=still)
+    assert _open(pipeline, ACCOUNT_ID, OTHER) == []
+    assert _state(agent_client)[D3] == (0, DOUBT) == _state(agent_client, OTHER)[D3]
+
+
+def _names(folder: dlt.Pipeline) -> Path:
+    return Path(folder.working_dir).parent / f".{folder.pipeline_name}.writer"
+
+
+def test_one_warehouse_takes_the_meta_reports_from_one_working_folder(
+    pipeline: dlt.Pipeline, clock: Clock, admin_client: Client, agent_client: Client, tmp_path: Path
+) -> None:
+    """A second folder is refused outright, whatever account it would load and whether or not the first one
+    is at work: it writes no word and replaces nothing. And a word of another folder ends no load."""
+    _daily(pipeline, clock, Graph(WORLD))
+    events, elsewhere = {ACCOUNT_ID: EVENT}, _pipeline(tmp_path / "elsewhere")
+    report = f"SELECT count(), max(_dlt_load_id) FROM raw.{DATASET}___insights_campaigns"
+    words = f"SELECT count() FROM {LOADS}"
+    before = _rows(admin_client, report), _rows(admin_client, words)
+    with pytest.raises(meta_decision.LoadUnderWayError, match=pending.writer(pipeline)):
+        _hourly(elsewhere, clock, _late())
+    with pytest.raises(meta_decision.LoadUnderWayError):
+        _hourly(elsewhere, clock, Graph(WORLD, account_id=OTHER))  # another account is no other warehouse
+    assert (_rows(admin_client, report), _rows(admin_client, words)) == before
+    mine = meta_decision.report_load(pipeline, events, "begun", D1, clock)
+    with pytest.raises(meta_decision.LoadUnderWayError):
+        _hourly(elsewhere, clock, _late())  # nor does it end what the first one has open
+    assert _open(pipeline, ACCOUNT_ID) == [(ACCOUNT_ID, mine[ACCOUNT_ID])]
+    meta_decision.report_load(elsewhere, events, "ended", D1, clock, mine)  # its id, and not its folder
+    assert _state(agent_client)[D3] == (0, LOADING)
+    assert _open(pipeline, ACCOUNT_ID) == [(ACCOUNT_ID, mine[ACCOUNT_ID])]
+
+
+def test_the_report_is_looked_at_once_more_after_the_load_was_said_to_begin(
+    pipeline: dlt.Pipeline,
+    clock: Clock,
+    admin_client: Client,
+    agent_client: Client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Something brings a conversion into the report after this run's first look and before its word that the
+    load begins. The run looks again after that word, when nothing but itself changes the report any more:
+    the conversion is on record before the load replaces it with an answer that shows none."""
+    _daily(pipeline, clock, Graph(WORLD))
+    real = meta_decision.report_load
+
+    def late_arrival(folder: dlt.Pipeline, events: Any, phase: str, *rest: Any) -> dict[str, str]:
+        if phase == "begun":
+            _campaign_says(admin_client, D3)
+        return real(folder, events, phase, *rest)
+
+    load = meta_ads_pipeline.run_then_log
+
+    def replaces(*asked: Any, **how: Any) -> Any:
+        gone = f"ALTER TABLE raw.{DATASET}___insights_campaigns DELETE WHERE date = '{D3}'"
+        admin_client.command(f"{gone} SETTINGS mutations_sync = 1")  # Meta's answer of now shows none
+        return load(*asked, **how)
+
+    monkeypatch.setattr(meta_decision, "report_load", late_arrival)
+    monkeypatch.setattr(meta_ads_pipeline, "run_then_log", replaces)
+    _hourly(pipeline, clock, Graph(WORLD))
+    assert _state(agent_client)[D3] == (0, DOUBT)
+
+
+def test_two_folders_that_begin_in_one_moment_both_replace_nothing(
     pipeline: dlt.Pipeline,
     clock: Clock,
     admin_client: Client,
@@ -216,19 +306,11 @@ def test_a_load_of_another_folder_is_not_ended_from_here_and_nothing_is_replaced
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Two working folders load one warehouse. Whether the other one's load is still running nobody here can
-    know: this run replaces nothing, and the day stays unknown, until a run of that folder has ended it."""
-    _daily(pipeline, clock, Graph(WORLD))
+    """Neither saw a word of the other before its own. Whoever sees the other's after that takes its own
+    back, and from then on each is refused for the other's words, until a person says which one goes on:
+    that folder is given the other's name, finds what both left, and loads."""
+    _fill(pipeline, clock, since=D1)  # decision data, and no load of the report on record yet
     events, elsewhere = {ACCOUNT_ID: EVENT}, _pipeline(tmp_path / "elsewhere")
-    theirs = meta_decision.begin_load(elsewhere, events, D1, clock)
-    report = f"SELECT count(), max(_dlt_load_id) FROM raw.{DATASET}___insights_campaigns"
-    before = _rows(admin_client, report)
-    with pytest.raises(meta_decision.LoadUnderWayError, match=theirs[ACCOUNT_ID]):
-        _hourly(pipeline, clock, _late())
-    assert _rows(admin_client, report) == before and _state(agent_client)[D3] == (0, LOADING)
-    assert _open(pipeline, ACCOUNT_ID) == [(ACCOUNT_ID, theirs[ACCOUNT_ID])]
-    # Both begin in one moment, and neither saw the other before its own word: whoever sees the other's word
-    # after that takes its own back.
     real, met = meta_decision.report_load, {}
 
     def at_once(folder: dlt.Pipeline, *asked: Any) -> dict[str, str]:
@@ -236,31 +318,39 @@ def test_a_load_of_another_folder_is_not_ended_from_here_and_nothing_is_replaced
             met.update(real(pipeline, *asked))
         return real(folder, *asked)
 
-    meta_decision.report_load(elsewhere, events, "ended", D1, clock, theirs)
     monkeypatch.setattr(meta_decision, "report_load", at_once)
-    with pytest.raises(meta_decision.LoadUnderWayError, match=met.get(ACCOUNT_ID, "of ")):
+    with pytest.raises(meta_decision.LoadUnderWayError, match=pending.writer(pipeline)):
         meta_decision.begin_load(elsewhere, events, D1, clock)
     monkeypatch.undo()
-    assert _open(pipeline, ACCOUNT_ID) == [(ACCOUNT_ID, met[ACCOUNT_ID])]
-    # A run of the folder that began it knows that it is dead: it looks, ends it, and loads.
-    _hourly(pipeline, clock, _late())
-    assert _open(pipeline, ACCOUNT_ID) == [] and _state(agent_client)[D3] == (0, DOUBT)
+    assert _open(pipeline, ACCOUNT_ID) == [(ACCOUNT_ID, met[ACCOUNT_ID])]  # its own word it took back
+    with pytest.raises(meta_decision.LoadUnderWayError, match=pending.writer(elsewhere)):
+        _daily(pipeline, clock, _late())
+    loaded = f"SELECT count() FROM system.tables WHERE name = '{DATASET}___insights_campaigns'"
+    assert _rows(admin_client, loaded) == [(0,)]  # nothing was replaced, nor loaded
+    with open(_names(pipeline), "a") as kept:
+        kept.write(pending.writer(elsewhere) + "\n")
+    _daily(pipeline, clock, _late())
+    assert _open(pipeline, ACCOUNT_ID) == [] and _rows(admin_client, loaded) == [(1,)]
 
 
 def test_a_folder_that_is_lost_is_followed_by_the_one_that_is_given_its_name(
     pipeline: dlt.Pipeline, clock: Clock, agent_client: Client, tmp_path: Path
 ) -> None:
-    """The folder that began a load is gone for good, and somebody knows it: its name, which the error says,
-    goes into the file of the folder that goes on, and that folder's next run ends what the lost one left."""
-    _daily(pipeline, clock, Graph(WORLD))
+    """The folder that loaded this warehouse is gone for good, with a load it began, and somebody knows it:
+    its name, which the error says, is added to the file of the folder that goes on, and that folder's next
+    run looks at what the lost one left, ends it under the lost one's name, and loads."""
     lost = _pipeline(tmp_path / "lost")
+    _daily(lost, clock, Graph(WORLD))
     meta_decision.begin_load(lost, {ACCOUNT_ID: EVENT}, D1, clock)
     with pytest.raises(meta_decision.LoadUnderWayError, match=pending.writer(lost)):
         _hourly(pipeline, clock, _late())
     assert pending.writer(pipeline) != pending.writer(lost)
-    (tmp_path / f".{pipeline.pipeline_name}.writer").write_text(pending.writer(lost))
+    with open(_names(pipeline), "a") as kept:
+        kept.write(pending.writer(lost) + "\n")
     _hourly(pipeline, clock, _late())
     assert _open(pipeline, ACCOUNT_ID) == [] and _state(agent_client)[D3] == (0, DOUBT)
+    with pytest.raises(meta_decision.LoadUnderWayError, match=pending.writer(pipeline)):
+        _hourly(lost, clock, _late())  # and should it come back after all, it is the one that is refused
 
 
 def test_a_load_that_fails_is_looked_at_and_ended_all_the_same(

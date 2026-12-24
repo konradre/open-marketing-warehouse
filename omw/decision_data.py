@@ -98,8 +98,8 @@ def _pages(client: _Queries, sql: str, order: str, page_rows: int) -> list[tuple
             return found
 
 
-def _manifest(pull: str, pulls: int, whole: Any, created: date) -> str:
-    return f"{pull}:{pulls}:{int(bool(whole))}:{created}"
+def _manifest(pull: str, pulls: int, whole: Any, created: date, reason: str) -> str:
+    return f"{pull}:{pulls}:{int(bool(whole))}:{created}:{reason}"
 
 
 def read_pulls(client: Warehouse | _Queries, account_id: str, since: date, until: date) -> dict[date, str]:
@@ -107,7 +107,7 @@ def read_pulls(client: Warehouse | _Queries, account_id: str, since: date, until
     it."""
     queries = client if isinstance(client, _Queries) else _Queries(client)
     where = f"WHERE account_id = {_text(account_id)} AND date BETWEEN '{since}' AND '{until}'"
-    listing = f"SELECT date, pull_id, pulls, whole, account_created FROM {DAYS} {where}"
+    listing = f"SELECT date, pull_id, pulls, whole, account_created, reason FROM {DAYS} {where}"
     return {day: _manifest(*rest) for day, *rest in _pages(queries, listing, "date", PAGE_ROWS)}
 
 
@@ -163,7 +163,11 @@ def read_decision_data(
     )
     for day, pull, whole, counted, reason, of_campaigns, of_ads, *rest in before:
         pulled_at, made, currency, zone, count, *measures = rest
-        data.currency, data.timezone, data.pulls[day] = currency, zone, _manifest(pull, count, whole, made)
+        data.currency, data.timezone, data.pulls[day] = (
+            currency,
+            zone,
+            _manifest(pull, count, whole, made, reason),
+        )
         if whole and counted == event:
             data.days[day], data.pulled_at[day] = Measured(*measures), pulled_at
             data.row_counts[day] = (of_campaigns, of_ads)

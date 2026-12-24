@@ -45,6 +45,7 @@ from omw.pipelines.marts import SQL_DIR, apply_marts
 from omw.pipelines.meta_decision import (
     DecisionResult,
     begin_load,
+    has_loads,
     pull_decision,
     report_load,
     witness_activity,
@@ -279,13 +280,18 @@ def run(
         # source comes between, a decision backfill included. And what the reports show AFTER the load goes
         # on record in the same hold: an hourly run pulls no decision data, and a conversion it has just
         # brought in for a day that was known as zero must not wait for the next run to be held against it.
-        # One load of an account at a time, whichever folder it comes from: where another folder has one that
-        # began and did not end, this run replaces nothing and ends with LoadUnderWayError (begin_load).
+        # One warehouse takes the Meta reports from one working folder: where another folder has put a load on
+        # record, this run replaces nothing and ends with LoadUnderWayError (begin_load).
         with alone(pipeline):
             drain(pipeline)
+            # Also for an account that is no part of `events` any more: a load of it that began and did not
+            # end is looked at and ended before its report is replaced (begin_load, `accounts`). A destination
+            # nobody can ask (`apply_sql` off) holds no such record.
+            recorded = bool(events) or (apply_sql and has_loads(pipeline))
             if events:
                 witness_activity(pipeline, events, now)
-                begun = begin_load(pipeline, events, window.start, now)
+            if recorded:
+                begun = begin_load(pipeline, events or {}, window.start, now, account_ids)
             try:
                 sync = run_then_log(
                     pipeline,

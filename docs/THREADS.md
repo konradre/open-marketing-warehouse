@@ -474,6 +474,12 @@ names the working folder it comes from); three
 `omw.decision_data.read_decision_data`. Without the setting
 nothing is requested, made or checked.
 
+**Seen and not changed here.** An empty answer clears a day of the campaigns report only for a campaign that has a
+row on another day of the same window (`omw.sources.slices.replace_slices` builds its clearing rows from the keys it
+was given). A campaign whose every day of the window comes back empty keeps its older rows, for the hourly window of
+two days most of all. For the decision data that errs to the safe side: the row keeps speaking against a zero until
+somebody confirms the day. For the ordinary report it is a number Meta no longer gives.
+
 **Built three times.** The first version kept the day, its campaigns and its ads in three tables and compared them in SQL at
 every read. A review found eleven serious ways for one day's truth to come apart between the three. Now a day is one
 row, and everything one pull can show is checked before it is written. The second version carried what earlier pulls had

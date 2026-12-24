@@ -20,7 +20,7 @@ from omw import decision_data
 from omw.decision_data import ChangedWhileReadError, DecisionData, verify_parts
 from omw.pipelines import meta_ads
 from omw.pipelines.meta_decision import Held, _load, tasks_of
-from omw.pipelines.pending import PipelineBusyError, alone, drain, working_folder, writer
+from omw.pipelines.pending import PipelineBusyError, alone, drain, working_folder, writer, writers
 from omw.sources.meta_ads.decision import counted_action, shows_delivery, witness_record
 from omw.sources.meta_ads.finality import is_overdue, read_by
 from tests.unit.meta_ads.decision_world import ACCOUNT_ID, D1, EVENT, WORLD, Graph
@@ -113,8 +113,9 @@ def test_every_run_puts_what_the_reports_show_on_record_before_it_replaces_them_
         return dict.fromkeys(events, "load-1")
 
     monkeypatch.setattr(meta_ads, "report_load", word)
+    monkeypatch.setattr(meta_ads, "has_loads", lambda _: False)
     monkeypatch.setattr(
-        meta_ads, "begin_load", lambda p, events, first, now: word(p, events, "begun", first, now)
+        meta_ads, "begin_load", lambda p, events, first, now, _: word(p, events, "begun", first, now)
     )
     broken: list[bool] = []
 
@@ -164,8 +165,12 @@ def test_a_working_folder_writes_under_one_name_and_another_folder_under_another
     assert writer(here) == name == (here.parent / ".meta_ads.writer").read_text().strip()
     assert writer(SimpleNamespace(working_dir=str(here))) == name  # type: ignore[arg-type]
     assert writer(there) != name and not _taken(here) and not _taken(there)
-    (there.parent / ".meta_ads.writer").write_text(name + "\n")
-    assert writer(there) == name
+    own = writer(there)
+    with open(
+        there.parent / ".meta_ads.writer", "a"
+    ) as kept:  # a person adds the name of a folder that is gone
+        kept.write(name + "\n")
+    assert writers(there) == (own, name) and writer(there) == own
     (there.parent / ".meta_ads.writer").write_text("not a name\n")
     with pytest.raises(ValueError, match="does not hold the name of a working folder"):
         writer(there)
@@ -378,7 +383,7 @@ class _Days:
 
     def query(self, sql: str) -> Any:
         self.queries += 1
-        assert "SELECT date, pull_id, pulls, whole, account_created" in sql
+        assert "SELECT date, pull_id, pulls, whole, account_created, reason" in sql
         offset = int(sql.rsplit("OFFSET", 1)[1])
         limit = int(sql.rsplit("LIMIT", 1)[1].split()[0])
         return SimpleNamespace(result_rows=self.rows[offset : offset + limit])
@@ -387,7 +392,7 @@ class _Days:
 def _part(day: date, **over: Any) -> DecisionData:
     made = date(2026, 1, 1)
     part = DecisionData(ACCOUNT_ID, EVENT, "USD", "UTC", made, since=day, until=day)
-    part.pulls[day] = decision_data._manifest(f"pull-{day}", 1, True, made)
+    part.pulls[day] = decision_data._manifest(f"pull-{day}", 1, True, made, "")
     for name, value in over.items():
         setattr(part, name, value)
     return part
@@ -396,7 +401,7 @@ def _part(day: date, **over: Any) -> DecisionData:
 def _history(days: int) -> tuple[list[DecisionData], _Days]:
     first = date(2026, 1, 1)
     parts = [_part(first + timedelta(days=n)) for n in range(days)]
-    rows = [(p.since, f"pull-{p.since}", 1, 1, date(2026, 1, 1)) for p in parts]
+    rows = [(p.since, f"pull-{p.since}", 1, 1, date(2026, 1, 1), "") for p in parts]
     return parts, _Days(rows)
 
 
@@ -421,10 +426,17 @@ def test_a_day_that_is_judged_anew_is_a_change_though_its_pull_is_the_same() -> 
     """A pull of another day changed what is the account's: the same pull, and no longer usable."""
     parts, warehouse = _history(3)
     verify_parts(warehouse, parts)  # type: ignore[arg-type]
-    day, pull, pulls, _, made = warehouse.rows[0]
-    warehouse.rows[0] = (day, pull, pulls, 0, made)
+    day, pull, pulls, _, made, _ = warehouse.rows[0]
+    warehouse.rows[0] = (day, pull, pulls, 0, made, "")
     with pytest.raises(ChangedWhileReadError, match="judged anew"):
         verify_parts(warehouse, parts)  # type: ignore[arg-type]
-    warehouse.rows[0] = (day, pull, pulls, 1, date(2025, 12, 1))
+    warehouse.rows[0] = (day, pull, pulls, 1, date(2025, 12, 1), "")
     with pytest.raises(ChangedWhileReadError, match="judged anew"):
         verify_parts(warehouse, parts)  # type: ignore[arg-type]
+    # Unknown before and unknown after, for another reason: the verdict is another one all the same.
+    held = _part(day, pulls={day: decision_data._manifest(pull, pulls, False, made, "a load is under way")})
+    warehouse.rows[0] = (day, pull, pulls, 0, made, "a load is under way")
+    verify_parts(warehouse, [held])  # type: ignore[arg-type]
+    warehouse.rows[0] = (day, pull, pulls, 0, made, "another currency")
+    with pytest.raises(ChangedWhileReadError, match="judged anew"):
+        verify_parts(warehouse, [held])  # type: ignore[arg-type]

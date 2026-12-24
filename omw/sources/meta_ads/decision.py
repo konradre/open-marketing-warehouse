@@ -397,6 +397,7 @@ def pull_day(
     sleep: Callable[[float], None],
     now: Callable[[], datetime],
     confirmed: bool = False,
+    began: datetime | None = None,
 ) -> DayPull | None:
     """One pull of one day as the row to store. ``None``: the pacer stopped the pull before it had read
     anything, so nothing is known that was not known before. A report that Meta says has failed is something
@@ -405,8 +406,9 @@ def pull_day(
     ``confirmed``: somebody looked at Meta and found the day empty; then an empty answer is believed,
     whatever was seen before. Whether an empty answer is believed otherwise is not decided here: the view
     holds it against every pull of the day and against what the report of the campaigns showed
-    (``witness_record``)."""
-    started = now()
+    (``witness_record``). ``began``: the moment the caller took before it last looked at what is stored of the
+    day; the pull counts as begun then, so a pull that was stored after that look speaks against it."""
+    started = began or now()
     answers: dict[Grain, list[dict[str, Any]]] = {}
     found: WholeDay | None = None
     problem, account_failed = "", False

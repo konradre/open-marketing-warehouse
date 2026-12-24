@@ -122,26 +122,33 @@ _NO_FOLDER = uuid4().hex
 _NAME = re.compile(r"[0-9A-Za-z_-]{8,64}")
 
 
-def writer(pipeline: dlt.Pipeline | str | Path) -> str:
-    """The name under which the pipeline's working folder writes: made once, and kept beside the lock of the
-    folder (``alone``), so whoever holds that lock is the only run that writes under this name. A word left
-    in the warehouse under it, by a run that is not there any more, can therefore be told from the word of a
-    run that is still at work somewhere else: that one writes under another name. A pipeline without a folder
-    shares none, and its name lasts as long as the process.
+def writers(pipeline: dlt.Pipeline | str | Path) -> tuple[str, ...]:
+    """The names under which the pipeline's working folder writes: the first is its own, made once and kept
+    beside the lock of the folder (``alone``), so whoever holds that lock is the only run that writes under
+    it. A word left in the warehouse under it, by a run that is not there any more, can therefore be told
+    from the word of a folder that is at work somewhere else: that one writes under another name. A pipeline
+    without a folder shares none, and its name lasts as long as the process.
 
-    A folder that is lost takes its name with it. Whoever knows that nothing of it runs any more puts the
-    name (the error of the run that waits for it says which) into this file of the folder that goes on."""
+    Every further line of the file is the name of a folder that is gone for good, which this one follows: a
+    person who knows that nothing of that folder runs any more adds its name (the error of the run that is
+    refused for it says which). From then on its words count as this folder's own. Nobody else can know that
+    a folder is gone, and a name that is added while its folder still runs lets two folders load at once."""
     where = _folder(pipeline)
     if where is None:
-        return _NO_FOLDER
+        return (_NO_FOLDER,)
     with alone(where):
         kept = where.parent / f".{where.name}.writer"
-        name = kept.read_text().strip() if kept.exists() else ""
-        if not name:
-            name = uuid4().hex
+        names = tuple(kept.read_text().split()) if kept.exists() else ()
+        if not names:
+            names = (uuid4().hex,)
             fresh = kept.with_name(f"{kept.name}.{os.getpid()}")
-            fresh.write_text(name + "\n")
+            fresh.write_text(names[0] + "\n")
             os.replace(fresh, kept)
-        if not _NAME.fullmatch(name):
+        if not all(_NAME.fullmatch(name) for name in names):
             raise ValueError(f"{kept} does not hold the name of a working folder")
-        return name
+        return names
+
+
+def writer(pipeline: dlt.Pipeline | str | Path) -> str:
+    """The folder's own name (``writers``): what its words are written under."""
+    return writers(pipeline)[0]

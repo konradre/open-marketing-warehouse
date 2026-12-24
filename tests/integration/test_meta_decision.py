@@ -274,8 +274,26 @@ def test_somebody_who_looked_settles_one_day_until_delivery_is_seen_again(
     assert _state(agent_client)[D1][0] == 0
 
 
+def test_a_confirmation_that_was_stopped_half_way_is_given_again_as_it_was(
+    pipeline: dlt.Pipeline, clock: Clock, agent_client: Client
+) -> None:
+    """Two days were named and the run ended after the first. The same command once more: what it confirmed
+    is done and is passed over, the other day is asked."""
+    _fill(pipeline, clock)
+    _daily(pipeline, clock, Graph(WORLD, silent=[D1, D2]))
+    _fill(pipeline, clock, Graph(WORLD, silent=[D1, D2]), accept_empty=[(ACCOUNT_ID, D1)])
+    again = Graph(WORLD, silent=[D1, D2])
+    _fill(pipeline, clock, again, accept_empty=[(ACCOUNT_ID, D1), (ACCOUNT_ID, D2)])
+    assert {day for _, day in again.calls} == {D2.isoformat()}
+    assert _state(agent_client)[D1] == _state(agent_client)[D2] == (1, "")
+
+
 def test_who_looked_is_asked_again_when_meta_shows_something_after_all(
-    pipeline: dlt.Pipeline, clock: Clock, admin_client: Client, agent_client: Client
+    pipeline: dlt.Pipeline,
+    clock: Clock,
+    admin_client: Client,
+    agent_client: Client,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The confirmation is a pull of its own: it counts when that pull is empty too, and not against another
     one that was still being read when it began."""
@@ -292,9 +310,43 @@ def test_who_looked_is_asked_again_when_meta_shows_something_after_all(
     years_on, idle = Clock(datetime(2030, 6, 1, 16, tzinfo=UTC)), Graph(WORLD, silent=[D1])
     with pytest.raises(ValueError, match=f"{ACCOUNT_ID}:{D1}"):  # Meta has no report of the day any more
         _fill(pipeline, years_on, idle, since=date(2030, 5, 30), accept_empty=[(ACCOUNT_ID, D1)])
-    assert idle.calls == []
+    with pytest.raises(
+        ValueError, match=f"{ACCOUNT_ID}:{D1}"
+    ):  # nor is a day named that is not over by the clock
+        _fill(pipeline, Clock(datetime(2026, 10, 1, 16, tzinfo=UTC)), idle, accept_empty=[(ACCOUNT_ID, D1)])
+    nowhere = Graph(WORLD, account_id=OTHER, facts={"timezone_name": None})
+    with pytest.raises(
+        ValueError, match=f"{OTHER}:{D2}"
+    ):  # nor while an account that is named cannot be read
+        _fill(pipeline, clock, idle, nowhere, accept_empty=[(ACCOUNT_ID, D1), (OTHER, D2)])
+    assert idle.calls == [] and nowhere.calls == []
+    # A pull of the day arrives between the naming and the asking: what was looked at is gone.
+    real = meta_decision.within_budget
+
+    def meanwhile(*planned: Any, **how: Any) -> Any:
+        newer = "'newer' AS pull_id, pulled_at + 3600 AS pulled_at, finished_at + 3600 AS finished_at"
+        admin_client.command(
+            f"INSERT INTO {RAW} SELECT * REPLACE ({newer}) FROM {RAW} "
+            f"WHERE date = '{D1}' AND NOT ifNull(witness, false) ORDER BY pulled_at DESC LIMIT 1"
+        )
+        return real(*planned, **how)
+
+    monkeypatch.setattr(meta_decision, "within_budget", meanwhile)
+    overtaken = _fill(pipeline, clock, idle, accept_empty=[(ACCOUNT_ID, D1)])
+    monkeypatch.undo()
+    assert idle.calls == [] and "arrived after it was named" in overtaken.problems[(ACCOUNT_ID, D1)]
+    assert _state(agent_client)[D1] == (0, DOUBT)
+    pull, how = meta_decision.pull_day, []
+    monkeypatch.setattr(meta_decision, "pull_day", lambda *asked: how.append(asked[6:]) or pull(*asked))
+    before = clock.at
     _fill(pipeline, clock, Graph(WORLD, silent=[D1]), accept_empty=[(ACCOUNT_ID, D1)])
+    monkeypatch.undo()
     assert _state(agent_client)[D1] == (1, "")
+    # The confirming pull is handed the moment that was taken before the day was looked at once more.
+    (confirming,) = [given for given in how if given]
+    assert confirming[0] is True and before < confirming[1] <= clock.at
+    stored = _rows(admin_client, f"SELECT pulled_at FROM {RAW} WHERE confirmed_empty AND date = '{D1}'")
+    assert [at.replace(tzinfo=UTC) for (at,) in stored] == [confirming[1]]
     began = f"(SELECT max(pulled_at) FROM {RAW} WHERE confirmed_empty)"
     _copies(
         admin_client,

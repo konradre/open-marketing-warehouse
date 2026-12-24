@@ -58,15 +58,16 @@ WITH
     ),
     -- The loads of the campaigns report (raw.meta_ads___decision_loads): each began, and ended once somebody had looked
     -- at what the report shows after it. The second word carries the id of the first, and nothing but that word ends a
-    -- load: no clock is asked, and no other load, however late it began. A load that began and did not end left a report
+    -- load, and only when it comes from the working folder that began it (writer): no clock is asked, and no other load,
+    -- however late it began. A load that began and did not end left a report
     -- nobody has looked at, and a conversion it brought in may stand against a day that is known as empty.
     -- An account without one has no row here: whatever the join puts in its place (join_use_nulls), it holds no day.
     loading AS (
         SELECT account_id, min(first_day) AS first_day, count() AS open
         FROM (
-            SELECT account_id, load_id, minIf(first_day, phase = 'begun') AS first_day
-            FROM raw.meta_ads___decision_loads GROUP BY account_id, load_id
-            HAVING countIf(phase = 'ended') = 0
+            SELECT account_id, load_id, writer, minIf(first_day, phase = 'begun') AS first_day
+            FROM raw.meta_ads___decision_loads GROUP BY account_id, load_id, writer
+            HAVING countIf(phase = 'begun') > 0 AND countIf(phase = 'ended') = 0
         ) GROUP BY account_id
     )
 SELECT 'meta_ads' AS source, 'decision_days' AS report, d.account_id AS account_id, d.date AS date, toUInt8(reason = '') AS whole,

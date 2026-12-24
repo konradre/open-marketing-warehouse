@@ -105,6 +105,27 @@ def test_a_row_of_another_day_than_the_one_asked_for_is_not_loaded(pacer: MetaPa
         list(source.resources["insights_campaigns"])
 
 
+@pytest.mark.parametrize("stop", ["2026-10-04", None])
+def test_a_row_that_ends_on_another_day_than_it_begins_is_not_loaded(
+    pacer: MetaPacer, stop: str | None
+) -> None:
+    """It begins on the day that was asked for and ends a day later, or says no end: it holds more than the
+    day it would be stored under, or nobody can tell. At every level."""
+
+    class Wide(FakeAccount):
+        def get_insights(self, params: dict[str, Any], is_async: bool = False) -> FakeJob:
+            job = super().get_insights(params, is_async)
+            if params["time_range"]["since"] != "2026-10-03":
+                return job
+            rows = fixture_rows(f"insights_{params['level']}s_2026-10-02")
+            return FakeJob([{**row, "date_start": "2026-10-03", "date_stop": stop} for row in rows])
+
+    for level in ("campaign", "ad"):
+        source = _source(Wide(pacer=pacer), pacer, levels=(level,))
+        with pytest.raises(Exception, match=f"answered with rows of 2026-10-03 to {stop}"):
+            list(source.resources[f"insights_{level}s"])
+
+
 def test_entities_and_insights_cover_the_window(account: FakeAccount, pacer: MetaPacer) -> None:
     source = _source(account, pacer)
     campaigns = list(source.resources["campaigns"])

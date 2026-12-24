@@ -276,6 +276,7 @@ class TwoAdSets(FakeAccount):
         rows = [
             {
                 "date_start": day,
+                "date_stop": day,
                 "campaign_id": "23850000000000001",
                 "adset_id": adset_id,
                 "ad_id": ad_id,
